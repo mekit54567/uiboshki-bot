@@ -139,6 +139,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Проверить API установленного приложения перед TestFlight
+        if: inputs.testflight
+        run: |
+          BASE=https://www.uiboshki.ru
+          curl --fail --silent --show-error --max-time 15 "$BASE/ready" | jq -e '.ok == true'
+          code=$(curl --silent --show-error --max-time 15 -o "$RUNNER_TEMP/my-ai.json" \
+            -w '%{http_code}' "$BASE/api/v1/my-ai")
+          if [ "$code" != 401 ] || ! jq -e '.detail | type == "string"' "$RUNNER_TEMP/my-ai.json" >/dev/null; then
+            echo "::error::Сервер не подтвердил доступность /api/v1/my-ai (HTTP $code). Проверь выкладку на Timeweb."
+            exit 1
+          fi
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.47.6
