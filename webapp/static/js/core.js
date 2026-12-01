@@ -196,7 +196,9 @@ async function api(path, opts) {
     const body = await resp.text();
     let detail = "";
     try { detail = JSON.parse(body).detail; } catch (e) {}
-    throw new Error(typeof detail === "string" && detail ? detail : "ошибка сервера (" + resp.status + ")");
+    const error = new Error(typeof detail === "string" && detail ? detail : "ошибка сервера (" + resp.status + ")");
+    error.status = resp.status;
+    throw error;
   }
   return resp.json();
 }

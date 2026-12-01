@@ -1,4 +1,18 @@
-:root{color-scheme:light dark;font:17px/1.5 system-ui,sans-serif}
-body{margin:0}main{max-width:38rem;margin:auto;padding:1.5rem}section{border-block-start:1px solid #8886;padding:1rem 0}
-h1,h2,p{margin:0 0 .6rem}button,a{font:inherit}button{padding:.5rem .85rem;margin:.25rem .4rem .25rem 0;cursor:pointer}
-label{display:block;padding:.45rem 0}input{margin-inline-end:.65rem}a{overflow-wrap:anywhere}
+html, body { height: auto; min-height: 100%; overflow: auto; }
+main { max-width: 38rem; margin: auto; padding: var(--xl) var(--l); }
+h1, h2, p { margin: 0 0 var(--s); }
+h1::after {
+  content: ""; display: block; width: 34px; height: 3px; margin: 10px 0 var(--l);
+  border-radius: 2px; background: var(--accent);
+}
+h2 { font-size: 18px; }
+section {
+  margin: var(--m) 0; padding: var(--l); border: 1px solid var(--line);
+  border-radius: var(--r-tile); background: var(--card);
+}
+button, a { color: var(--accent); overflow-wrap: anywhere; }
+button { min-height: 44px; margin-right: var(--m); }
+a { text-decoration: underline; }
+label { display: block; padding: var(--s) 0; }
+input { margin-inline-end: var(--s); }
+code { display: block; overflow-wrap: anywhere; }

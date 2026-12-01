@@ -25,11 +25,12 @@ window.showMyAI = async function (root, api, params = null) {
   const reload = () => window.showMyAI(root,api,params);
   let data;
   root.replaceChildren();
-  add("h1","Мой ИИ");
+  add("h1","Мой ИИ").classList.add("ttl");
   try { data = await api("/my-ai"); } catch (e) {
-    add("p",e.message);
-    link("Войти в Капибару в соседней вкладке","/app");
-    button("Я вошёл — продолжить",reload);
+    add("p", e.status === 404
+      ? "Раздел пока недоступен на сервере. Попробуй позже." : e.message);
+    if (e.status === 401) link("Войти в Капибару в соседней вкладке","/app");
+    button(e.status === 401 ? "Я вошёл — продолжить" : "Повторить",reload);
     return;
   }
   add("p","Аккаунт: "+data.account);

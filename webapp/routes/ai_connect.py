@@ -26,7 +26,8 @@ RIGHTS = ("study.read", "files.read", "settings.write", "submit.write")
 
 
 def issuer():
-    return (deps.WEBAPP_URL or "https://uiboshki.ru").rstrip("/")
+    url = urlsplit(deps.WEBAPP_URL or "https://www.uiboshki.ru")
+    return f"{url.scheme}://{url.netloc}"
 
 
 def clients():

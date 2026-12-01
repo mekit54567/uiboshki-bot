@@ -24,6 +24,25 @@ from webapp.server import app
 CALLBACK = "https://provider.example/oauth/done"
 
 
+async def test_iphone_management_without_provider_configuration(db, monkeypatch):
+    for name in ("PERSONAL_AI_CLIENTS", "PERSONAL_AI_LAUNCH_AT", "PERSONAL_AI_REVIEWERS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(ai_connect.deps, "WEBAPP_URL", "https://www.uiboshki.ru/app?from=bot")
+    await db.upsert_user(222, "student", "Студент")
+    await privacy.give(222, "pd", "test")
+    token = await create_session(222, "iPhone")
+    with TestClient(app) as c:
+        assert c.get("/api/v1/my-ai").status_code == 401
+        r = c.get("/api/v1/my-ai", headers={"Authorization": "Bearer " + token, "X-App": "ios"})
+        assert r.status_code == 200
+        data = r.json()
+        assert data["account"] == "Студент" and not data["eligible"]
+        assert {p["id"] for p in data["clients"]} == set(ai_connect.NAMES)
+        assert data["connections"] == [] and data["history"] == []
+        assert data["mcp_url"] == "https://www.uiboshki.ru/mcp"
+        assert c.get("/.well-known/oauth-protected-resource/mcp").json()["resource"] == data["mcp_url"]
+
+
 @pytest.fixture
 async def linked(db, monkeypatch):
     cfg = {"qwen": {"redirects": [CALLBACK], "submit": True}}

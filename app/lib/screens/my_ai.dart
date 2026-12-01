@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api.dart';
-import '../widgets/common.dart' show showToast, ToastKind;
+import '../theme/app_theme.dart';
+import '../theme/tokens.dart';
+import '../widgets/common.dart';
+import 'files.dart' show BackRow;
 
 class MyAiScreen extends StatefulWidget {
   final Api api;
@@ -63,23 +66,62 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Мой ИИ'), actions: [
-      IconButton(icon: const Icon(Icons.refresh), tooltip: 'Обновить', onPressed: _reload),
-    ]),
-    body: FutureBuilder<dynamic>(future: _data, builder: (context, snap) {
-      if (snap.hasError) return Center(child: TextButton(onPressed: _reload, child: Text('${snap.error} · Повторить')));
-      if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-      final data = snap.data as Map;
-      final grants = {for (final g in data['connections']) g['client']: g};
-      return ListView(padding: const EdgeInsets.all(16), children: [
-        Text('Аккаунт: ${data['account']}'),
+    body: Backdrop(
+      child: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.only(bottom: Space.xxl),
+          children: [
+            const BackRow(),
+            ScreenTitle(
+              title: 'Мой ИИ',
+              trailing: IconButton(
+                icon: const Icon(Icons.refresh),
+                tooltip: 'Обновить',
+                onPressed: _reload,
+              ),
+            ),
+            FutureBuilder<dynamic>(
+              future: _data,
+              builder: (context, snap) {
+                if (snap.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snap.hasError) {
+                  final error = snap.error!;
+                  return Notice(
+                    title: 'Не удалось загрузить подключения',
+                    text: error is ApiError && error.status == 404
+                        ? 'Раздел пока недоступен на сервере. Попробуй позже.'
+                        : error is Unauthorized ? 'Сессия закончилась. Войди в Капибару ещё раз.' : errorText(error),
+                    retryLabel: 'Повторить',
+                    onRetry: _reload,
+                  );
+                }
+                return _connections(context, snap.data as Map);
+              },
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _connections(BuildContext context, Map data) {
+    final s = AppStyle.of(context);
+    final grants = {for (final g in data['connections']) g['client']: g};
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Space.l),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('Аккаунт: ${data['account']}', style: s.body(16)),
         if (data['eligible'] != true) const Text('Подключение сейчас недоступно.'),
         if (data['promo_end'] != null && data['promo_end'] * 1000 > DateTime.now().millisecondsSinceEpoch)
           Text('Общий период доступа до ${date(data['promo_end'])}'),
-        for (final p in data['clients']) Card(child: Padding(padding: const EdgeInsets.all(12),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(p['name'], style: Theme.of(context).textTheme.titleMedium),
-            Text(p['details']),
+        for (final p in data['clients']) ...[
+          const SizedBox(height: Space.m),
+          Tile(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(p['name'], style: s.name(18)),
+            const SizedBox(height: Space.xs),
+            Text(p['details'], style: s.body(15, color: s.p.muted)),
             if (data['eligible'] == true && p['manual'] == true) ...[
               Text('В настройках удалённого MCP укажи адрес сервера и Client ID ${p['id']}.'),
               SelectableText(data['mcp_url']),
@@ -101,11 +143,12 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
               TextButton(onPressed: _busy == null ? () => _revoke(p['id']) : null,
                 child: const Text('Отозвать подключение')),
             ],
-          ]))),
-        if ((data['history'] as List).isNotEmpty) const Text('Последние действия'),
+          ])),
+        ],
+        if ((data['history'] as List).isNotEmpty) const Section('Последние действия'),
         for (final h in data['history']) ListTile(title: Text('${h['client']} · ${h['tool']}'),
           subtitle: Text('${date(h['created'])} · ${h['state']}')),
-      ]);
-    }),
-  );
+      ]),
+    );
+  }
 }
