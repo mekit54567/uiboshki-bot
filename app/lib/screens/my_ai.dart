@@ -82,8 +82,11 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
             if (data['eligible'] == true && p['url'] != null)
               TextButton(onPressed: () async {
                 final ok = await launchUrl(Uri.parse(p['url']), mode: LaunchMode.externalApplication);
-                if (!ok && context.mounted) ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Не удалось открыть приложение ИИ')));
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Не удалось открыть приложение ИИ')),
+                  );
+                }
               }, child: Text(grants.containsKey(p['id']) ? 'Открыть ИИ' : 'Подключить')),
             if (grants[p['id']] case final Map g) ...[
               if (g['last_used'] != null) Text('Последнее обращение: ${date(g['last_used'])}'),
