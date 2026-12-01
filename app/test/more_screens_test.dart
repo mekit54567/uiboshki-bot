@@ -166,6 +166,8 @@ void main() {
     await settle(t);
     expect(bodies['POST /api/optional'], {'subject': 'Военная кафедра', 'attend': true});
     expect(find.text('Хожу — пары в расписании'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('Уведомления'), -240, scrollable: find.byType(Scrollable).first);
+    await settle(t);
     expect(find.text('Уведомления'), findsOneWidget);
     expect(find.text('Безопасность'), findsOneWidget);
   });

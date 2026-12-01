@@ -321,7 +321,7 @@ Screens.more = {
       ${icon("chevron_right", "", "color:var(--muted)")}</button></div>`;
     const tiles = () => {
       const items = [["notify", "notifications_none", "", "Уведомления"], ["look", "palette", "o", Theme.design2 ? "Оформление" : "Тема и шрифт"],
-        ["security", "shield", "o", "Безопасность"], ["calendar", "event_available", "o", "Календарь"], ["group", "swap_horiz", "", "Группа"]];
+        ["myAI", "chat", "o", "Мой ИИ"], ["security", "shield", "o", "Безопасность"], ["calendar", "event_available", "o", "Календарь"], ["group", "swap_horiz", "", "Группа"]];
       if (mrNewsLinks(st.links).length) items.push(["links", "forum", "o", "Новости и связь"]);
       if (st.plus) items.push(["plus", "workspace_premium", "o", "Капибара+"]);
       let out = "";
@@ -418,6 +418,7 @@ Screens.more = {
         <div class="hx">${mrFList([
           mrFRow("notify", "notifications_none", "", "Уведомления", st.notify ? mrFreshNotifySummary(st.notify) : "", { key: "more:notify" }),
           mrFRow("look", "palette", "o", "Оформление", mrLookSummary(), { key: "more:theme" }),
+          mrFRow("myAI", "chat", "o", "Мой ИИ", "", { key: "more:my-ai" }),
           mrFRow("security", "shield", "o", "Безопасность и мои данные", "", { key: "more:security" }),
         ])}</div>
         ${section("Ещё")}
@@ -512,6 +513,7 @@ Screens.more = {
         else window.openNotify(() => loadNotify());
       },
       look() { tick(); window.openLook(); },
+      myAI() { location.assign("/my-ai/"); },
       security() { tick(); window.openSecurity(); },
       calendar() { tick(); mrCalendarSheet(); },
       async group() {

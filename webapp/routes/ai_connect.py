@@ -1,0 +1,220 @@
+"""Подключение личного ИИ: OAuth с PKCE и управление разрешениями."""
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import time
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel
+
+from database import ai_connections as store
+from kapibara.features.billing.plans import has_plus
+from kapibara.features.privacy import privacy
+from webapp import deps
+from webapp.deps import CurrentUser
+
+router = APIRouter()
+NAMES = {"chatgpt": "ChatGPT", "claude": "Claude", "gemini": "Gemini", "qwen": "Qwen", "kimi": "Kimi"}
+RIGHTS = ("study.read", "files.read", "settings.write", "submit.write")
+
+
+def issuer():
+    return (deps.WEBAPP_URL or "https://uiboshki.ru").rstrip("/")
+
+
+def clients():
+    return json.loads(os.getenv("PERSONAL_AI_CLIENTS") or "{}")
+
+
+def promo_start():
+    return int(os.getenv("PERSONAL_AI_LAUNCH_AT") or 0)
+
+
+async def eligible(uid):
+    now = time.time()
+    start = promo_start()
+    reviewers = (os.getenv("PERSONAL_AI_REVIEWERS") or "").split(",")
+    return str(uid) in reviewers or bool(start and now >= start and (now < start + 30 * 86400 or await has_plus(uid)))
+
+
+async def check_access(grant, scope=None):
+    if not grant or grant["client"] not in clients():
+        raise HTTPException(
+            401,
+            "Подключи ИИ в Капибаре",
+            headers={"WWW-Authenticate": f'Bearer resource_metadata="{issuer()}/.well-known/oauth-protected-resource/mcp"'},
+        )
+    if await privacy.blocked(grant["user_id"]) or not await eligible(grant["user_id"]):
+        raise HTTPException(403, "Доступ приостановлен. Открой раздел «Мой ИИ» в Капибаре.")
+    if scope and scope not in grant["scopes"].split():
+        raise HTTPException(403, "Разрешение не выдано")
+    if scope == "submit.write" and not clients()[grant["client"]].get("submit", False):
+        raise HTTPException(403, "Сдача через этот клиент выключена")
+
+
+@router.get("/.well-known/oauth-protected-resource/mcp")
+@router.get("/.well-known/oauth-protected-resource")
+async def resource_metadata():
+    return {"resource": issuer() + "/mcp", "authorization_servers": [issuer()], "scopes_supported": RIGHTS}
+
+
+@router.get("/.well-known/oauth-authorization-server")
+async def oauth_metadata():
+    return {
+        "issuer": issuer(),
+        "authorization_endpoint": issuer() + "/ai/authorize",
+        "token_endpoint": issuer() + "/ai/token",
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "scopes_supported": RIGHTS,
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+        "registration_endpoint": issuer() + "/ai/register",
+        "code_challenge_methods_supported": ["S256"],
+    }
+
+
+class Registration(BaseModel):
+    redirect_uris: list[str]
+    token_endpoint_auth_method: str = "none"
+
+
+@router.post("/ai/register", status_code=201)
+async def register(body: Registration):
+    # Only published clients and their registered redirects can obtain a branded connection.
+    matches = [
+        key
+        for key, cfg in clients().items()
+        if key in NAMES
+        and not cfg.get("secret")
+        and body.redirect_uris
+        and set(body.redirect_uris) <= set(cfg.get("redirects", []))
+    ]
+    if len(matches) != 1 or body.token_endpoint_auth_method != "none":
+        return JSONResponse({"error": "invalid_redirect_uri"}, status_code=400)
+    return {
+        "client_id": matches[0],
+        "redirect_uris": body.redirect_uris,
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+    }
+
+
+def validate(params):
+    cfg = clients().get(params.get("client_id"))
+    if not cfg or params.get("client_id") not in NAMES or params.get("redirect_uri") not in cfg["redirects"]:
+        raise HTTPException(400, "Неизвестный клиент или адрес возврата")
+    if (
+        params.get("response_type") != "code"
+        or params.get("code_challenge_method") != "S256"
+        or not re.fullmatch(r"[A-Za-z0-9_-]{43}", params.get("code_challenge", ""))
+        or params.get("resource", issuer() + "/mcp") != issuer() + "/mcp"
+    ):
+        raise HTTPException(400, "Недействительный запрос OAuth")
+    scopes = params.get("scope", " ".join(RIGHTS)).split()
+    if not scopes or set(scopes) - set(RIGHTS):
+        raise HTTPException(400, "Неизвестные разрешения")
+    return scopes
+
+
+@router.get("/ai/authorize")
+async def authorize(request: Request):
+    validate(request.query_params)
+    return RedirectResponse("/my-ai/#" + urlencode(request.query_params), headers={"Cache-Control": "no-store"})
+
+
+class Consent(BaseModel):
+    params: dict[str, str]
+    scopes: list[str]
+
+
+@router.post("/api/my-ai/consent")
+async def consent(body: Consent, user: dict = CurrentUser):
+    p = body.params
+    requested = validate(p)
+    if not body.scopes:
+        dest = urlsplit(p["redirect_uri"])
+        query = {"error": "access_denied"}
+        if "state" in p:
+            query["state"] = p["state"]
+        return {"redirect": dest._replace(query=urlencode(parse_qsl(dest.query) + list(query.items()))).geturl()}
+    if set(body.scopes) - set(requested) or not await eligible(user["id"]):
+        raise HTTPException(403, "Доступ не выдан")
+    code = await store.issue(
+        user["id"], p["client_id"], p["redirect_uri"], p["code_challenge"], " ".join(sorted(set(body.scopes)))
+    )
+    query = {"code": code}
+    if "state" in p:
+        query["state"] = p["state"]
+    dest = urlsplit(p["redirect_uri"])
+    return {"redirect": dest._replace(query=urlencode(parse_qsl(dest.query) + list(query.items()))).geturl()}
+
+
+@router.post("/ai/token")
+async def token(request: Request):
+    try:
+        p = dict(parse_qsl((await request.body()).decode(), max_num_fields=16))
+    except (UnicodeError, ValueError):
+        p = {}
+    basic = request.headers.get("authorization", "")
+    supplied = p.get("client_secret", "")
+    if basic.lower().startswith("basic "):
+        try:
+            p["client_id"], supplied = base64.b64decode(basic[6:], validate=True).decode().split(":", 1)
+        except (ValueError, UnicodeError):
+            return JSONResponse({"error": "invalid_client"}, status_code=401)
+    expected = clients().get(p.get("client_id"), {}).get("secret", "")
+    if not hmac.compare_digest(supplied.encode(), expected.encode()):
+        return JSONResponse({"error": "invalid_client"}, status_code=401)
+    kind = p.get("grant_type")
+    reply = None
+    if p.get("client_id") in clients() and p.get("resource", issuer() + "/mcp") == issuer() + "/mcp":
+        if kind == "authorization_code" and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", p.get("code_verifier", "")):
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(p["code_verifier"].encode()).digest()).decode().rstrip("=")
+            reply = await store.exchange(p["client_id"], p.get("code", ""), p.get("redirect_uri", ""), challenge)
+        elif kind == "refresh_token":
+            reply = await store.exchange(p["client_id"], p.get("refresh_token", ""), "", "", refresh=True)
+    if reply:
+        logging.getLogger(__name__).info("MCP client=%s grant=%s outcome=ok", p["client_id"], kind)
+    return JSONResponse(
+        reply or {"error": "invalid_grant"}, status_code=200 if reply else 400, headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.get("/api/my-ai")
+async def manage(user: dict = CurrentUser):
+    grants, history = await store.overview(user["id"])
+    config = clients()
+    return {
+        "account": user.get("first_name") or str(user["id"]),
+        "eligible": await eligible(user["id"]),
+        "mcp_url": issuer() + "/mcp",
+        "promo_end": promo_start() + 30 * 86400 if promo_start() else None,
+        "connections": grants,
+        "history": history,
+        "clients": [
+            {
+                "id": k,
+                "name": v,
+                "manual": config.get(k, {}).get("manual", False),
+                "url": config.get(k, {}).get("listing"),
+                "details": config.get(k, {}).get("details", "Подключение проходит проверку"),
+            }
+            for k, v in NAMES.items()
+        ],
+    }
+
+
+@router.delete("/api/my-ai/{client}")
+async def revoke(client: str, remove_scope: str = "", user: dict = CurrentUser):
+    if remove_scope and remove_scope not in RIGHTS:
+        raise HTTPException(400, "Неизвестное разрешение")
+    await store.restrict(user["id"], client, remove_scope)
+    return {"ok": True}

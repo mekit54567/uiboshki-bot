@@ -141,6 +141,8 @@ class Api {
       runZoned(() => load().then<T?>((v) => v).catchError((_) => null), zoneValues: {_cacheOnly: true});
 
   Future<dynamic> get(String path) async {
+    // Экран прав показывает действующие разрешения даже после смены аккаунта.
+    if (path == '/my-ai') return _decode(await _client.get(_uri(path), headers: _headers).timeout(timeout));
     if (cacheOnly) {
       final cached = await _cached(path);
       if (cached == null) throw StateError('нет в запасе');

@@ -170,6 +170,13 @@ def today_view(now: datetime) -> dict:
 def answer(method: str, path: str, query: str, body: bytes, now: datetime):
     """Запрос демо-аккаунта → (код, JSON)."""
     fx = fixtures()
+    if path == "/api/my-ai" and method == "GET":
+        from webapp.routes.ai_connect import NAMES
+        return 200, {"account":"Демо", "eligible":False, "promo_end":None, "connections":[], "history":[],
+                     "clients":[{"id":k,"name":v,"url":None,"details":"Для подключения нужен личный аккаунт"}
+                                for k,v in NAMES.items()]}
+    if path.startswith("/api/my-ai/"):
+        return 403, {"detail":"Для подключения нужен личный аккаунт"}
     if method == "GET" and path == "/api/today":
         return 200, today_view(now)
     m = re.fullmatch(r"/api/files/(\d+)/page/(\d+)", path)

@@ -433,6 +433,12 @@ class _FreshMoreState extends State<_FreshMore> {
                   : 'как пользоваться и другие устройства',
               onTap: _about,
             ),
+            _FreshRow(
+              key: const Key('more:my-ai'),
+              icon: Icons.link,
+              title: 'Мой ИИ',
+              onTap: () => _push(MyAiScreen(api: _api)),
+            ),
           ],
         ),
         const SizedBox(height: Space.m),

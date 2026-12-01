@@ -1,0 +1,165 @@
+"""OAuth → MCP → учебные данные / файлы / сдача → отзыв, на временной базе."""
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import time
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+from zipfile import ZipFile
+
+import pytest
+import xlsxwriter
+from fastapi.responses import Response
+from fastapi.testclient import TestClient
+
+from database import ai_connections as store
+from database.sessions import create_session
+from kapibara.features.privacy import privacy
+from webapp.routes import ai_connect, ai_tools
+from webapp.server import app
+
+CALLBACK = "https://provider.example/oauth/done"
+
+
+@pytest.fixture
+async def linked(db, monkeypatch):
+    cfg = {"qwen": {"redirects": [CALLBACK], "submit": True}}
+    monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps(cfg))
+    monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222")
+    await db.upsert_user(222, "student", "Студент")
+    await privacy.give(222, "pd", "test")
+    session = await create_session(222, "test browser")
+    h = {"Authorization": "Bearer " + session}
+    verifier = "a" * 64
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    params = {
+        "client_id": "qwen",
+        "redirect_uri": CALLBACK,
+        "response_type": "code",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "scope": " ".join(ai_connect.RIGHTS),
+        "state": "return",
+    }
+    with TestClient(app) as c:
+        assert c.get("/ai/authorize", params=dict(params, redirect_uri="https://other.example/")).status_code == 400
+        assert c.get("/ai/authorize", params=params, follow_redirects=False).status_code == 307
+        response = c.post("/api/v1/my-ai/consent", json={"params": params, "scopes": ai_connect.RIGHTS}, headers=h)
+        dest = urlsplit(response.json()["redirect"])
+        query = parse_qs(dest.query)
+        assert query["state"] == ["return"] and dest.netloc == "provider.example"
+        body = {"code": query["code"][0], "grant_type": "authorization_code", "client_id": "qwen", "redirect_uri": CALLBACK}
+        assert c.post("/ai/token", data=dict(body, code_verifier="b" * 64)).status_code == 400
+        body["code_verifier"] = verifier
+        tokens = c.post("/ai/token", data=body).json()
+        assert c.post("/ai/token", data=body).status_code == 400
+        yield c, h, tokens
+
+
+def rpc(c, tokens, method, params):
+    return c.post(
+        "/mcp",
+        headers={"Authorization": "Bearer " + tokens["access_token"]},
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+    )
+
+
+def call(c, tokens, tool_name, **arguments):
+    msg = rpc(c, tokens, "tools/call", {"name": tool_name, "arguments": arguments}).json()["result"]
+    assert not msg.get("isError"), msg
+    return json.loads(msg["content"][0]["text"])
+
+
+async def test_telegram_attachment_uses_own_course_and_revocable_links(linked, db, monkeypatch):
+    c, h, tokens = linked
+    fid = await db.add_file("Лекция 3", "Статистика", "telegram-id", "lecture.pdf", 222)
+    other = await db.add_file("Закрытая лекция", "Статистика", "different", "private.pdf", 333, group_id=876)
+    await db.save_file_text(fid, "Для расчёта дисперсии используем формулу из лекции.")
+    assert rpc(c, tokens, "initialize", {"protocolVersion": "2025-06-18"}).json()["result"]["protocolVersion"] == "2025-06-18"
+    sources = call(c, tokens, "course_materials", subject="Статистика")
+    assert [s["id"] for s in sources] == [fid]
+    assert "дисперсии" in call(c, tokens, "lecture_text", file_id=fid)["text"]
+    assert rpc(c, tokens, "tools/call", {"name": "lecture_text", "arguments": {"file_id": other}}).json()["result"]["isError"]
+
+    async def pdf(file_id, *args):
+        assert file_id == fid
+        return Response(b"%PDF-lecture")
+
+    monkeypatch.setattr(ai_tools.files, "download_file", pdf)
+    path = urlsplit(sources[0]["download_url"]).path
+    assert c.get(path).content == b"%PDF-lecture"
+    assert c.delete("/api/v1/my-ai/qwen?remove_scope=files.read", headers=h).is_success
+    assert c.get(path).status_code == 403
+    assert c.delete("/api/v1/my-ai/qwen", headers=h).is_success
+    assert rpc(c, tokens, "tools/list", {}).status_code == 401
+
+
+def workbook(value):
+    out = io.BytesIO()
+    with xlsxwriter.Workbook(out, {"in_memory": True}) as book:
+        book.add_worksheet().write_number("A1", value)
+    return out.getvalue()
+
+
+async def test_assignment_download_and_sandbox_upload_is_idempotent(linked, db, monkeypatch):
+    c, h, tokens = linked
+    await db.save_sdo_session(222, "fixture")
+
+    async def assignment(cmid, request, module, user):
+        assert cmid == 15 and user["id"] == 222
+        return {"files": [{"name": "task.xlsx", "dl": "https://app.example/sdl/fixture/task.xlsx"}], "mine": []}
+
+    async def source(ticket, name):
+        assert ticket == "fixture"
+        return Response(workbook(15))
+
+    submissions = []
+
+    async def submit(body, user):
+        assert user["via"] == "personal_ai" and body.cmid == 15
+        submissions.append(base64.b64decode(body.files[0].data))
+        return {"state": "submitted"}
+
+    monkeypatch.setattr(ai_tools.sdo, "api_sdo_task", assignment)
+    monkeypatch.setattr(ai_tools.sdo, "sdo_download", source)
+    monkeypatch.setattr(ai_tools.sdo, "api_sdo_submit", submit)
+    task = call(c, tokens, "assignment", cmid=15)
+    raw = c.get(urlsplit(task["files"][0]["download_url"]).path).content
+    assert b"<v>15</v>" in ZipFile(io.BytesIO(raw)).read("xl/worksheets/sheet1.xml")
+    action = call(c, tokens, "prepare_upload", cmid=15, name="result.xlsx", operation_id=str(uuid4()))
+    url = urlsplit(action["upload_url"]).path
+    changed = workbook(42)
+    for _ in range(2):
+        assert c.put(url, content=changed).json()["state"] == "submitted"
+    assert submissions == [changed]
+    assert c.put(url, content=workbook(43)).status_code == 409
+    assert call(c, tokens, "operation_status", operation_id=action["upload_operation"])["state"] == "submitted"
+    c.delete("/api/v1/my-ai/qwen?remove_scope=submit.write", headers=h)
+    assert c.put(url, content=changed).status_code == 403
+
+
+async def test_refresh_rotates_and_promo_ends_for_existing_grant(linked, monkeypatch):
+    c, _, tokens = linked
+    p = {"client_id": "qwen", "grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
+    renewed = c.post("/ai/token", data=p).json()
+    assert c.post("/ai/token", data=p).status_code == 400
+    assert rpc(c, tokens, "tools/list", {}).status_code == 401
+    monkeypatch.delenv("PERSONAL_AI_REVIEWERS")
+    monkeypatch.setenv("PERSONAL_AI_LAUNCH_AT", str(int(time.time()) - 86400))
+    assert rpc(c, renewed, "tools/list", {}).is_success
+    monkeypatch.setenv("PERSONAL_AI_LAUNCH_AT", str(int(time.time()) - 31 * 86400))
+    assert rpc(c, renewed, "tools/list", {}).status_code == 403
+
+    async def plus(uid):
+        return uid == 222
+
+    monkeypatch.setattr(ai_connect, "has_plus", plus)
+    assert rpc(c, renewed, "tools/list", {}).is_success
+
+
+async def test_parallel_retries_claim_one_write(db):
+    claims = await asyncio.gather(*(store.reserve(222, "kimi", "same", "test", "digest") for _ in range(5)))
+    assert sum(created for created, _ in claims) == 1

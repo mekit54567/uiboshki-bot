@@ -1122,3 +1122,11 @@ async function toggleSdoShare() {
     if (sdoState.share) showToast("Спасибо! Задания группы появятся в дедлайнах через минуту");
   } catch (e) { showToast(e.message); }
 }
+
+function openMyAi() {
+  toggleMore(false);
+  const dialog = document.getElementById("my-ai-dialog");
+  dialog.showModal();
+  window.showMyAI(dialog.querySelector("main"), (path, method = "GET", data) =>
+    api("/api/v1" + path, { method, body: JSON.stringify(data) }));
+}

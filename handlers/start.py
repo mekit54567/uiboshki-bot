@@ -220,9 +220,15 @@ async def cmd_app(message: Message):
         return
     from kapibara.features.identity import login_channel
     news = login_channel.news_line()
+    from aiogram.types import WebAppInfo
+    from kapibara.core.config import WEBAPP_URL
+    if WEBAPP_URL:
+        kb.inline_keyboard.append([InlineKeyboardButton(text="Мой ИИ",
+            web_app=WebAppInfo(url=WEBAPP_URL.rstrip("/") + "/?tab=my-ai"))])
     await message.answer(
         "🚀 Расписание, дедлайны, ДЗ, файлы и чат с ИИ — в одном окне.\n"
         "📱 Без Telegram — uiboshki.ru/app: ставится на телефон и компьютер как приложение.\n"
+        + "Внешний ассистент: Ещё → Мой ИИ.\n"
         + stores_line()
         + (f"\n{news}" if news else ""),
         parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True,
