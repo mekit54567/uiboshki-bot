@@ -28,6 +28,8 @@ void main() {
     await t.tap(find.text('Отключить: Сдача работ'));
     await settle(t);
     expect(requests, contains('DELETE /api/my-ai/qwen?remove_scope=submit.write'));
+    expect(requests.where((request) => request == 'GET /api/my-ai'), hasLength(2));
+    expect(t.takeException(), isNull);
     expect(find.text('Отозвать подключение'), findsOneWidget);
   });
 }

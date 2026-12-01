@@ -40,7 +40,11 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) _reload();
   }
 
-  void _reload() => setState(() => _data = widget.api.get('/my-ai'));
+  void _reload() {
+    setState(() {
+      _data = widget.api.get('/my-ai');
+    });
+  }
 
   Future<void> _revoke(String id, [String? scope]) async {
     setState(() => _busy = id);
