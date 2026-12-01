@@ -9,6 +9,7 @@ import 'package:uiboshki/screens/search.dart';
 import 'package:uiboshki/screens/week.dart';
 import 'package:uiboshki/theme/app_theme.dart';
 import 'package:uiboshki/theme/look.dart';
+import 'package:uiboshki/widgets/common.dart' show now;
 
 import 'fake_api.dart';
 import 'search_test.dart' show targetFixture;
@@ -54,7 +55,7 @@ void main() {
     await settle(t);
     // появился значок «к сегодня» — места меньше: подпись короче, но даты целиком и не сжаты
     final text = find.descendant(of: find.byType(WeekLabelText), matching: find.byType(Text)).last;
-    expect(t.widget<Text>(text).data, matches(RegExp(r'\d (окт|ноя)$')));
+    expect(t.widget<Text>(text).data, endsWith(weekRange(mondayOf(now()).add(const Duration(days: 7)))));
     final fitted = find.ancestor(of: text, matching: find.byType(FittedBox)).first;
     expect(t.getSize(text).width, lessThanOrEqualTo(t.getSize(fitted).width + 0.5));
     expect(t.takeException(), isNull);

@@ -406,12 +406,6 @@ class _FreshMoreState extends State<_FreshMore> {
               onTap: () => screen._themeSheet(context),
             ),
             _FreshRow(
-              key: const Key('more:my-ai'),
-              icon: Icons.link,
-              title: 'Мой ИИ',
-              onTap: () => _push(MyAiScreen(api: _api)),
-            ),
-            _FreshRow(
               key: const Key('more:security'),
               icon: Icons.shield_outlined,
               title: 'Безопасность и мои данные',
@@ -438,6 +432,12 @@ class _FreshMoreState extends State<_FreshMore> {
                   ? 'как пользоваться, другие устройства, поддержка'
                   : 'как пользоваться и другие устройства',
               onTap: _about,
+            ),
+            _FreshRow(
+              key: const Key('more:my-ai'),
+              icon: Icons.link,
+              title: 'Мой ИИ',
+              onTap: () => _push(MyAiScreen(api: _api)),
             ),
           ],
         ),

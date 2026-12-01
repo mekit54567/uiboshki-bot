@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api.dart';
+import '../widgets/common.dart' show showToast, ToastKind;
 
 class MyAiScreen extends StatefulWidget {
   final Api api;
@@ -47,7 +48,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
       await widget.api.delete('/my-ai/$id${scope == null ? '' : '?remove_scope=$scope'}');
       if (mounted) _reload();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) showToast(context, '$e', kind: ToastKind.error);
     } finally {
       if (mounted) setState(() => _busy = null);
     }
@@ -83,9 +84,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
               TextButton(onPressed: () async {
                 final ok = await launchUrl(Uri.parse(p['url']), mode: LaunchMode.externalApplication);
                 if (!ok && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Не удалось открыть приложение ИИ')),
-                  );
+                  showToast(context, 'Не удалось открыть приложение ИИ', kind: ToastKind.error);
                 }
               }, child: Text(grants.containsKey(p['id']) ? 'Открыть ИИ' : 'Подключить')),
             if (grants[p['id']] case final Map g) ...[
