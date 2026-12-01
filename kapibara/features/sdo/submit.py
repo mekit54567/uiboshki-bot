@@ -263,7 +263,7 @@ def status_text(html: str) -> str:
     return el.get_text(" ", strip=True) if el else ""
 
 
-async def _upload(client: httpx.AsyncClient, page: dict, name: str, data: bytes):
+async def _upload(client: httpx.AsyncClient, page: dict, name: str, data: bytes, *, overwrite: bool = True):
     base = {
         "sesskey": page["sesskey"], "repo_id": page["repo_id"], "itemid": page["itemid"],
         "ctx_id": page["ctx_id"], "client_id": page["client_id"], "env": "filemanager",
@@ -279,6 +279,8 @@ async def _upload(client: httpx.AsyncClient, page: dict, name: str, data: bytes)
     if isinstance(res, dict) and res.get("error"):
         raise SubmitError("СДО не принял файл: " + str(res["error"])[:200])
     if isinstance(res, dict) and res.get("event") == "fileexists":
+        if not overwrite:
+            raise SubmitError("Файл с таким именем уже есть. Укажи другое имя или явно выбери замену.")
         new, old = res.get("newfile") or {}, res.get("existingfile") or {}
         resp = await client.post(f"{SDO_BASE_URL}/repository/repository_ajax.php?action=overwrite", data={
             "sesskey": page["sesskey"], "client_id": page["client_id"], "itemid": page["itemid"],
@@ -319,7 +321,8 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
 
 
 async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
-                      files: list[tuple[str, bytes]] | None = None, replace: bool = False) -> dict:
+                      files: list[tuple[str, bytes]] | None = None, replace: bool = False,
+                      allow_statement: bool = True, overwrite: bool = True) -> dict:
     """Загрузить файл(ы) в задание cmid одним ответом (до MAX_FILES за раз, но
     не больше, чем разрешает задание); replace — прежние файлы ответа убрать
     («Редактировать ответ»). → {"status": текст статуса в СДО, "url": ...}"""
@@ -353,7 +356,7 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
             if replace:
                 await _clear_draft(client, page)
             for fname, fdata in files:
-                await _upload(client, page, fname, fdata)
+                await _upload(client, page, fname, fdata, overwrite=overwrite)
             form = dict(page["fields"], submitbutton="Сохранить")
             resp = await client.post(page["action"], data=form)
             if "/login/index.php" in str(resp.url):
@@ -370,6 +373,9 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
                     confirm_form = confirm.find_parent("form")
                     form = form_fields(confirm_form)
                     box = confirm_form.find("input", attrs={"name": "submissionstatement"}) if confirm_form else None
+                    if confirm_form is not None and box is not None and not allow_statement:
+                        return {"status": "Черновик", "url": url, "requires_student": True,
+                                "statement": confirm_form.get_text(" ", strip=True)}
                     if box is not None:
                         form["submissionstatement"] = box.get("value") or "1"
                     form["submitbutton"] = "Продолжить"

@@ -26,7 +26,8 @@ else {
   const deepLink = tab || new URLSearchParams(location.search).get("file");
   if (NEED_LOGIN) return;
   if (!deepLink) maybeOnboard();      // из уведомления — сразу к делу, знакомство потом
-  if (tab === "sdo") openSdo();
+  if (tab === "my-ai") window.addEventListener("DOMContentLoaded", openMyAi, {once:true});
+  else if (tab === "sdo") openSdo();
   else if (tab === "notify") openNotify();
   else if (["deadlines", "files", "chat", "search"].includes(tab)) switchTab(tab);
 })();

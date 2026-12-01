@@ -424,3 +424,10 @@ async def test_starosta_shared_cookie_honest_status(db, moodle, monkeypatch):
     moodle.logged_in = True
     res = c.post("/api/sdo/connect", json={"cookie": "MoodleSession=" + COOKIE, "agree": True}, headers=h).json()
     assert res["state"] == "ok" and "shared" not in res
+
+
+async def test_personal_ai_leaves_attestation_to_student(moodle):
+    moodle.drafts = True
+    result = await sdo_submit.submit_file(COOKIE, 4242, "work.pdf", b"%PDF-work", allow_statement=False)
+    assert result["requires_student"] and result["status"] == "Черновик"
+    assert all(fields.get("action") != ["confirmsubmit"] for _, fields in moodle.posts())

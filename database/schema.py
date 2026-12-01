@@ -28,6 +28,8 @@ async def init_db():
         mode = (await (await db.execute("PRAGMA journal_mode=WAL;")).fetchone())[0]
         if mode != "wal":       # диск не дал WAL (сетевой?) — чтения ждут каждую запись; видно и в /status
             logging.getLogger(__name__).warning(f"база не в WAL, а в {mode} — возможны «database is locked»")
+        from database.ai_connections import migrate as migrate_ai_connections
+        await migrate_ai_connections(db)
         cursor = await db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='deadline_done'"
         )

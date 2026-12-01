@@ -232,7 +232,9 @@ async def api_sdo_submit(body: SdoSubmit, user: dict = CurrentUser):
     except (ValueError, TypeError):     # binascii.Error — тоже ValueError
         raise HTTPException(status_code=400, detail="файл повреждён") from None
     try:
-        result = await sdo_submit.submit_file(cookie, cmid, files=files, replace=body.replace)
+        result = await sdo_submit.submit_file(cookie, cmid, files=files, replace=body.replace,
+                                               allow_statement=user.get("via") != "personal_ai",
+                                               overwrite=body.replace or user.get("via") != "personal_ai")
     except SdoSessionExpired:
         await sdo_accounts.mark_expired(user["id"])
         raise HTTPException(status_code=403, detail="вход в СДО устарел — подключи заново: вкладка СДО → Вход") from None

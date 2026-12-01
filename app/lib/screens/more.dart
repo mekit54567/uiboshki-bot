@@ -19,6 +19,7 @@ import '../theme/tokens.dart';
 import '../widgets/capy.dart';
 import '../widgets/common.dart';
 import 'look_screen.dart';
+import 'my_ai.dart';
 import 'notify.dart';
 import 'notify_fresh.dart' show NotifyHome, freshNotifySummary;
 import 'pulse.dart';
@@ -123,6 +124,12 @@ class MoreScreen extends StatelessWidget {
                       icon: Icons.palette_outlined,
                       title: s.design2 ? 'Оформление' : 'Тема и шрифт',
                       onTap: () => _themeSheet(context),
+                    ),
+                    _TileItem(
+                      key: const Key('more:my-ai'),
+                      icon: Icons.link,
+                      title: 'Мой ИИ',
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => MyAiScreen(api: api))),
                     ),
                     _TileItem(
                       key: const Key('more:security'),

@@ -43,7 +43,15 @@ const Tabs = {
       tick();
       this.show(i);
     });
-    this.show(tabByName(new URLSearchParams(location.search).get("tab")));
+    const deepLink = new URLSearchParams(location.search);
+    this.show(tabByName(deepLink.get("tab")));
+    const cmid = Number(deepLink.get("cmid"));
+    if (Number.isSafeInteger(cmid) && cmid > 0) {
+      openTask({cmid, module:deepLink.get("module") === "quiz" ? "quiz" : "assign"});
+      const url = new URL(location.href);
+      url.searchParams.delete("cmid"); url.searchParams.delete("module");
+      history.replaceState(history.state,"",url);
+    }
   },
   show(i) {
     this.index = i;

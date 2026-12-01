@@ -30,6 +30,8 @@ LIMITS = {
     "site_all": (300, 60),
     "auth_start": (10, 600),   # коды входа в приложение без Telegram — по IP (webapp/routes/auth.py)
     "auth_review": (5, 600),   # код демо-входа проверяющих магазинов — по IP (review_demo.py)
+    "personal_ai": (90, 60),
+    "ai_download": (30, 60),
     "ai_demo": (40, 86400),    # ИИ-чат демо-входа проверяющих магазинов (review_demo.demo_chat) — в сутки
     "lsearch": (30, 60),       # поиск внутри лекций: каждый запрос — вектор у Gemini     # сайт /about: все посетители вместе — зеркало МИРЭА не долбить
 }

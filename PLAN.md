@@ -27,6 +27,10 @@
   [#408](https://github.com/mekit54567/uiboshki-bot/pull/408),
   [#409](https://github.com/mekit54567/uiboshki-bot/pull/409)).
 
+### В разработке
+
+- «Мой ИИ»: подключение личного ассистента, материалы по предмету и сдача через СДО. Условия выпуска и матрица живой приёмки — [в инструкции](docs/store/personal-ai.md).
+
 ### Что ещё открыто
 
 - [#219](https://github.com/mekit54567/uiboshki-bot/pull/219) — карта корпусов.

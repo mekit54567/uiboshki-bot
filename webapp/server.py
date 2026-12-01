@@ -41,7 +41,7 @@ from webapp import deps, pages
 # пути и общие куски страниц — в webapp/pages (их берут и routes/site, meta);
 # здесь — прежние имена, ими пользуются тесты и старые места
 from webapp.pages import FLUTTER_DIR, GUIDE_SLUG, STATIC_DIR, digest as _digest, guide_link as _guide_link  # noqa: F401
-from webapp.routes import (account, achievements, aitest, auth, billing, channel, chat, deadlines, files, legal, meta,
+from webapp.routes import (account, achievements, ai_connect, ai_tools, aitest, auth, billing, channel, chat, deadlines, files, legal, meta,
                            push, rating, reactions, reports, roadmap_page, schedule, sdo, site)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -70,7 +70,7 @@ app.add_middleware(
 
 # Сколько можно прислать в одном запросе: сдача работ — до 3 файлов по 20 МБ
 # (в base64 ~80 МБ), чат с вложением — 10 МБ (~14 МБ), остальное — мелочь.
-BODY_LIMITS = (("/api/sdo/submit", 90 * 1024 * 1024), ("/api/chat", 16 * 1024 * 1024),
+BODY_LIMITS = (("/ai/upload/", 20 * 1024 * 1024), ("/mcp", 90 * 1024 * 1024), ("/api/sdo/submit", 90 * 1024 * 1024), ("/api/chat", 16 * 1024 * 1024),
                ("/api/pulse/lab", 40 * 1024 * 1024))   # журнал разведки Пульса (pulse_lab.MAX_BODY)
 BODY_LIMIT_DEFAULT = 1024 * 1024
 
@@ -160,7 +160,9 @@ async def security_headers(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    if request.url.path.startswith(("/api/", "/dl/", "/sdl/")):
+    if request.url.path.startswith("/my-ai/"):
+        resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    if request.url.path.startswith(("/api/", "/dl/", "/sdl/", "/ai/", "/mcp", "/my-ai/")):
         resp.headers["Cache-Control"] = "no-store"
     elif "v" in request.query_params and request.url.path.endswith((".js", ".css")) and resp.status_code == 200:
         # js/… и app.css со ссылкой ?v=<хэш содержимого> (index_page): новое
@@ -206,7 +208,7 @@ async def ready():
 # ── Обработчики по темам (webapp/routes/*) ──────────────────────────────────
 # Пути у них не пересекаются, так что порядок не важен; важно только, что
 # статика ниже — последней.
-for _module in (schedule, account, achievements, deadlines, files, chat, sdo, channel, site, legal, aitest, auth, meta, push,
+for _module in (ai_connect, ai_tools, schedule, account, achievements, deadlines, files, chat, sdo, channel, site, legal, aitest, auth, meta, push,
                 billing, reports, reactions, rating, roadmap_page):
     app.include_router(_module.router)
 
