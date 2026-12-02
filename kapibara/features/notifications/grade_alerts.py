@@ -14,6 +14,7 @@ import logging
 from kapibara.core.utils import esc
 from datetime import UTC
 from kapibara.core.errors import aside
+from kapibara.core.tasks import spawn
 
 logger = logging.getLogger(__name__)
 PAUSE_SEC = 20          # между людьми: не открывать журналы всех разом
@@ -239,7 +240,7 @@ def check_soon(bot, user_id: int, cookie: str, now=None):
     """Из проверки входа: фоном, чтобы очередь входов не ждала журналы СДО."""
     if not bot or not daytime(now):
         return
-    t = asyncio.ensure_future(check_one(bot, user_id, cookie))
+    t = spawn(check_one(bot, user_id, cookie), name="grade_alert")
     _tasks.add(t)
     t.add_done_callback(_tasks.discard)
 

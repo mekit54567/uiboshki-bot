@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 
+from apscheduler.executors.asyncio import AsyncIOExecutor
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from aiogram import Bot
 
@@ -515,12 +516,20 @@ async def recheck_group(bot: Bot, group_id: int):
             await new_tasks.announce(bot, res["new_ids"], res["moved"])
 
 
-def start_scheduler(bot: Bot) -> AsyncIOScheduler:
+class DrainableExecutor(AsyncIOExecutor):
+    async def wait_idle(self) -> None:
+        # APScheduler 3 shutdown() отменяет даже выполняемые задачи с wait=True.
+        # После scheduler.pause() новых futures не будет, включая ещё не начавшиеся.
+        if pending := {future for future in self._pending_futures if not future.done()}:
+            await asyncio.wait(pending)
+
+
+def start_scheduler(bot: Bot, executor: AsyncIOExecutor | None = None) -> AsyncIOScheduler:
     from kapibara.features.schedule.diff import check_schedule_changes
     from kapibara.features.sdo import check as sdo_check
     sdo_check.set_runner(lambda gid: recheck_group(bot, gid))
 
-    scheduler = AsyncIOScheduler(timezone=TIMEZONE)
+    scheduler = AsyncIOScheduler(timezone=TIMEZONE, executors={"default": executor} if executor else {})
     scheduler.add_job(send_morning_schedule,       "cron", hour=SCHEDULE_HOUR,          minute=SCHEDULE_MINUTE,          args=[bot])
     scheduler.add_job(send_group_morning_digest,   "cron", hour=SCHEDULE_HOUR,          minute=SCHEDULE_MINUTE,          args=[bot])
     scheduler.add_job(send_deadline_reminders, "cron", hour=DEADLINE_REMINDER_HOUR, minute=DEADLINE_REMINDER_MINUTE, args=[bot])

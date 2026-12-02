@@ -9,6 +9,7 @@ from database import _conn
 from database._conn import connect
 from database.privacy import NOT_ERASING
 from datetime import UTC
+from kapibara.core.tasks import spawn
 
 
 # ── Solver history ────────────────────────────────────────────────────────────
@@ -69,7 +70,7 @@ async def add_event(user_id: int, kind: str):
         return
     global _flusher
     if _flusher is None or _flusher.done() or _flusher.get_loop() is not asyncio.get_running_loop():
-        _flusher = asyncio.create_task(_flush_later())
+        _flusher = spawn(_flush_later(), name="stats_flush")
 
 
 async def _flush_later():

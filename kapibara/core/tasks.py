@@ -17,6 +17,13 @@ logger = logging.getLogger(__name__)
 _running: set[asyncio.Task] = set()
 
 
+async def wait_idle() -> None:
+    """После закрытия входов дождаться и задач, созданных уже в фоне."""
+    loop = asyncio.get_running_loop()
+    while pending := {task for task in _running if task.get_loop() is loop and not task.done()}:
+        await asyncio.wait(pending)
+
+
 def _done(task: asyncio.Task) -> None:
     _running.discard(task)
     if task.cancelled():

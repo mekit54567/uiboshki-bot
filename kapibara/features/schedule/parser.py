@@ -11,6 +11,7 @@ import logging
 from datetime import date, datetime, timedelta
 
 from kapibara.core.config import ICAL_URL, SCHEDULE_CACHE_TTL_SECONDS
+from kapibara.core.tasks import spawn
 
 from kapibara.features.schedule.hidden import unfiltered
 logger = logging.getLogger(__name__)
@@ -141,9 +142,7 @@ def _start_refresh() -> asyncio.Task:
     global _inflight
     loop = asyncio.get_running_loop()
     if _inflight is None or _inflight.done() or _inflight.get_loop() is not loop:
-        _inflight = loop.create_task(_refresh())
-        # ошибку забирает тот, кто ждёт; у фонового обновления ждущих нет — гасим «never retrieved»
-        _inflight.add_done_callback(lambda t: t.cancelled() or t.exception())
+        _inflight = spawn(_refresh(), name="schedule_refresh")
     return _inflight
 
 
