@@ -192,7 +192,10 @@ void main() {
       await settle(t);
       await t.tap(find.bySemanticsLabel('Ещё'));
       await settle(t);
-      await t.tap(find.text('Календарь'));
+      final tile = find.byKey(const Key('more:calendar'));
+      await t.scrollUntilVisible(tile, 200, scrollable: find.byType(Scrollable).first);
+      await settle(t);
+      await t.tap(tile.hitTestable());
       await settle(t);
       await t.tap(find.text('Добавить в календарь'));
       await settle(t);
@@ -209,14 +212,17 @@ void main() {
       await settle(t);
       await t.tap(find.bySemanticsLabel('Ещё'));
       await settle(t);
-      await t.tap(find.text('Календарь'));
+      final tile = find.byKey(const Key('more:calendar'));
+      await t.scrollUntilVisible(tile, 200, scrollable: find.byType(Scrollable).first);
+      await settle(t);
+      await t.tap(tile.hitTestable());
       await settle(t);
       await t.tap(find.text('Добавить в календарь'));
       await settle(t);
       expect(copied.single, 'https://www.uiboshki.ru/ics/tok');
       expect(find.byType(AppToast), findsOneWidget);
 
-      await t.tap(find.text('Календарь'));
+      await t.tap(tile.hitTestable());
       await settle(t);
       await t.tap(find.text('Скопировать ссылку'));
       await settle(t);

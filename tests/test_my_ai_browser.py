@@ -1,0 +1,443 @@
+"""Браузерная приёмка с Chromium, временной SQLite и тестовым клиентом OAuth.
+
+Запуск: python -m pytest -q tests/test_my_ai_browser.py
+Нужны Python Playwright и Chromium (CHROMIUM=/path/to/chromium при необходимости).
+MY_AI_SCREENSHOTS указывает необязательный каталог для снимков.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+from threading import Thread
+from time import monotonic, sleep
+from itertools import pairwise
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import httpx
+import pytest
+import uvicorn
+from starlette.responses import PlainTextResponse
+
+from database import ai_connections
+from database.sessions import create_session
+from kapibara.features.privacy import privacy
+from webapp.routes import ai_connect
+from webapp.server import app
+from tests.test_personal_ai import call
+from tests.test_webapp_auth import _make_init_data
+from tests.test_webapp_smoke_browser import TG_STUB
+
+CALLBACK_PATH = "/test-oauth-client/done"
+VERIFIER = "a" * 64
+CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode().rstrip("=")
+PROVIDER = "qwen"
+SCOPES = ("study.read", "files.read", "settings.write", "submit.write")
+POLICY_LABEL = re.compile(r"соглашени|обрабатываются данные", re.IGNORECASE)
+ACCEPT_LABEL = re.compile(r"^(Привязать|Разрешить)$")
+
+
+@pytest.fixture
+def chromium(account):
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runner:
+        bundled = Path(runner.chromium.executable_path)
+        executable = os.getenv("CHROMIUM") or (str(bundled) if bundled.is_file() else shutil.which("chromium"))
+        if not executable:
+            pytest.skip("установи Chromium или укажи путь в CHROMIUM")
+        browser = runner.chromium.launch(executable_path=executable)
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+async def account(db, monkeypatch):
+    monkeypatch.delenv("PERSONAL_AI_LAUNCH_AT", raising=False)
+    monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222")
+    monkeypatch.setenv("DESIGN3", "new")
+    await db.upsert_user(222, "student", "Александра-Константинопольская")
+    await privacy.give(222, "pd", "test")
+    return await create_session(222, "browser")
+
+
+@pytest.fixture
+def stand(chromium, account, monkeypatch):
+    async def local_app(scope, receive, send):
+        if scope.get("path") == CALLBACK_PATH:
+            await PlainTextResponse("Тестовый OAuth callback")(scope, receive, send)
+        else:
+            await app(scope, receive, send)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        issuer = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        callback = issuer + CALLBACK_PATH
+        monkeypatch.setattr(ai_connect.deps, "WEBAPP_URL", issuer)
+        monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({
+            PROVIDER: {"redirects": [callback], "manual": True, "submit": True},
+        }))
+        server = uvicorn.Server(uvicorn.Config(local_app, lifespan="off", log_level="warning"))
+        worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            deadline = monotonic() + 5
+            while not server.started and worker.is_alive() and monotonic() < deadline:
+                sleep(0.01)
+            assert server.started, "локальный сервер OAuth не запустился"
+            with httpx.Client(base_url=issuer, trust_env=False) as client:
+                def open_page(width=390, theme="light", signed_in=True):
+                    context = chromium.new_context(
+                        viewport={"width": width, "height": 640},
+                        color_scheme=theme,
+                        service_workers="block",
+                        proxy={"server": "http://127.0.0.1:1", "bypass": "127.0.0.1"},
+                    )
+                    context.set_default_timeout(8000)
+                    if signed_in:
+                        context.add_init_script(
+                            f'if (location.origin === {json.dumps(issuer)}) '
+                            f'localStorage.setItem("flutter.uib_token", {json.dumps(json.dumps(account))});'
+                        )
+
+                    def local_only(route):
+                        url = urlsplit(route.request.url)
+                        if f"{url.scheme}://{url.netloc}" == issuer:
+                            route.continue_()
+                        else:
+                            route.abort()
+
+                    context.route("**/*", local_only)
+                    return context.new_page()
+
+                yield client, open_page, account, issuer
+        finally:
+            for context in chromium.contexts:
+                context.close()
+            server.should_exit = True
+            worker.join(timeout=5)
+
+
+def open_consent(page, issuer, state="browser", scopes=SCOPES, provider=PROVIDER):
+    oauth_query = urlencode({
+        "client_id": provider, "redirect_uri": issuer + CALLBACK_PATH, "response_type": "code",
+        "code_challenge": CHALLENGE, "code_challenge_method": "S256",
+        "scope": " ".join(scopes), "state": state,
+    })
+    with page.expect_response(lambda response: "/ai/authorize?" in response.url) as authorization:
+        page.goto(f"{issuer}/ai/authorize?{oauth_query}")
+    assert authorization.value.status == 307
+
+
+def consent_controls(page):
+    # Старый текст оставлен в селекторе, чтобы этот же тест можно было
+    # запустить на базовом коммите и сравнить поведение.
+    return (
+        page.get_by_role("link", name=POLICY_LABEL),
+        page.get_by_role("button", name=ACCEPT_LABEL),
+        page.get_by_role("button", name="Отмена", exact=True),
+    )
+
+
+def capture(page, name):
+    if directory := os.getenv("MY_AI_SCREENSHOTS"):
+        path = Path(directory)
+        path.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=path / f"{name}.png", full_page=True)
+
+
+def assert_narrow_rows(controls):
+    rows = [control.bounding_box() for control in controls]
+    assert all(row is not None and row["height"] >= 44 for row in rows)
+    for above, below in pairwise(rows):
+        assert below["y"] - (above["y"] + above["height"]) >= 8, (
+            "Ссылка, подтверждение и отмена должны идти отдельными рядами с зазором"
+        )
+
+
+def callback_query(page, issuer):
+    page.wait_for_url(issuer + CALLBACK_PATH + "?**")
+    return parse_qs(urlsplit(page.url).query)
+
+
+@pytest.mark.parametrize("width", [320, 375, 430, 1440])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_consent_controls_fit_and_can_be_activated(stand, width, theme):
+    client, open_page, account, issuer = stand
+    page = open_page(width, theme)
+    open_consent(page, issuer)
+    controls = consent_controls(page)
+    for control in controls:
+        control.wait_for(state="visible")
+    if width <= 430:
+        assert_narrow_rows(controls)
+    assert page.locator("html").get_attribute("data-dark") == ("1" if theme == "dark" else "0")
+
+    page.wait_for_function("document.documentElement.dataset.fresh === '1'")
+    capture(page, f"consent-{width}-{theme}-100")
+    page.locator("#panel").evaluate("""root => {
+      const text = root.querySelectorAll('h1, h2, p, label, legend, button, a, span');
+      const sizes = [...text].map(el => parseFloat(getComputedStyle(el).fontSize));
+      text.forEach((el, index) => { el.style.fontSize = sizes[index] * 2 + 'px'; });
+    }""")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if width <= 430:
+        assert_narrow_rows(controls)
+    rects = []
+    for control in controls:
+        control.scroll_into_view_if_needed()
+        assert control.evaluate("""element => [...element.getClientRects()].some(rect => {
+          const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          return element.contains(target);
+        })""")
+        rects.append(control.evaluate("""element => [...element.getClientRects()].map(rect =>
+          ({left: rect.left, right: rect.right, top: rect.top + scrollY, bottom: rect.bottom + scrollY}))"""))
+        control.focus()
+        assert control.evaluate("element => document.activeElement === element")
+    for index, fragments in enumerate(rects):
+        for a in fragments:
+            for b in [fragment for control in rects[index + 1:] for fragment in control]:
+                assert min(a["right"], b["right"]) <= max(a["left"], b["left"]) or (
+                    min(a["bottom"], b["bottom"]) <= max(a["top"], b["top"])
+                )
+
+    capture(page, f"consent-{width}-{theme}-200")
+
+    policy, accept, cancel = controls
+    page.locator('input[value="files.read"]').check()
+    with page.expect_popup() as popup:
+        policy.click()
+    popup.value.wait_for_url(f"{issuer}/privacy**")
+    popup.value.close()
+    assert page.locator('input[value="study.read"]').is_checked()
+    assert page.locator('input[value="files.read"]').is_checked()
+    policy.focus()
+    page.keyboard.press("Tab")
+    assert accept.evaluate("element => document.activeElement === element")
+    page.keyboard.press("Tab")
+    assert cancel.evaluate("element => document.activeElement === element")
+    page.keyboard.press("Enter")
+    assert callback_query(page, issuer) == {"error": ["access_denied"], "state": ["browser"], "iss": [issuer]}
+    overview = client.get("/api/v1/my-ai", headers={"Authorization": f"Bearer {account}"})
+    assert overview.json()["connections"] == []
+
+
+@pytest.mark.consent_real
+def test_consent_retry_selective_grant_and_revoke(stand):
+    client, open_page, account, issuer = stand
+    page = open_page(signed_in=False)
+    open_consent(page, issuer, state="selected")
+    resume = page.get_by_role("button", name="Я вошёл — продолжить", exact=True)
+    resume.wait_for(state="visible")
+    capture(page, "oauth-01-login-required")
+    page.evaluate(
+        "token => localStorage.setItem('flutter.uib_token', JSON.stringify(token))",
+        account,
+    )
+    resume.click()
+    _, accept, cancel = consent_controls(page)
+    accept.wait_for(state="visible")
+    page.locator('input[value="study.read"]').uncheck()
+    accept.click()
+    page.get_by_text("Выбери хотя бы одно", exact=False).wait_for(state="visible")
+
+    page.locator('input[value="study.read"]').check()
+    page.locator('input[value="settings.write"]').check()
+    capture(page, "oauth-02-selected-rights")
+    page.route("**/api/v1/my-ai/consent", lambda route: route.abort(), times=1)
+    accept.click()
+    page.get_by_text(re.compile(r"Нет связи с сервером|Не удалось завершить подключение")).wait_for(state="visible")
+    assert page.locator('input[value="settings.write"]').is_checked()
+    capture(page, "oauth-03-retry-after-network-error")
+    pending = []
+    page.route("**/api/v1/my-ai/consent", lambda route: pending.append(route))
+    with page.expect_request("**/api/v1/my-ai/consent"):
+        accept.click()
+    accept.wait_for(state="visible")
+    assert accept.is_disabled() and cancel.is_disabled()
+    assert page.locator('input[value="study.read"]').is_disabled()
+    accept.evaluate("button => button.click()")
+    cancel.evaluate("button => button.click()")
+    capture(page, "oauth-04-request-pending")
+    assert len(pending) == 1
+    pending[0].continue_()
+    query = callback_query(page, issuer)
+    assert len(pending) == 1
+    page.unroute("**/api/v1/my-ai/consent")
+    assert query["state"] == ["selected"] and query["iss"] == [issuer]
+
+    def exchange(code):
+        response = client.post("/ai/token", data={
+            "grant_type": "authorization_code", "code": code, "code_verifier": VERIFIER,
+            "client_id": PROVIDER, "redirect_uri": issuer + CALLBACK_PATH, "resource": f"{issuer}/mcp",
+        })
+        assert response.status_code == 200
+        return response.json()
+
+    tokens = exchange(query["code"][0])
+    assert set(tokens["scope"].split()) == {"study.read", "settings.write"}
+    headers = {"Authorization": f"Bearer {account}"}
+
+    def grants():
+        return client.get("/api/v1/my-ai", headers=headers).json()["connections"]
+
+    page.goto(f"{issuer}/my-ai/")
+    page.get_by_text("Qwen", exact=True).click()
+    page.get_by_role("button", name=re.compile(r"Отключить.*напоминани", re.IGNORECASE)).click()
+    page.get_by_role("button", name=re.compile(r"Отключить.*напоминани", re.IGNORECASE)).wait_for(state="detached")
+    assert grants()[0]["scopes"] == "study.read"
+    page.get_by_role("button", name="Отозвать подключение", exact=True).click()
+    page.get_by_role("button", name="Отозвать подключение", exact=True).wait_for(state="detached")
+    assert grants() == []
+    assert client.post("/mcp", headers={"Authorization": f'Bearer {tokens["access_token"]}'}, json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {},
+    }).status_code == 401
+    capture(page, "oauth-05-connection-revoked")
+
+    open_consent(page, issuer, state="reconnect", scopes=("study.read",))
+    consent_controls(page)[1].click()
+    assert exchange(callback_query(page, issuer)["code"][0])["scope"] == "study.read"
+    assert grants()[0]["scopes"] == "study.read"
+    page.goto(f"{issuer}/my-ai/")
+    page.get_by_text("Qwen", exact=True).click()
+    page.get_by_role("button", name="Отозвать подключение", exact=True).wait_for()
+    capture(page, "oauth-06-reconnected")
+
+
+def test_consent_can_be_cancelled_when_account_is_ineligible(stand, monkeypatch):
+    client, open_page, account, issuer = stand
+    monkeypatch.delenv("PERSONAL_AI_REVIEWERS")
+    page = open_page()
+    open_consent(page, issuer, state="ineligible")
+    cancel = page.get_by_role("button", name="Отмена", exact=True)
+    cancel.wait_for(state="visible")
+    assert page.get_by_role("button", name=ACCEPT_LABEL).count() == 0
+    assert page.get_by_role("checkbox").count() == 0
+    capture(page, "oauth-07-ineligible")
+    cancel.click()
+    assert callback_query(page, issuer) == {"error": ["access_denied"], "state": ["ineligible"], "iss": [issuer]}
+    overview = client.get("/api/v1/my-ai", headers={"Authorization": f"Bearer {account}"})
+    assert overview.json()["connections"] == []
+
+
+def open_shell(stand, monkeypatch, width, theme, fresh=True):
+    _, open_page, _, origin = stand
+    page = open_page(width, theme)
+    page.add_init_script(f"""
+      localStorage.setItem('flutter.uib_look_fresh', '{json.dumps(fresh)}');
+      localStorage.setItem('flutter.uib_toured', 'true');
+      localStorage.setItem('onboarded_v1', '1');
+      localStorage.setItem('news_seen', 'v5.50');
+    """)
+    monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({
+        "chatgpt": {"manual": True, "redirects": [origin + CALLBACK_PATH]},
+    }))
+
+    # Оболочка параллельно запрашивает расписание и СДО. Подменяем её фоновые
+    # запросы, сам экран подключений обращается к настоящему локальному API.
+    def shell_data(route):
+        path = urlsplit(route.request.url).path.replace("/api/v1/", "/api/")
+        if path.startswith("/api/my-ai"):
+            return route.fallback()
+        data = {
+            "/api/meta": {"api": 1, "features": {"design2": True, "design3": "opt"}, "links": {}},
+            "/api/me": {"first_name": "Тест", "group": {"id": 7, "name": "Тестовая группа"}},
+            "/api/today": {"date": "2026-12-02", "weekday": "Среда", "label": "2 декабря", "lessons": [], "deadlines": []},
+            "/api/day": {"lessons": [], "weekday": "Среда"}, "/api/week": {"days": []},
+            "/api/sdo/grades": {"courses": []}, "/api/sdo/status": {"connected": False},
+            "/api/plus": {"hidden": True}, "/api/donate": {"hidden": True},
+        }
+        route.fulfill(json=data.get(path, {}))
+
+    page.route("**/api/**", shell_data)
+    return page, origin
+
+
+@pytest.mark.parametrize(("width", "theme", "fresh"), [
+    (320, "dark", True), (375, "light", True), (430, "dark", False), (1440, "light", False),
+])
+def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
+    page, origin = open_shell(stand, monkeypatch, width, theme, fresh)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+    page.goto(origin + "/app")
+    page.get_by_role("tab", name="Ещё", exact=True).click()
+    entry = page.get_by_role("button", name=re.compile("ИИ-помощники"))
+    entry.wait_for()
+    page.wait_for_load_state("networkidle")
+    entry.focus()
+    capture(page, f"settings-{width}-{theme}")
+    entry.click()
+    page.wait_for_url(origin + "/my-ai/")
+    page.get_by_role("heading", level=1, name="ИИ-помощники").wait_for()
+    card = page.locator('details[data-client="chatgpt"]')
+    assert "Можно подключить" in card.locator(":scope > summary").inner_text()
+    card.locator(":scope > summary").click()
+    assert card.locator("ol li").count() == 3
+    card.get_by_role("button", name="Скопировать адрес").click()
+    assert page.evaluate("navigator.clipboard.readText()") == origin + "/mcp"
+    assert card.get_by_role("link", name="Открыть плагины ChatGPT").get_attribute("href") == "https://chatgpt.com/plugins"
+    for other in ("claude", "gemini", "qwen", "kimi"):
+        assert "Подключение готовится" in page.locator(f'details[data-client="{other}"] > summary').inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    capture(page, f"chatgpt-card-{width}-{theme}")
+    page.go_back()
+    page.get_by_role("tab", name="Ещё", exact=True).wait_for()
+
+
+def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
+    page, origin = open_shell(stand, monkeypatch, 375, "dark")
+    telegram_init = _make_init_data(user={"id": 222, "first_name": "Тест"})
+    page.add_init_script(TG_STUB % json.dumps(telegram_init))
+    page.goto(origin + "/")
+    page.locator("#more-btn").click()
+    page.get_by_role("button", name="ИИ-помощники", exact=True).click()
+    dialog = page.get_by_role("dialog", name="ИИ-помощники")
+    chatgpt = dialog.locator('details[data-client="chatgpt"] > summary')
+    chatgpt.click()
+    dialog.get_by_role("button", name="Скопировать адрес").wait_for()
+    capture(page, "mini-app-menu-375-dark")
+    dialog.get_by_role("button", name="Закрыть").click()
+    page.goto(origin + "/?tab=my-ai")
+    chatgpt.wait_for()
+    assert dialog.is_visible()
+
+
+@pytest.fixture
+async def saved_chatgpt_access(db, account):
+    await db.add_deadline("Учебный пример", "Проверить эскиз", "2099-03-15", None, 222)
+    redirect = "https://oauth-client.test/fixture"
+    code = await ai_connections.issue(222, "chatgpt", redirect, CHALLENGE, "study.read")
+    return await ai_connections.exchange("chatgpt", code, redirect, CHALLENGE)
+
+
+@pytest.mark.consent_real
+def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand, monkeypatch):
+    client, _, account, issuer = stand
+    page, _ = open_shell(stand, monkeypatch, 375, "dark")
+    headers = {"Authorization": f"Bearer {account}"}
+
+    def read_deadline():
+        rows = call(client, saved_chatgpt_access, "find_deadlines", query="Проверить эскиз")
+        assert len(rows) == 1 and rows[0]["due_date"] == "2099-03-15"
+        assert client.get("/api/v1/my-ai", headers=headers).json()["connections"][0]["scopes"] == "study.read"
+
+    read_deadline()
+    page.goto(issuer + "/app")
+    page.get_by_role("tab", name="Ещё", exact=True).click()
+    page.get_by_role("button", name=re.compile("ИИ-помощники")).click()
+    card = page.locator('details[data-client="chatgpt"] > summary')
+    card.click()
+    assert "Подключено" in card.inner_text()
+    guide = page.get_by_text("Как подключить ещё раз", exact=True)
+    copy = page.get_by_role("button", name="Скопировать адрес")
+    assert not copy.is_visible()
+    capture(page, "oauth-existing-chatgpt-fixture")
+    guide.click()
+    assert copy.is_visible()
+    open_consent(page, issuer, scopes=("study.read", "settings.write"), provider="chatgpt")
+    page.get_by_role("button", name="Отмена", exact=True).click()
+    assert callback_query(page, issuer)["error"] == ["access_denied"]
+    read_deadline()

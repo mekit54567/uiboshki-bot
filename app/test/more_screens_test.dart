@@ -5,6 +5,8 @@ import 'package:uiboshki/main.dart';
 import 'package:uiboshki/screens/notify.dart';
 import 'package:uiboshki/screens/security.dart';
 import 'package:uiboshki/theme/app_theme.dart';
+import 'package:uiboshki/theme/look.dart';
+import 'package:uiboshki/widgets/common.dart';
 
 import 'fake_api.dart';
 import 'util.dart';
@@ -142,6 +144,42 @@ void main() {
     await settle(t);
     expect(asked, contains('DELETE /api/auth/identities/yandex'));
   });
+
+  for (final fresh in [false, true]) {
+    testWidgets('«Ещё»: ИИ-помощники открываются, новый вид: $fresh', (t) async {
+      SharedPreferences.setMockInitialValues({'uib_toured': true, 'uib_look_fresh': fresh});
+      phone(t);
+      final requests = <String>[];
+      final api = fakeApi(
+        requests: requests,
+        overrides: {
+          'GET /api/meta': {'features': {'design2': true, 'design3': 'opt'}},
+          'GET /api/my-ai': {'account': 'Студент', 'eligible': true, 'clients': [], 'connections': [], 'history': []},
+        },
+      );
+      await t.pumpWidget(UiboApp(api: api, design2: true, look: Look(fresh: fresh)));
+      await settle(t);
+      await t.tap(find.bySemanticsLabel('Ещё'));
+      await settle(t);
+      expect(find.byKey(const ValueKey('more:fresh')), fresh ? findsOneWidget : findsNothing);
+      final entry = find.byKey(const Key('more:my-ai'));
+      await t.scrollUntilVisible(entry, 260, scrollable: find.byType(Scrollable).first);
+      expect(find.descendant(of: entry, matching: find.text('ИИ-помощники')), findsOneWidget);
+      final security = find.byKey(const Key('more:security'));
+      if (fresh) {
+        expect(t.getTopLeft(entry).dy, lessThan(t.getTopLeft(security).dy));
+      } else {
+        expect(t.getTopLeft(entry).dy, t.getTopLeft(security).dy);
+        expect(t.getTopLeft(entry).dx, lessThan(t.getTopLeft(security).dx));
+      }
+      await t.tap(entry);
+      await settle(t);
+
+      expect(find.text(FitWords.glue('ИИ-помощники')), findsOneWidget);
+      expect(find.text('Аккаунт: Студент'), findsOneWidget);
+      expect(requests, contains('GET /api/my-ai'));
+    });
+  }
 
   testWidgets('«Ещё»: предмет по выбору — «Хожу» уходит на сервер', (t) async {
     SharedPreferences.setMockInitialValues({'uib_toured': true});

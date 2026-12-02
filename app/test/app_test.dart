@@ -247,9 +247,10 @@ void main() {
     // «Ещё → Как пользоваться» — тур снова, «Пропустить» закрывает
     await t.tap(find.bySemanticsLabel('Ещё'));
     await settle(t);
-    await t.ensureVisible(find.text('Как пользоваться'));
-    await settle(t); // прокрутка ложится только на следующем кадре
-    await t.tap(find.text('Как пользоваться'));
+    final tour = find.text('Как пользоваться');
+    await t.scrollUntilVisible(tour, 260, scrollable: find.byType(Scrollable).first);
+    await settle(t);
+    await t.tap(tour.hitTestable());
     await settle(t);
     expect(find.text('Что где'), findsOneWidget);
     await t.tap(find.text('Пропустить'));

@@ -53,7 +53,7 @@ async def check_access(grant, scope=None):
             headers={"WWW-Authenticate": f'Bearer resource_metadata="{issuer()}/.well-known/oauth-protected-resource/mcp"'},
         )
     if await privacy.blocked(grant["user_id"]) or not await eligible(grant["user_id"]):
-        raise HTTPException(403, "Доступ приостановлен. Открой раздел «Мой ИИ» в Капибаре.")
+        raise HTTPException(403, "Доступ приостановлен. Открой раздел «ИИ-помощники» в Капибаре.")
     if scope and scope not in grant["scopes"].split():
         raise HTTPException(403, "Разрешение не выдано")
     if scope == "submit.write" and not clients()[grant["client"]].get("submit", False):
