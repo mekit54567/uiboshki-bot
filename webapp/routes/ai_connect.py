@@ -70,6 +70,7 @@ async def resource_metadata():
 async def oauth_metadata():
     return {
         "issuer": issuer(),
+        "authorization_response_iss_parameter_supported": True,
         "authorization_endpoint": issuer() + "/ai/authorize",
         "token_endpoint": issuer() + "/ai/token",
         "response_types_supported": ["code"],
@@ -108,27 +109,44 @@ async def register(body: Registration):
     }
 
 
-def validate(params):
+def _validate_redirect(params):
     cfg = clients().get(params.get("client_id"))
-    if not cfg or params.get("client_id") not in NAMES or params.get("redirect_uri") not in cfg["redirects"]:
+    if not cfg or params.get("client_id") not in NAMES or params.get("redirect_uri") not in cfg.get("redirects", ()):
         raise HTTPException(400, "Неизвестный клиент или адрес возврата")
+
+
+def _requested_scopes(params):
+    if params.get("response_type") != "code":
+        return (), "unsupported_response_type"
     if (
-        params.get("response_type") != "code"
-        or params.get("code_challenge_method") != "S256"
+        params.get("code_challenge_method") != "S256"
         or not re.fullmatch(r"[A-Za-z0-9_-]{43}", params.get("code_challenge", ""))
         or params.get("resource", issuer() + "/mcp") != issuer() + "/mcp"
     ):
-        raise HTTPException(400, "Недействительный запрос OAuth")
+        return (), "invalid_request"
     scopes = params.get("scope", " ".join(RIGHTS)).split()
     if not scopes or set(scopes) - set(RIGHTS):
-        raise HTTPException(400, "Неизвестные разрешения")
-    return scopes
+        return (), "invalid_scope"
+    return scopes, None
+
+
+def _authorization_response(params, **query):
+    # RFC 9207: OAuth clients verify the exact issuer on both code and error responses.
+    dest = urlsplit(params["redirect_uri"])
+    reserved = {"iss", "state", "code", "error", "error_description", "error_uri"}
+    pairs = [(key, value) for key, value in parse_qsl(dest.query, keep_blank_values=True) if key not in reserved]
+    if "state" in params:
+        query["state"] = params["state"]
+    return dest._replace(query=urlencode([*pairs, *query.items(), ("iss", issuer())])).geturl()
 
 
 @router.get("/ai/authorize")
 async def authorize(request: Request):
-    validate(request.query_params)
-    return RedirectResponse("/my-ai/#" + urlencode(request.query_params), headers={"Cache-Control": "no-store"})
+    p = request.query_params
+    _validate_redirect(p)
+    _, error = _requested_scopes(p)
+    url = _authorization_response(p, error=error) if error else "/my-ai/#" + urlencode(p)
+    return RedirectResponse(url, headers={"Cache-Control": "no-store"})
 
 
 class Consent(BaseModel):
@@ -139,23 +157,18 @@ class Consent(BaseModel):
 @router.post("/api/my-ai/consent")
 async def consent(body: Consent, user: dict = CurrentUser):
     p = body.params
-    requested = validate(p)
+    _validate_redirect(p)
+    requested, error = _requested_scopes(p)
+    if error:
+        raise HTTPException(400, "Недействительный запрос OAuth")
     if not body.scopes:
-        dest = urlsplit(p["redirect_uri"])
-        query = {"error": "access_denied"}
-        if "state" in p:
-            query["state"] = p["state"]
-        return {"redirect": dest._replace(query=urlencode(parse_qsl(dest.query) + list(query.items()))).geturl()}
+        return {"redirect": _authorization_response(p, error="access_denied")}
     if set(body.scopes) - set(requested) or not await eligible(user["id"]):
         raise HTTPException(403, "Доступ не выдан")
     code = await store.issue(
         user["id"], p["client_id"], p["redirect_uri"], p["code_challenge"], " ".join(sorted(set(body.scopes)))
     )
-    query = {"code": code}
-    if "state" in p:
-        query["state"] = p["state"]
-    dest = urlsplit(p["redirect_uri"])
-    return {"redirect": dest._replace(query=urlencode(parse_qsl(dest.query) + list(query.items()))).geturl()}
+    return {"redirect": _authorization_response(p, code=code)}
 
 
 @router.post("/ai/token")
