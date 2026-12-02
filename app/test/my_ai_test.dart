@@ -67,7 +67,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text(unavailable), findsOneWidget);
       expect(find.text('Скопировать адрес'), findsNothing);
-      expect(find.text('Инструкция ChatGPT'), name == 'ChatGPT' ? findsOneWidget : findsNothing);
+      expect(find.text('Открыть плагины ChatGPT'), name == 'ChatGPT' ? findsOneWidget : findsNothing);
       await t.tap(card);
       await t.pumpAndSettle();
     }

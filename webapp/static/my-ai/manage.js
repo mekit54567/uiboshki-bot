@@ -87,8 +87,8 @@ window.showMyAI = async function (root, api, params = null) {
     else if (!configured) add("p","Настройка этого сервиса ещё не завершена.",row);
     if (p.details && p.details !== "Подключение проходит проверку") add("p",p.details,row);
     if (p.id === "chatgpt") {
-      add("p","Тестовое подключение настраивается в веб-версии ChatGPT.",row);
-      link("Инструкция ChatGPT","https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt",row);
+      add("p","В браузере открой плагины ChatGPT и выбери «Добавить» → «Добавить пользовательский сервер MCP».",row);
+      link("Открыть плагины ChatGPT","https://chatgpt.com/plugins",row);
     }
     if (grant) {
       add("p",grant.scopes.split(" ").map(s=>rights[s]).filter(Boolean).join(" · "),row);
@@ -100,9 +100,17 @@ window.showMyAI = async function (root, api, params = null) {
       button("Отозвать подключение",async()=>{await api("/my-ai/"+p.id,"DELETE"); await reload();},row);
     }
     if (data.eligible && address) {
-      add("p","В настройках удалённого MCP укажи адрес ниже. Если клиент запрашивает Client ID, введи "+p.id+".",row);
+      if (p.id === "chatgpt") {
+        add("p","Назови плагин «Капибара», вставь адрес ниже и выбери OAuth. Затем создай плагин.",row);
+        add("p","Когда ChatGPT попросит подключиться, войди в Капибару и разреши доступ.",row);
+      } else {
+        add("p","В настройках удалённого MCP укажи адрес ниже. Если клиент запрашивает Client ID, введи "+p.id+".",row);
+      }
       add("code",address,row);
       button("Скопировать адрес",()=>navigator.clipboard.writeText(address),row);
+    }
+    if (p.id === "chatgpt") {
+      link("Справка OpenAI","https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt",row);
     }
     if (data.eligible && p.url) link(grant ? "Открыть ИИ" : "Подключить",p.url,row);
   }
