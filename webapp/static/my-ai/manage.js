@@ -24,6 +24,9 @@ window.showMyAI = async function (root, api, params = null) {
   }
   const reload = () => window.showMyAI(root,api,params);
   let data;
+  const expanded = new Set(
+    Array.from(root.querySelectorAll("details[data-client][open]"), row => row.dataset.client)
+  );
   root.replaceChildren();
   add("h1","Мой ИИ").classList.add("ttl");
   try { data = await api("/my-ai"); } catch (e) {
@@ -65,9 +68,28 @@ window.showMyAI = async function (root, api, params = null) {
     return;
   }
   for (const p of data.clients) {
-    const row = add("section","");
-    add("h2",p.name,row); add("p",p.details,row);
     const grant = data.connections.find(g=>g.client === p.id);
+    const address = p.manual && data.mcp_url;
+    const configured = address || p.url;
+    const status = !data.eligible ? "Доступ пока закрыт"
+      : grant ? "Подключено" : configured ? "Можно подключить" : "Подключение готовится";
+
+    const card = add("details","");
+    card.classList.add("my-ai-client");
+    card.dataset.client = p.id;
+    card.open = expanded.has(p.id);
+    const summary = add("summary","",card);
+    add("strong",p.name,summary);
+    add("small"," " + status,summary);
+
+    const row = add("div","",card);
+    if (!data.eligible) add("p","Подключение ещё не открыто для этого аккаунта.",row);
+    else if (!configured) add("p","Настройка этого сервиса ещё не завершена.",row);
+    if (p.details && p.details !== "Подключение проходит проверку") add("p",p.details,row);
+    if (p.id === "chatgpt") {
+      add("p","Тестовое подключение настраивается в веб-версии ChatGPT.",row);
+      link("Инструкция ChatGPT","https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt",row);
+    }
     if (grant) {
       add("p",grant.scopes.split(" ").map(s=>rights[s]).filter(Boolean).join(" · "),row);
       if (grant.last_used) add("p","Последнее обращение: "+new Date(grant.last_used*1000).toLocaleString("ru-RU"),row);
@@ -77,10 +99,10 @@ window.showMyAI = async function (root, api, params = null) {
         },row);
       button("Отозвать подключение",async()=>{await api("/my-ai/"+p.id,"DELETE"); await reload();},row);
     }
-    if (data.eligible && p.manual) {
+    if (data.eligible && address) {
       add("p","В настройках удалённого MCP укажи адрес ниже. Если клиент запрашивает Client ID, введи "+p.id+".",row);
-      add("code",data.mcp_url,row);
-      button("Скопировать адрес",()=>navigator.clipboard.writeText(data.mcp_url),row);
+      add("code",address,row);
+      button("Скопировать адрес",()=>navigator.clipboard.writeText(address),row);
     }
     if (data.eligible && p.url) link(grant ? "Открыть ИИ" : "Подключить",p.url,row);
   }

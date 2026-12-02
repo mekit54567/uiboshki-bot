@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api.dart';
@@ -111,44 +112,104 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     final grants = {for (final g in data['connections']) g['client']: g};
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Space.l),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('Аккаунт: ${data['account']}', style: s.body(16)),
-        if (data['eligible'] != true) const Text('Подключение сейчас недоступно.'),
-        if (data['promo_end'] != null && data['promo_end'] * 1000 > DateTime.now().millisecondsSinceEpoch)
-          Text('Общий период доступа до ${date(data['promo_end'])}'),
-        for (final p in data['clients']) ...[
-          const SizedBox(height: Space.m),
-          Tile(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(p['name'], style: s.name(18)),
-            const SizedBox(height: Space.xs),
-            Text(p['details'], style: s.body(15, color: s.p.muted)),
-            if (data['eligible'] == true && p['manual'] == true) ...[
-              Text('В настройках удалённого MCP укажи адрес сервера и Client ID ${p['id']}.'),
-              SelectableText(data['mcp_url']),
-            ],
-            if (data['eligible'] == true && p['url'] != null)
-              TextButton(onPressed: () async {
-                final ok = await launchUrl(Uri.parse(p['url']), mode: LaunchMode.externalApplication);
-                if (!ok && context.mounted) {
-                  showToast(context, 'Не удалось открыть приложение ИИ', kind: ToastKind.error);
-                }
-              }, child: Text(grants.containsKey(p['id']) ? 'Открыть ИИ' : 'Подключить')),
-            if (grants[p['id']] case final Map g) ...[
-              if (g['last_used'] != null) Text('Последнее обращение: ${date(g['last_used'])}'),
-              for (final scope in (g['scopes'] as String).split(' '))
-                if (scope.endsWith('.write'))
-                  TextButton(onPressed: _busy == null ? () => _revoke(p['id'], scope) : null,
-                    child: Text('Отключить: ${rights[scope]}'))
-                else Text(rights[scope] ?? scope),
-              TextButton(onPressed: _busy == null ? () => _revoke(p['id']) : null,
-                child: const Text('Отозвать подключение')),
-            ],
-          ])),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Аккаунт: ${data['account']}', style: s.body(16)),
+          if (data['eligible'] != true) const Text('Подключение сейчас недоступно.'),
+          if (data['promo_end'] != null && data['promo_end'] * 1000 > DateTime.now().millisecondsSinceEpoch)
+            Text('Общий период доступа до ${date(data['promo_end'])}'),
+          for (final p in data['clients']) ...[
+            const SizedBox(height: Space.m),
+            _clientTile(context, p, grants[p['id']], eligible: data['eligible'] == true, mcpUrl: data['mcp_url']),
+          ],
+          if ((data['history'] as List).isNotEmpty) const Section('Последние действия'),
+          for (final h in data['history'])
+            ListTile(
+              title: Text('${h['client']} · ${h['tool']}'),
+              subtitle: Text('${date(h['created'])} · ${h['state']}'),
+            ),
         ],
-        if ((data['history'] as List).isNotEmpty) const Section('Последние действия'),
-        for (final h in data['history']) ListTile(title: Text('${h['client']} · ${h['tool']}'),
-          subtitle: Text('${date(h['created'])} · ${h['state']}')),
-      ]),
+      ),
+    );
+  }
+
+  Future<void> _openLink(String url) async {
+    final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      showToast(context, 'Не удалось открыть ссылку', kind: ToastKind.error);
+    }
+  }
+
+  Widget _clientTile(BuildContext context, Map client, Map? grant, {required bool eligible, String? mcpUrl}) {
+    final s = AppStyle.of(context);
+    final id = client['id'] as String;
+    final url = client['url'] as String?;
+    final address = client['manual'] == true ? mcpUrl : null;
+    final configured = address != null || url != null;
+    final status = !eligible
+        ? 'Доступ пока закрыт'
+        : grant != null
+        ? 'Подключено'
+        : configured
+        ? 'Можно подключить'
+        : 'Подключение готовится';
+    return Tile(
+      padding: EdgeInsets.zero,
+      child: ExpansionTile(
+        key: PageStorageKey('my-ai:$id'),
+        tilePadding: const EdgeInsets.symmetric(horizontal: Space.l, vertical: Space.xs),
+        childrenPadding: const EdgeInsets.fromLTRB(Space.l, 0, Space.l, Space.l),
+        shape: const Border(),
+        collapsedShape: const Border(),
+        title: Text(client['name'], style: s.name(18)),
+        subtitle: Text(status, style: s.body(15, color: s.p.muted)),
+        iconColor: s.p.muted,
+        collapsedIconColor: s.p.muted,
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!eligible)
+            Text('Подключение ещё не открыто для этого аккаунта.', style: s.body(15))
+          else if (!configured)
+            Text('Настройка этого сервиса ещё не завершена.', style: s.body(15)),
+          if (client['details'] case final String details when details != 'Подключение проходит проверку')
+            Text(details, style: s.body(15)),
+          if (id == 'chatgpt') ...[
+            Text('Тестовое подключение настраивается в веб-версии ChatGPT.', style: s.body(15)),
+            TextButton(
+              onPressed: () =>
+                  _openLink('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'),
+              child: const Text('Инструкция ChatGPT'),
+            ),
+          ],
+          if (eligible && address != null) ...[
+            const Text('В настройках удалённого MCP укажи адрес сервера.'),
+            Text('Если сервис запрашивает Client ID, введи $id.'),
+            SelectableText(address, key: PageStorageKey('my-ai-address:$id')),
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: address));
+                if (context.mounted) showToast(context, 'Адрес скопирован');
+              },
+              child: const Text('Скопировать адрес'),
+            ),
+          ],
+          if (eligible && url != null)
+            TextButton(onPressed: () => _openLink(url), child: Text(grant != null ? 'Открыть ИИ' : 'Подключить')),
+          if (grant != null) ...[
+            if (grant['last_used'] != null) Text('Последнее обращение: ${date(grant['last_used'])}'),
+            for (final scope in (grant['scopes'] as String).split(' '))
+              if (scope.endsWith('.write'))
+                TextButton(
+                  onPressed: _busy == null ? () => _revoke(id, scope) : null,
+                  child: Text('Отключить: ${rights[scope]}'),
+                )
+              else
+                Text(rights[scope] ?? scope),
+            TextButton(onPressed: _busy == null ? () => _revoke(id) : null, child: const Text('Отозвать подключение')),
+          ],
+        ],
+      ),
     );
   }
 }
