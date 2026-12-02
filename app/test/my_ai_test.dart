@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -181,38 +183,77 @@ void main() {
     expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('доступ к сдаче можно убрать отдельно от чтения', (t) async {
+  testWidgets('частичный отзыв сохраняет чтение, полный снимает подключение', (t) async {
     phone(t);
     final requests = <String>[];
-    final api = fakeApi(
-      requests: requests,
-      overrides: {
-        'GET /api/my-ai': {
-          'account': 'Студент',
-          'eligible': true,
-          'mcp_url': 'https://example.test/mcp',
-          'clients': [
-            {'id': 'qwen', 'name': 'Qwen', 'details': 'Qwen Code', 'manual': true},
-          ],
-          'connections': [
-            {'client': 'qwen', 'scopes': 'study.read submit.write'},
-          ],
-          'history': [],
-        },
-      },
-    );
+    String? scopes = 'study.read submit.write';
+    final api = Api(
+      client: MockClient((req) async {
+        final query = req.url.hasQuery ? '?${req.url.query}' : '';
+        final request = '${req.method} ${req.url.path}$query';
+        requests.add(request);
+        switch (request) {
+          case 'GET /api/v1/my-ai':
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({
+                'account': 'Студент',
+                'eligible': true,
+                'mcp_url': 'https://example.test/mcp',
+                'clients': [
+                  {'id': 'qwen', 'name': 'Qwen', 'details': 'Qwen Code', 'manual': true},
+                ],
+                'connections': [
+                  if (scopes != null) {'client': 'qwen', 'scopes': scopes},
+                ],
+                'history': [],
+              })),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          case 'DELETE /api/v1/my-ai/qwen?remove_scope=submit.write':
+            scopes = 'study.read';
+            return http.Response('{"ok":true}', 200);
+          case 'DELETE /api/v1/my-ai/qwen':
+            scopes = null;
+            return http.Response('{"ok":true}', 200);
+          default:
+            throw StateError('Неожиданный запрос: $request');
+        }
+      }),
+    )..token = 'test-device';
+
     await t.pumpWidget(screen(api));
     await settle(t);
-    await t.tap(find.text('Qwen'));
+    await t.tap(find.text('Qwen').hitTestable());
     await t.pumpAndSettle();
-    expect(find.text('Учебные данные'), findsOneWidget);
+    final read = find.text('Учебные данные');
+    final removeSubmit = find.widgetWithText(TextButton, 'Отключить: Сдача работ');
+    final revoke = find.widgetWithText(TextButton, 'Отозвать подключение');
+    expect(find.text('Подключено'), findsOneWidget);
+    expect(read, findsOneWidget);
     expect(find.text('https://example.test/mcp'), findsOneWidget);
     expect(find.text('Скопировать адрес'), findsOneWidget);
-    await t.tap(find.text('Отключить: Сдача работ'));
+
+    await t.tap(removeSubmit.hitTestable());
     await settle(t);
-    expect(requests, contains('DELETE /api/my-ai/qwen?remove_scope=submit.write'));
-    expect(requests.where((request) => request == 'GET /api/my-ai'), hasLength(2));
+    expect(find.text('Подключено'), findsOneWidget);
+    expect(removeSubmit, findsNothing);
+    expect(read, findsOneWidget);
+
+    await t.tap(revoke.hitTestable());
+    await settle(t);
+    expect(find.text('Подключено'), findsNothing);
+    expect(find.text('Можно подключить'), findsOneWidget);
+    expect(read, findsNothing);
+    expect(removeSubmit, findsNothing);
+    expect(revoke, findsNothing);
+    expect(requests, [
+      'GET /api/v1/my-ai',
+      'DELETE /api/v1/my-ai/qwen?remove_scope=submit.write',
+      'GET /api/v1/my-ai',
+      'DELETE /api/v1/my-ai/qwen',
+      'GET /api/v1/my-ai',
+    ]);
     expect(t.takeException(), isNull);
-    expect(find.text('Отозвать подключение'), findsOneWidget);
   });
 }

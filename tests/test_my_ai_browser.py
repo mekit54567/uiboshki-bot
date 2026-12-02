@@ -285,12 +285,22 @@ def test_consent_retry_selective_grant_and_revoke(stand):
         return client.get("/api/v1/my-ai", headers=headers).json()["connections"]
 
     page.goto(f"{issuer}/my-ai/")
-    page.get_by_text("Qwen", exact=True).click()
-    page.get_by_role("button", name=re.compile(r"Отключить.*напоминани", re.IGNORECASE)).click()
-    page.get_by_role("button", name=re.compile(r"Отключить.*напоминани", re.IGNORECASE)).wait_for(state="detached")
+    summary = page.locator('details[data-client="qwen"] > summary')
+    summary.focus()
+    page.keyboard.press("Enter")
+    remove_scope = page.get_by_role("button", name=re.compile(r"Отключить.*напоминани", re.IGNORECASE))
+    remove_scope.focus()
+    page.keyboard.press("Enter")
+    page.get_by_text("Выданные права: Расписание, дедлайны и баллы", exact=True).wait_for()
     assert grants()[0]["scopes"] == "study.read"
-    page.get_by_role("button", name="Отозвать подключение", exact=True).click()
-    page.get_by_role("button", name="Отозвать подключение", exact=True).wait_for(state="detached")
+    focused_after_scope = summary.evaluate("element => document.activeElement === element")
+    capture(page, "oauth-keyboard-scope-revoked")
+    revoke = page.get_by_role("button", name="Отозвать подключение", exact=True)
+    revoke.focus()
+    page.keyboard.press("Enter")
+    summary.get_by_text("Можно подключить", exact=True).wait_for()
+    focused_after_revoke = summary.evaluate("element => document.activeElement === element")
+    assert (focused_after_scope, focused_after_revoke) == (True, True)
     assert grants() == []
     assert client.post("/mcp", headers={"Authorization": f'Bearer {tokens["access_token"]}'}, json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {},
@@ -305,6 +315,111 @@ def test_consent_retry_selective_grant_and_revoke(stand):
     page.get_by_text("Qwen", exact=True).click()
     page.get_by_role("button", name="Отозвать подключение", exact=True).wait_for()
     capture(page, "oauth-06-reconnected")
+
+
+@pytest.fixture
+async def second_account(db):
+    await db.upsert_user(223, "second_student", "Наталья")
+    await privacy.give(223, "pd", "test")
+    return await create_session(223, "browser")
+
+
+def test_expired_consent_requires_fresh_account_and_selection(second_account, stand, monkeypatch):
+    client, open_page, account, issuer = stand
+    monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222,223")
+    page = open_page(signed_in=False)
+
+    def set_session(token):
+        page.evaluate("token => localStorage.setItem('flutter.uib_token', JSON.stringify(token))", token)
+
+    open_consent(page, issuer, state="fresh-account")
+    resume = page.get_by_role("button", name="Я вошёл — продолжить", exact=True)
+    resume.wait_for()
+    set_session(account)
+    resume.click()
+    page.get_by_text("Аккаунт: Александра-Константинопольская", exact=True).wait_for()
+    _, accept, _ = consent_controls(page)
+    extra_scope = page.locator('input[value="settings.write"]')
+    extra_scope.check()
+    logout = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {account}"})
+    assert logout.status_code == 200
+    with page.expect_response(lambda response: response.url.endswith("/my-ai/consent")) as submit:
+        accept.click()
+    assert submit.value.status == 401
+    page.get_by_role("link", name=re.compile("Войти в Капибару")).wait_for()
+    assert accept.count() == 0
+    assert page.get_by_role("checkbox").count() == 0
+    assert page.get_by_text("Аккаунт: Александра-Константинопольская", exact=True).count() == 0
+    login = page.get_by_role("link", name=re.compile("Войти в Капибару"))
+    assert login.evaluate("el => document.activeElement === el")
+    page.keyboard.press("Tab")
+    assert resume.evaluate("el => document.activeElement === el")
+    capture(page, "oauth-expired-session")
+
+    set_session(second_account)
+    resume.click()
+    page.get_by_text("Аккаунт: Наталья", exact=True).wait_for()
+    assert page.locator('input[value="study.read"]').is_checked()
+    assert not extra_scope.is_checked()
+    capture(page, "oauth-fresh-account")
+    with page.expect_request("**/api/v1/my-ai/consent") as request:
+        accept.click()
+    assert request.value.post_data_json["scopes"] == ["study.read"]
+    query = callback_query(page, issuer)
+    assert query["state"] == ["fresh-account"] and "code" in query
+
+
+@pytest.fixture
+async def accounts_with_access(account, second_account):
+    redirect = "https://oauth-client.test/fixture"
+    for user_id in (222, 223):
+        code = await ai_connections.issue(user_id, PROVIDER, redirect, CHALLENGE, "study.read settings.write")
+        await ai_connections.exchange(PROVIDER, code, redirect, CHALLENGE)
+
+
+@pytest.mark.parametrize("action", ["approve", "remove_scope", "revoke"])
+def test_stale_actions_require_review_after_account_switch(accounts_with_access, second_account, stand, monkeypatch, action):
+    client, open_page, _, issuer = stand
+    monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222,223")
+    page = open_page()
+    if action == "approve":
+        open_consent(page, issuer, state="switched-account")
+        button = consent_controls(page)[1]
+        page.locator('input[value="settings.write"]').check()
+    else:
+        page.goto(issuer + "/my-ai/")
+        page.locator('details[data-client="qwen"] > summary').click()
+        label = "Отозвать подключение" if action == "revoke" else re.compile(r"Отключить.*напоминани")
+        button = page.get_by_role("button", name=label)
+
+    page.get_by_text("Аккаунт: Александра-Константинопольская", exact=True).wait_for()
+    another_tab = page.context.new_page()
+    another_tab.goto(issuer + "/privacy")
+    another_tab.evaluate("token => localStorage.setItem('flutter.uib_token', JSON.stringify(token))", second_account)
+    attempts = []
+    page.on("request", lambda request: attempts.append(request.method)
+            if "/my-ai/" in request.url and request.method in ("POST", "DELETE") else None)
+
+    button.click()
+    page.get_by_text("Аккаунт: Наталья", exact=True).wait_for()
+    assert attempts == []
+    identity = page.get_by_text("Аккаунт: Наталья", exact=True)
+    assert identity.evaluate("el => document.activeElement === el")
+    assert page.get_by_text("Вход изменился. Проверь аккаунт и выбери действие ещё раз.").is_visible()
+    capture(page, f"oauth-account-changed-{action}")
+    if action == "approve":
+        assert not page.locator('input[value="settings.write"]').is_checked()
+        button.click()
+        assert callback_query(page, issuer)["state"] == ["switched-account"]
+        assert attempts == ["POST"]
+    else:
+        overview = client.get("/api/v1/my-ai", headers={"Authorization": f"Bearer {second_account}"})
+        assert set(overview.json()["connections"][0]["scopes"].split()) == {"study.read", "settings.write"}
+        with page.expect_response(lambda response: response.request.method == "DELETE"
+                                  and "/my-ai/" in response.url) as response:
+            button.click()
+        assert response.value.status == 200
+        assert attempts == ["DELETE"]
 
 
 def test_consent_can_be_cancelled_when_account_is_ineligible(stand, monkeypatch):

@@ -1,5 +1,5 @@
 "use strict";
-window.showMyAI = async function (root, api, params = null) {
+window.showMyAI = async function (root, api, params = null, focusClient = null) {
   const rights = {"study.read":"Расписание, дедлайны и баллы","files.read":"Материалы и файлы работ",
     "settings.write":"Изменение личных целей и напоминаний","submit.write":"Сдача работ в СДО"};
   function add(tag, text, parent = root) {
@@ -13,15 +13,22 @@ window.showMyAI = async function (root, api, params = null) {
     el.href = url;
     el.target = "_blank";
     el.rel = "noopener noreferrer";
+    return el;
   }
   function button(label, action, parent = root) {
     const btn = add("button",label,parent);
     btn.type = "button";
     btn.onclick = async () => {
       btn.disabled = true;
-      try { await action(); } catch (e) { add("p",e.message,parent); }
-      finally { btn.disabled = false; }
+      try {
+        await action();
+      } catch (error) {
+        if (error.sessionChanged) await reviewAccount();
+        else if (error.status === 401) showLogin().focus();
+        else add("p", error.message, parent);
+      } finally { btn.disabled = false; }
     };
+    return btn;
   }
   function copyAddress(address, parent) {
     add("code", address, parent);
@@ -35,7 +42,21 @@ window.showMyAI = async function (root, api, params = null) {
     status.setAttribute("role", "status");
   }
 
-  const reload = () => window.showMyAI(root,api,params);
+  const reload = client => window.showMyAI(root, api, params, client);
+  async function reviewAccount() {
+    await reload();
+    const identity = root.querySelector(".my-ai-account");
+    if (!identity) {
+      root.querySelector("a, button")?.focus();
+      return;
+    }
+    const note = add("p", "Вход изменился. Проверь аккаунт и выбери действие ещё раз.");
+    identity.after(note);
+    note.id = "my-ai-account-change";
+    identity.setAttribute("aria-describedby", note.id);
+    identity.tabIndex = -1;
+    identity.focus();
+  }
   let data;
   const expanded = new Set(
     Array.from(root.querySelectorAll("details[data-client][open]"), row => row.dataset.client)
@@ -46,14 +67,25 @@ window.showMyAI = async function (root, api, params = null) {
   if (!params) {
     add("p", "Подключи своего помощника, чтобы спрашивать о расписании, дедлайнах и баллах. Ты выбираешь, что ему доступно.");
   }
+  function showLogin() {
+    heading.textContent = params ? "Подключение помощника" : "ИИ-помощники";
+    root.replaceChildren(heading);
+    add("p", "Вход устарел — войди снова.");
+    const login = link("Войти в Капибару в соседней вкладке", "/app");
+    button("Я вошёл — продолжить", reload);
+    return login;
+  }
   try { data = await api("/my-ai"); } catch (e) {
+    if (e.status === 401) {
+      showLogin();
+      return;
+    }
     add("p", e.status === 404
       ? "Раздел пока недоступен на сервере. Попробуй позже." : e.message);
-    if (e.status === 401) link("Войти в Капибару в соседней вкладке","/app");
-    button(e.status === 401 ? "Я вошёл — продолжить" : "Повторить",reload);
+    button("Повторить", reload);
     return;
   }
-  add("p","Аккаунт: "+data.account);
+  add("p","Аккаунт: "+data.account).className = "my-ai-account";
   if (!data.eligible) add("p","Подключение для этого аккаунта сейчас недоступно.");
   if (data.promo_end && Date.now() < data.promo_end*1000)
     add("p","Общий период доступа заканчивается "+new Date(data.promo_end*1000).toLocaleDateString("ru-RU")+".");
@@ -119,12 +151,17 @@ window.showMyAI = async function (root, api, params = null) {
         const result = await api("/my-ai/consent", "POST", { params, scopes });
         location.replace(result.redirect);
       } catch (error) {
+        if (error.sessionChanged) {
+          await reviewAccount();
+          return;
+        }
+        if (error.status === 401) {
+          showLogin().focus();
+          return;
+        }
         pending = false;
         setDisabled(false);
-        feedback.textContent = error.status === 401
-          ? "Войди в Капибару в соседней вкладке и попробуй ещё раз."
-          : "Не удалось завершить подключение. Попробуй ещё раз.";
-        if (error.status === 401) link("Войти в Капибару", "/app", feedback);
+        feedback.textContent = "Не удалось завершить подключение. Попробуй ещё раз.";
         trigger.focus();
       }
     }
@@ -153,6 +190,7 @@ window.showMyAI = async function (root, api, params = null) {
     const summary = add("summary","",card);
     add("strong",p.name,summary);
     add("small"," " + status,summary);
+    if (p.id === focusClient) summary.focus();
 
     const row = add("div","",card);
     if (!data.eligible) add("p","Подключение ещё не открыто для этого аккаунта.",row);
@@ -163,9 +201,9 @@ window.showMyAI = async function (root, api, params = null) {
       if (grant.last_used) add("p","Последнее обращение: "+new Date(grant.last_used*1000).toLocaleString("ru-RU"),row);
       for (const scope of grant.scopes.split(" ").filter(s=>s.endsWith(".write")))
         button("Отключить: "+rights[scope],async()=>{
-          await api("/my-ai/"+p.id+"?remove_scope="+scope,"DELETE"); await reload();
+          await api("/my-ai/"+p.id+"?remove_scope="+scope,"DELETE"); await reload(p.id);
         },row);
-      button("Отозвать подключение",async()=>{await api("/my-ai/"+p.id,"DELETE"); await reload();},row);
+      button("Отозвать подключение",async()=>{await api("/my-ai/"+p.id,"DELETE"); await reload(p.id);},row);
     }
     if (data.eligible && address && p.id === "chatgpt") {
       const guide = grant ? add("details", "", row) : row;

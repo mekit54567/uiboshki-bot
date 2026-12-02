@@ -8,6 +8,19 @@ Api.get("/meta").then(meta => {
   Theme.apply();
 }).catch(() => {}); // без сети остаётся оформление устройства
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => Theme.apply());
-const aiApi = (path, method = "GET", body) => Api._req(method, path, body);
+let overviewToken;
+async function aiApi(path, method = "GET", body) {
+  const token = Api.token;
+  if (method === "GET") {
+    overviewToken = token;
+  } else if (token !== overviewToken) {
+    const error = new Error("Аккаунт изменился");
+    error.sessionChanged = true;
+    throw error;
+  }
+  // Запрос использует именно проверенную сессию, даже если другая вкладка сменит её сейчас.
+  const sessionApi = Object.create(Api, { token: { value: token } });
+  return sessionApi._req(method, path, body);
+}
 const consentParams = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
 window.showMyAI(document.getElementById("panel"),aiApi,consentParams.client_id ? consentParams : null);
