@@ -6,10 +6,10 @@ plus_grant.py). Отметка «отправлено» — таблица plus_
 человека. Доставка — delivery.deliver (Telegram и веб-пуш), в iPhone-
 приложении о подписке ни слова (App Store 3.1.1) — туда не идёт."""
 
-import asyncio
 import logging
 import os
 from kapibara.core.errors import aside
+from kapibara.core.tasks import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +87,6 @@ def later(bot, uid: int):
     async def run():
         with aside(logger, f"приветствие «Капибары+» {uid}", level=logging.INFO):
             await maybe_send(bot, uid)
-    task = asyncio.get_running_loop().create_task(run())
+    task = spawn(run(), name="billing_welcome")
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)

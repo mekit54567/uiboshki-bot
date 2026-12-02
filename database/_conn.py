@@ -14,6 +14,7 @@ import sqlite3
 import aiosqlite
 
 from kapibara.core import config
+from kapibara.core.tasks import spawn
 
 DATABASE_PATH: str = config.DATABASE_PATH
 
@@ -55,12 +56,12 @@ async def write_later(coro):
     if WAIT:
         await coro
         return
-    task = asyncio.get_running_loop().create_task(coro)
+    async def write():
+        try:
+            await coro
+        except (sqlite3.Error, OSError) as exc:
+            logging.getLogger(__name__).info("фоновая запись: %r", exc)
+
+    task = spawn(write(), name="sqlite_write")
     _background.add(task)
-    task.add_done_callback(_done)
-
-
-def _done(task: asyncio.Task):
-    _background.discard(task)
-    if not task.cancelled() and task.exception():
-        logging.getLogger(__name__).info(f"фоновая запись: {task.exception()!r}")
+    task.add_done_callback(_background.discard)

@@ -1,6 +1,8 @@
 import asyncio
 import contextlib
 import logging
+import signal
+import sys
 import time
 
 import anyio
@@ -12,8 +14,10 @@ from aiogram.types import BotCommand, ErrorEvent, MenuButtonWebApp, WebAppInfo
 from kapibara.core.config import BOT_TOKEN, STAROSTA_ID, WEBAPP_PORT, WEBAPP_URL, GROUP_NAME
 from database import init_db
 from kapibara.ops import health
+from kapibara.ops.build import full_commit
+from kapibara.ops.lifecycle import Lifecycle, LocalControl, PollRequests, POLLING_TIMEOUT
 from handlers import register_handlers
-from kapibara.jobs.scheduler import start_scheduler
+from kapibara.jobs.scheduler import DrainableExecutor, start_scheduler
 from kapibara.bot.middleware import (ConsentMiddleware, GroupContextMiddleware, MenuInterruptMiddleware,
                         OptionalSubjectsMiddleware, StatsMiddleware)
 from kapibara.core.telegram import cosmetic
@@ -176,10 +180,10 @@ async def notify_rollback(bot: Bot):
     os.remove(path)
 
 
-def start_webapp(port: int):
+def start_webapp(port: int, lifecycle: Lifecycle | None = None):
     """WebApp (webapp/server.py) в том же процессе, что и бот: одна служба на
     хостинге, один диск с SQLite — отдельный процесс не видел бы ту же базу.
-    Сигналы (SIGTERM при редеплое) ловит aiogram, uvicorn свои не ставит —
+    Сигналы (SIGTERM при редеплое) обрабатывает бот, uvicorn свои не ставит —
     останавливаем его сами (stop_webapp) после выхода из polling. Падение
     WebApp не роняет бота. Возвращает (server, task) или (None, None)."""
     try:
@@ -190,10 +194,11 @@ def start_webapp(port: int):
         return None, None
     class Server(uvicorn.Server):
         @contextlib.contextmanager
-        def capture_signals(self):                      # сигналы — у aiogram, не у uvicorn
+        def capture_signals(self):
             yield
 
-    server = Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning"))
+    http_app = lifecycle.wrap_http(app) if lifecycle else app
+    server = Server(uvicorn.Config(http_app, host="0.0.0.0", port=port, log_level="warning"))
 
     async def serve():
         with aside(logger, "WebApp упал"):
@@ -220,6 +225,8 @@ async def main():
     from kapibara.bot.long_messages import SplitLongMessages
     bot.session.middleware(SplitLongMessages())
     dp  = Dispatcher(storage=MemoryStorage())
+    polling = PollRequests(dp._handle_update_tasks)
+    bot.session.middleware(polling)
 
     # Outer middleware — должен успеть сбросить FSM-состояние ДО того, как
     # роутеры начнут сверять его с фильтрами хендлеров. Иначе нажатие кнопки
@@ -244,15 +251,17 @@ async def main():
     await backup.keep_before_start()
     await init_db()
     health.mark_ready("db")
+    executor = DrainableExecutor()
+    scheduler = start_scheduler(bot, executor=executor)
+    lifecycle = Lifecycle(polling, scheduler, executor.wait_idle, full_commit())
     # Сайт и API — сразу после базы, до первых запросов к Telegram: когда Telegram
     # не отвечает (упал VPN), каждый вызов ждёт таймаут, и сайт лежал минутами (502)
-    webapp_server, webapp_task = start_webapp(WEBAPP_PORT) if WEBAPP_PORT else (None, None)
+    webapp_server, webapp_task = start_webapp(WEBAPP_PORT, lifecycle) if WEBAPP_PORT else (None, None)
     from kapibara.features.identity import login_channel
     await login_channel.start()             # отметка «с какого момента канал для новых»
     register_handlers(dp)
     health.mark_ready("handlers")
 
-    scheduler = start_scheduler(bot)
     scheduler.start()
     health.mark_ready("scheduler")
 
@@ -278,13 +287,37 @@ async def main():
     # Справочник для /teacher, /group, /room и поиска в WebApp — в фоне:
     # первый обход ~полчаса, дальше продолжается с места остановки.
     from kapibara.features.schedule import index as schedule_index
-    index_task = asyncio.create_task(schedule_index.ensure_fresh())
+    spawn(schedule_index.ensure_fresh(), name="schedule_index")
     lag_task = asyncio.create_task(health.watch_loop())     # «самое долгое зависание» в /status
+
+    control = LocalControl(lifecycle)
+    signals = (signal.SIGINT, signal.SIGTERM) if sys.platform == "linux" else ()
+    loop = asyncio.get_running_loop()
+    stop_task = None
+
+    async def stop_polling_when_drained():
+        await lifecycle.drained.wait()
+        await dp.stop_polling()
+
+    def request_shutdown():
+        nonlocal stop_task
+        if stop_task is None:
+            lifecycle.stopping = True
+            lifecycle.quiesce()
+            stop_task = asyncio.create_task(stop_polling_when_drained())
 
     logger.info(f"🚀 Бот {GROUP_NAME} запущен!")
     try:
-        await dp.start_polling(bot, skip_updates=True)
+        if signals:
+            with aside(logger, "Локальный lifecycle недоступен"):
+                await control.start()
+            for sig in signals:
+                loop.add_signal_handler(sig, request_shutdown)
+        await dp.start_polling(bot, polling_timeout=POLLING_TIMEOUT, handle_signals=not signals,
+                               close_bot_session=False, skip_updates=True)
     except Exception as e:
+        lifecycle.stopping = True
+        lifecycle.quiesce()
         # Сюда попадают только фатальные сбои самого polling (не ошибки
         # хендлеров — те ловит dp.error выше): невалидный токен, обрыв сети
         # на уровне aiogram и т.п. Лучший эффорт — предупредить старосту,
@@ -295,14 +328,17 @@ async def main():
                 await bot.send_message(STAROSTA_ID, f"🔴 Бот полностью упал: {type(e).__name__}: {e}")
         raise
     finally:
-        index_task.cancel()
         lag_task.cancel()
+        await lifecycle.finish_after_polling()
+        await control.close()
         await stop_webapp(webapp_server, webapp_task)
-        with aside(logger, "события /stats при выходе", level=logging.INFO):
-            from database.service import flush_events
-            await flush_events()            # события /stats копятся пачкой — дописать перед выходом
         scheduler.shutdown()
         await bot.session.close()
+        for sig in signals:
+            loop.remove_signal_handler(sig)
+        if stop_task is not None:
+            stop_task.cancel()
+            await asyncio.gather(stop_task, return_exceptions=True)
 
 
 if __name__ == "__main__":

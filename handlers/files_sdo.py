@@ -13,6 +13,7 @@ from kapibara.bot.tg import bot_of, msg, sender
 from kapibara.core.utils import esc
 from kapibara.core.telegram import cosmetic
 from kapibara.core.errors import EXTERNAL, NETWORK
+from kapibara.core.tasks import spawn
 
 router = Router()
 
@@ -169,7 +170,7 @@ async def sdo_files_go(callback: CallbackQuery):
         await msg(callback).edit_reply_markup(reply_markup=None)
     files = [f for c in courses for f in c.files]
     status = await msg(callback).answer("📥 Выгружаю файлы из СДО… Займёт несколько минут, я напишу.")
-    task = asyncio.create_task(_sdo_import(bot_of(callback), msg(callback).chat.id, status, files))
+    task = spawn(_sdo_import(bot_of(callback), msg(callback).chat.id, status, files), name="sdo_import")
     _sdo_tasks.add(task)
     task.add_done_callback(_sdo_tasks.discard)
 
