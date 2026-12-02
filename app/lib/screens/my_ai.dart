@@ -175,16 +175,20 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
           if (client['details'] case final String details when details != 'Подключение проходит проверку')
             Text(details, style: s.body(15)),
           if (id == 'chatgpt') ...[
-            Text('Тестовое подключение настраивается в веб-версии ChatGPT.', style: s.body(15)),
+            Text('В браузере открой плагины ChatGPT и выбери «Добавить» → «Добавить пользовательский сервер MCP».', style: s.body(15)),
             TextButton(
-              onPressed: () =>
-                  _openLink('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'),
-              child: const Text('Инструкция ChatGPT'),
+              onPressed: () => _openLink('https://chatgpt.com/plugins'),
+              child: const Text('Открыть плагины ChatGPT'),
             ),
           ],
           if (eligible && address != null) ...[
-            const Text('В настройках удалённого MCP укажи адрес сервера.'),
-            Text('Если сервис запрашивает Client ID, введи $id.'),
+            if (id == 'chatgpt') ...[
+              const Text('Назови плагин «Капибара», вставь адрес ниже и выбери OAuth. Затем создай плагин.'),
+              const Text('Когда ChatGPT попросит подключиться, войди в Капибару и разреши доступ.'),
+            ] else ...[
+              const Text('В настройках удалённого MCP укажи адрес сервера.'),
+              Text('Если сервис запрашивает Client ID, введи $id.'),
+            ],
             SelectableText(address, key: PageStorageKey('my-ai-address:$id')),
             TextButton(
               onPressed: () async {
@@ -194,6 +198,12 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
               child: const Text('Скопировать адрес'),
             ),
           ],
+          if (id == 'chatgpt')
+            TextButton(
+              onPressed: () =>
+                  _openLink('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'),
+              child: const Text('Справка OpenAI'),
+            ),
           if (eligible && url != null)
             TextButton(onPressed: () => _openLink(url), child: Text(grant != null ? 'Открыть ИИ' : 'Подключить')),
           if (grant != null) ...[
