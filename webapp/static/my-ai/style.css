@@ -6,8 +6,8 @@ h1::after {
   border-radius: 2px; background: var(--accent);
 }
 h2 { font-size: 18px; }
-section {
-  margin: var(--m) 0; padding: var(--l); border: 1px solid var(--line);
+.my-ai-client {
+  margin: var(--m) 0; border: 1px solid var(--line);
   border-radius: var(--r-tile); background: var(--card);
 }
 button, a { color: var(--accent); overflow-wrap: anywhere; }
@@ -16,3 +16,29 @@ a { text-decoration: underline; }
 label { display: block; padding: var(--s) 0; }
 input { margin-inline-end: var(--s); }
 code { display: block; overflow-wrap: anywhere; }
+
+.my-ai-client > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--xs) var(--s);
+  padding: var(--l);
+  cursor: pointer;
+  list-style: none;
+}
+.my-ai-client > summary::-webkit-details-marker { display: none; }
+.my-ai-client > summary > strong { font-size: 18px; }
+.my-ai-client > summary > small { grid-column: 1; color: var(--muted); font-size: 15px; }
+.my-ai-client > summary::after {
+  content: "";
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg);
+}
+.my-ai-client[open] > summary::after { transform: rotate(225deg); }
+.my-ai-client > div { padding: 0 var(--l) var(--l); }
+.my-ai-client > div > a { display: inline-block; margin-bottom: var(--s); }
