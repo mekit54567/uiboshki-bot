@@ -43,6 +43,64 @@ async def test_iphone_management_without_provider_configuration(db, monkeypatch)
         assert c.get("/.well-known/oauth-protected-resource/mcp").json()["resource"] == data["mcp_url"]
 
 
+async def test_chatgpt_discovers_issuer_and_uses_registered_stable_callback(db, monkeypatch):
+    issuer = "https://www.uiboshki.ru"
+    callback = "https://chatgpt.com/connector_platform_oauth_redirect"
+    monkeypatch.setattr(ai_connect.deps, "WEBAPP_URL", issuer)
+    monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({
+        "chatgpt": {"redirects": [callback], "manual": True, "submit": False},
+    }))
+    monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222")
+    await db.upsert_user(222, "student", "Студент")
+    await privacy.give(222, "pd", "test")
+    session = await create_session(222, "browser")
+    headers = {"Authorization": "Bearer " + session}
+    verifier = "a" * 64
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    with TestClient(app) as c:
+        metadata = c.get("/.well-known/oauth-authorization-server").json()
+        resource = c.get("/.well-known/oauth-protected-resource/mcp").json()
+        assert resource["authorization_servers"] == [metadata["issuer"]] == [issuer]
+        assert metadata["authorization_response_iss_parameter_supported"] is True
+        rejected = c.post("/ai/register", json={"redirect_uris": [callback + "/unexpected"]})
+        assert rejected.status_code == 400
+        client = c.post("/ai/register", json={"redirect_uris": [callback], "token_endpoint_auth_method": "none"})
+        assert client.status_code == 201
+        assert client.json()["client_id"] == "chatgpt"
+        params = {
+            "client_id": client.json()["client_id"],
+            "redirect_uri": callback,
+            "response_type": "code",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": resource["resource"],
+            "scope": "study.read",
+            "state": "opaque+value",
+        }
+        bad = c.get("/ai/authorize", params=dict(params, redirect_uri=callback + "/unexpected"), follow_redirects=False)
+        assert bad.status_code == 400 and "location" not in bad.headers
+        bad_scope = c.get("/ai/authorize", params=dict(params, scope="unrecognized"), follow_redirects=False)
+        assert bad_scope.is_redirect
+        assert parse_qs(urlsplit(bad_scope.headers["location"]).query) == {
+            "error": ["invalid_scope"], "state": ["opaque+value"], "iss": [issuer],
+        }
+
+        rejected_consent = c.post("/api/v1/my-ai/consent", json={"params": params, "scopes": []}, headers=headers)
+        denied = urlsplit(rejected_consent.json()["redirect"])
+        assert denied._replace(query="").geturl() == callback
+        assert parse_qs(denied.query) == {"error": ["access_denied"], "state": ["opaque+value"], "iss": [issuer]}
+        granted = c.post("/api/v1/my-ai/consent", json={"params": params, "scopes": ["study.read"]}, headers=headers)
+        dest = urlsplit(granted.json()["redirect"])
+        reply = parse_qs(dest.query)
+        assert dest._replace(query="").geturl() == callback
+        assert reply["iss"] == [issuer] and reply["state"] == ["opaque+value"]
+        tokens = c.post("/ai/token", data={
+            "grant_type": "authorization_code", "client_id": "chatgpt", "redirect_uri": callback,
+            "code": reply["code"][0], "code_verifier": verifier, "resource": resource["resource"],
+        })
+        assert tokens.status_code == 200 and tokens.json()["scope"] == "study.read"
+
+
 @pytest.fixture
 async def linked(db, monkeypatch):
     cfg = {"qwen": {"redirects": [CALLBACK], "submit": True}}

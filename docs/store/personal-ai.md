@@ -47,6 +47,23 @@ callback в настройках подключения. Записать его
 каталог и на других устройствах проверять отдельно.
 [Справка OpenAI](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
 
+### Закрытая проверка ChatGPT
+
+Капибара публикует поддержку RFC 9207 и возвращает точный `iss` в ответах OAuth.
+Для ChatGPT с динамической регистрацией клиента (DCR) это даёт стабильный
+callback. Добавить в `PERSONAL_AI_CLIENTS` только после подготовки тестера:
+
+```json
+{"chatgpt":{"redirects":["https://chatgpt.com/connector_platform_oauth_redirect"],"manual":true,"submit":false}}
+```
+
+Сохранить другие настроенные сервисы в этом JSON. Добавить нужный аккаунт в
+`PERSONAL_AI_REVIEWERS`. В браузере открыть [плагины ChatGPT](https://chatgpt.com/plugins),
+выбрать «Добавить пользовательский сервер MCP», указать адрес Капибары и OAuth с DCR.
+Для первого чтения выбрать разрешение `study.read`. Сверить адрес возврата в
+управлении коннектором и проверить авторизацию на тестовом аккаунте.
+[Требования OpenAI к адресу возврата](https://developers.openai.com/plugins/build/auth#protect-callbacks-with-issuer-identification)
+
 ## Проверки для каталогов и магазинов
 
 Заполнить результат отдельно для ChatGPT (публичное приложение), Claude
