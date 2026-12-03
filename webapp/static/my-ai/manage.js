@@ -234,7 +234,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       if (grant) add("summary", "Как подключить ещё раз", guide);
       const steps = add("ol", "", guide);
       const first = add("li", "", steps);
-      link("Открыть плагины ChatGPT", "https://chatgpt.com/plugins", first);
+      link("Открыть плагины ChatGPT", "https://chatgpt.com/plugins", first).className = "my-ai-settings-link";
       add("p", "В браузере выбери «Добавить» → «Добавить пользовательский сервер MCP».", first);
       const second = add("li", "", steps);
       add("p", "Назови плагин «Капибара», вставь адрес ниже, выбери OAuth и создай плагин.", second);
