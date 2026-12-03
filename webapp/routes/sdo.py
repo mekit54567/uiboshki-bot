@@ -254,7 +254,7 @@ async def submit_checked(body: SdoSubmit, user: dict, *, before_write=None):
         if before_write is None:
             await sdo_accounts.mark_expired(user["id"])
         raise HTTPException(status_code=403, detail="вход в СДО устарел — подключи заново: вкладка СДО → Вход") from None
-    except HTTPException:
+    except (HTTPException, sdo_submit.PilotFileRejected):
         raise
     except sdo_submit.SdoUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e)) from e

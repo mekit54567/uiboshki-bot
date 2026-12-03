@@ -280,7 +280,8 @@ async def operation_status(ctx, operation_id: UUID):
         staged = await ai_submission_pilot.get(ctx.user["id"], str(operation_id))
         if staged and staged["grant_id"] == ctx.grant["id"]:
             ai_pilot.require_permit(ctx.grant, staged["cmid"])
-            return {"state": staged["state"], "cmid": staged["cmid"], "operation_id": str(operation_id)}
+            return {"state": staged["state"], "cmid": staged["cmid"], "operation_id": str(operation_id),
+                    **({"detail": staged["detail"]} if staged["state"] == "rejected" else {})}
     row = await store.operation_status(ctx.user["id"], ctx.grant["client"], str(operation_id))
     if not row:
         raise HTTPException(404, "Операция не найдена")
@@ -305,7 +306,10 @@ async def prepare_upload(ctx, cmid: int, name: str, replace: bool = False):
         ai_pilot.check_name(name)
         if replace:
             raise HTTPException(403, "При пробной сдаче нельзя заменить прежние файлы")
-        ticket_fields = ["pilot_upload", gid, cmid, name, replace, key, ctx.request.state.ai_moodle_binding]
+        binding = ctx.request.state.ai_moodle_binding
+        _, cookie = await ai_pilot.personal_login(ctx.user["id"], binding)
+        await ai_pilot.check_upload_format(cookie, cmid, name)
+        ticket_fields = ["pilot_upload", gid, cmid, name, replace, key, binding]
     payload = json.dumps(ticket_fields).encode()
     ticket = cipher().encrypt(payload).decode()
     return {
@@ -397,7 +401,8 @@ async def call_tool(ctx, name, arguments):
     try:
         result = await fn(ctx, **values)
     except HTTPException as e:
-        state = "unknown" if e.status_code >= 500 else "rejected"
+        # В пилоте prepare_upload только читает правила и выдаёт ссылку.
+        state = "unknown" if e.status_code >= 500 and not restricted_upload else "rejected"
         await store.finish(*identity, state, json.dumps({"state": state, "operation_id": key}))
         raise
     state = result.get("state", "ok")
