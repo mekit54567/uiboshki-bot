@@ -30,7 +30,7 @@ from database.sessions import create_session
 from kapibara.features.privacy import privacy
 from webapp.routes import ai_connect
 from webapp.server import app
-from tests.test_personal_ai import call
+from tests.test_personal_ai import call, rpc
 from tests.test_webapp_auth import _make_init_data
 from tests.test_webapp_smoke_browser import TG_STUB
 
@@ -165,27 +165,64 @@ def callback_query(page, issuer):
     return parse_qs(urlsplit(page.url).query)
 
 
-@pytest.mark.parametrize("width", [320, 375, 430, 1440])
+def assert_consent_layout(page, provider_name):
+    heading = page.get_by_role("heading", level=1, name=provider_name, exact=True)
+    assert heading.evaluate("""el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const lines = range.getClientRects();
+        const bounds = el.getBoundingClientRect();
+        return lines.length === 1 && lines[0].left >= bounds.left - 1 && lines[0].right <= bounds.right + 1;
+    }"""), "Название сервиса должно целиком помещаться на одной строке"
+    for label in page.locator(".my-ai-rights label").all():
+        assert label.evaluate("""label => {
+            const input = label.querySelector("input").getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(label.querySelector("span").firstChild);
+            const line = range.getClientRects()[0];
+            const row = label.getBoundingClientRect();
+            return row.height >= 44 && input.right < line.left &&
+                Math.abs((input.top + input.bottom - line.top - line.bottom) / 2) <= line.height * .16;
+        }"""), "Флажок должен быть напротив первой строки внутри нажатия высотой от 44 px"
+
+
+@pytest.mark.parametrize("width", [320, 375, 390, 430, 1440])
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_consent_controls_fit_and_can_be_activated(stand, width, theme):
+@pytest.mark.parametrize("provider", [PROVIDER, "chatgpt"])
+def test_consent_controls_fit_and_can_be_activated(stand, monkeypatch, width, theme, provider):
     client, open_page, account, issuer = stand
+    monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({provider: {"redirects": [issuer + CALLBACK_PATH]}}))
     page = open_page(width, theme)
-    open_consent(page, issuer)
+    open_consent(page, issuer, provider=provider)
     assert not page.get_by_role("button", name="Назад", exact=True).is_visible()
     controls = consent_controls(page)
     for control in controls:
         control.wait_for(state="visible")
+    for label, hint, checked in (
+        ("Расписание, дедлайны и баллы", "Выбрано по умолчанию", True),
+        ("Материалы и файлы работ", "читать файлы и сохранять копии", False),
+        ("Сдача работ в СДО", "только если для сервиса включена сдача", False),
+    ):
+        box = page.get_by_role("checkbox", name=label, exact=True)
+        assert box.is_checked() == checked
+        assert hint in page.locator("#" + box.get_attribute("aria-describedby")).inner_text()
+    assert page.get_by_role("link", name="О разрешениях ChatGPT").count() == int(provider == "chatgpt")
     if width <= 430:
         assert_narrow_rows(controls)
     assert page.locator("html").get_attribute("data-dark") == ("1" if theme == "dark" else "0")
 
     page.locator("html[data-fresh='1']").wait_for()
-    capture(page, f"consent-{width}-{theme}-100")
+    provider_name = "ChatGPT" if provider == "chatgpt" else "Qwen"
+    assert_consent_layout(page, provider_name)
+    normal_size = page.locator("h1").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
+    capture(page, f"consent-{provider}-{width}-{theme}-100")
     page.locator("#panel").evaluate("""root => {
       const text = root.querySelectorAll('h1, h2, p, label, legend, button, a, span');
       const sizes = [...text].map(el => parseFloat(getComputedStyle(el).fontSize));
       text.forEach((el, index) => { el.style.fontSize = sizes[index] * 2 + 'px'; });
     }""")
+    assert page.locator("h1").evaluate("el => parseFloat(getComputedStyle(el).fontSize)") == pytest.approx(2 * normal_size)
+    assert_consent_layout(page, provider_name)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if width <= 430:
         assert_narrow_rows(controls)
@@ -207,10 +244,13 @@ def test_consent_controls_fit_and_can_be_activated(stand, width, theme):
                     min(a["bottom"], b["bottom"]) <= max(a["top"], b["top"])
                 )
 
-    capture(page, f"consent-{width}-{theme}-200")
+    capture(page, f"consent-{provider}-{width}-{theme}-200")
 
     policy, accept, cancel = controls
-    page.locator('input[value="files.read"]').check()
+    files = page.get_by_role("checkbox", name="Материалы и файлы работ", exact=True)
+    assert not files.is_checked()
+    page.locator("label").filter(has=files).locator("small").click()
+    assert files.is_checked()
     with page.expect_popup() as popup:
         policy.click()
     popup.value.wait_for_url(f"{issuer}/privacy**")
@@ -311,14 +351,42 @@ def test_consent_retry_selective_grant_and_revoke(stand):
     }).status_code == 401
     capture(page, "oauth-05-connection-revoked")
 
-    open_consent(page, issuer, state="reconnect", scopes=("study.read",))
+    open_consent(page, issuer, state="reconnect", scopes=("study.read", "files.read"))
+    page.get_by_role("checkbox", name="Материалы и файлы работ").check()
     consent_controls(page)[1].click()
-    assert exchange(callback_query(page, issuer)["code"][0])["scope"] == "study.read"
-    assert grants()[0]["scopes"] == "study.read"
+    new_scopes = exchange(callback_query(page, issuer)["code"][0])["scope"].split()
+    assert set(new_scopes) == {"study.read", "files.read"}
+    assert set(grants()[0]["scopes"].split()) == set(new_scopes)
     page.goto(f"{issuer}/my-ai/")
     page.get_by_text("Qwen", exact=True).click()
     page.get_by_role("button", name="Отозвать подключение", exact=True).wait_for()
     capture(page, "oauth-06-reconnected")
+
+
+def test_submit_choice_depends_on_service_setting(stand, monkeypatch):
+    client, open_page, _, issuer = stand
+    callback = issuer + CALLBACK_PATH
+    config = {PROVIDER: {"redirects": [callback], "submit": False}}
+    monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps(config))
+    page = open_page(320, "dark")
+    open_consent(page, issuer, scopes=("submit.write",))
+    box = page.get_by_role("checkbox", name="Сдача работ в СДО", exact=True)
+    assert page.get_by_role("checkbox").count() == 1 and not box.is_checked()
+    box.check()
+    consent_controls(page)[1].click()
+    code = callback_query(page, issuer)["code"][0]
+    tokens = client.post("/ai/token", data={
+        "grant_type": "authorization_code", "code": code, "code_verifier": VERIFIER,
+        "client_id": PROVIDER, "redirect_uri": callback,
+    }).json()
+    assert tokens["scope"] == "submit.write"
+    assert rpc(client, tokens, "tools/list", {}).json()["result"]["tools"] == []
+    result = rpc(client, tokens, "tools/call", {"name": "prepare_upload", "arguments": {}}).json()["result"]
+    assert result["isError"] and "Сдача через этот клиент выключена" in result["content"][0]["text"]
+
+    config[PROVIDER]["submit"] = True
+    monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps(config))
+    assert "prepare_upload" in {tool["name"] for tool in rpc(client, tokens, "tools/list", {}).json()["result"]["tools"]}
 
 
 @pytest.fixture
@@ -506,6 +574,12 @@ def assert_model_entry_fits_at_double_font(entry):
 
 
 def assert_ai_model_selection(root):
+    paragraphs = root.locator("p.my-ai-intro")
+    assert paragraphs.count() == 2
+    assert "Ты выбираешь, что ему доступно." in paragraphs.nth(0).inner_text()
+    assert "Чтение файлов и сдачу работ выбираешь отдельно." in paragraphs.nth(1).inner_text()
+    intro, hint = (paragraph.bounding_box() for paragraph in paragraphs.all())
+    assert intro["y"] + intro["height"] <= hint["y"]
     cards = root.locator(".my-ai-client[data-client]")
     cards.nth(1).wait_for()
     assert cards.evaluate_all("cards => cards.map(card => card.dataset.client)") == ["chatgpt", "claude"]
@@ -517,7 +591,7 @@ def assert_ai_model_selection(root):
 
 
 @pytest.mark.parametrize(("width", "theme", "fresh"), [
-    (320, "dark", True), (375, "light", True), (320, "dark", False), (1440, "light", False),
+    (320, "dark", True), (375, "light", True), (390, "light", True), (320, "dark", False), (1440, "light", False),
 ])
 def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     page, origin = open_shell(stand, monkeypatch, width, theme, fresh)
@@ -648,6 +722,9 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     panel = page.get_by_role("dialog", name="Подключение AI-агента") if surface == "mini" else page.locator("#panel")
     claude = panel.locator('details[data-client="claude"]')
     claude.get_by_text("Можно подключить", exact=True).click()
+    panel.get_by_text(re.compile("По умолчанию отмечено только чтение этих данных")).wait_for()
+    panel.get_by_text(re.compile("Чтение файлов и сдачу работ выбираешь отдельно")).wait_for()
+    panel.get_by_text(re.compile("если её включили для сервиса")).wait_for()
     assert claude.locator("ol > li").count() == 3
     settings = claude.get_by_role("link", name="Открыть настройки Claude", exact=True)
     assert settings.get_attribute("href") == "https://claude.ai/plugins"
@@ -872,6 +949,14 @@ def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand,
     guide.click()
     assert copy.is_visible()
     open_consent(page, issuer, scopes=("study.read", "settings.write"), provider="chatgpt")
+    assert page.get_by_role("checkbox").count() == 2
+    assert page.get_by_text(re.compile("читать файлы и сохранять копии|включена сдача")).count() == 0
+    page.get_by_text(re.compile("Права можно отозвать в разделе «Подключение AI-агента»")).wait_for()
+    page.get_by_text(re.compile("«Ещё» → «Подключить AI-агента», выбери ChatGPT")).wait_for()
+    page.get_by_text(re.compile("Чтобы добавить права, повтори подключение из сервиса")).wait_for()
+    page.get_by_text(re.compile("читает без вопросов и спрашивает перед изменениями")).wait_for()
+    help_link = page.get_by_role("link", name="О разрешениях ChatGPT")
+    assert help_link.get_attribute("href") == "https://help.openai.com/en/articles/20001495-managing-app-permissions-in-chatgpt"
     page.get_by_role("button", name="Отмена", exact=True).click()
     assert callback_query(page, issuer)["error"] == ["access_denied"]
     read_deadline()

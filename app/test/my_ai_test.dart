@@ -65,6 +65,15 @@ void main() {
     await settle(t);
     final chatgpt = find.text('ChatGPT');
     final claude = find.text('Claude');
+    final intro = find.textContaining('Ты выбираешь, что ему доступно.');
+    final hint = find.textContaining('По умолчанию отмечено только чтение этих данных');
+    expect(intro, findsOneWidget);
+    expect(hint, findsOneWidget);
+    expect(t.widget<Text>(intro).style?.fontSize, 16);
+    expect(t.widget<Text>(hint).style?.fontSize, 14);
+    expect(t.getBottomLeft(intro).dy, lessThan(t.getTopLeft(hint).dy));
+    expect(find.textContaining('Чтение файлов и сдачу работ выбираешь отдельно'), findsOneWidget);
+    expect(find.textContaining('Сдача доступна, если её включили для сервиса.'), findsOneWidget);
     final otherModels = find.text('Тестируем доступ к другим моделям');
     expect(t.getTopLeft(chatgpt).dy, lessThan(t.getTopLeft(claude).dy));
     expect(t.getTopLeft(claude).dy, lessThan(t.getTopLeft(otherModels).dy));
