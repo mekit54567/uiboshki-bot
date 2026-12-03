@@ -63,6 +63,7 @@ void main() {
 
   testWidgets('Неделя: один экзамен даёт одну точку, свободные дни без точек', (t) async {
     phone(t);
+    SharedPreferences.setMockInitialValues({WeekScreen.viewKey: 'days'});
     final monday = mondayOf(now());
     final api = fakeApi(overrides: {
       'GET /api/week?start=${iso(monday)}': {'days': [], 'week': null},
@@ -75,8 +76,18 @@ void main() {
     await settle(t);
     final dots = t.widgetList<DayCell>(find.byType(DayCell)).map((c) => c.dots);
     expect(dots, [1, 0, 0, 0, 0, 0, 0]);
+    // На своей неделе экран начинает с сегодняшнего дня, не с понедельника.
+    await t.tap(find.byKey(ValueKey('day:${iso(monday)}')));
+    await settle(t);
     expect(find.text('Экзамен'), findsOneWidget);
+    expect(find.text('18:00'), findsOneWidget);
+    expect(find.text('ИВЦ-126'), findsOneWidget);
     expect(find.text('Сессия'), findsNothing);
+    final tuesday = monday.add(const Duration(days: 1));
+    await t.tap(find.byKey(ValueKey('day:${iso(tuesday)}')));
+    await settle(t);
+    expect(find.text('Пар нет'), findsOneWidget);
+    expect(find.text('Экзамен'), findsNothing);
     expect(t.takeException(), isNull);
   });
 }

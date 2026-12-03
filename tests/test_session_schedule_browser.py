@@ -91,6 +91,8 @@ def test_session_ui(width, theme, design):
         playwright.expect(week.get_by_text("Консультация", exact=True)).to_be_visible()
         playwright.expect(week.get_by_text("12:40", exact=True)).to_be_visible()
         playwright.expect(week.get_by_text("Дистанционно (СДО)", exact=True)).to_be_visible()
+        if screenshots:
+            page.screenshot(animations="disabled", path=f"{screenshots}/week-consultation-{theme}-{width}.png")
         page.get_by_role("tab", name="Сегодня").click()
         today = page.locator("[data-tab=today]")
         playwright.expect(today.get_by_text("Экзамен", exact=True).first).to_be_visible()
