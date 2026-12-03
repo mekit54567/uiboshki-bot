@@ -532,6 +532,11 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
       const i = actions.indexOf('myAI');
       return actions[i - 1] === 'look' && actions[i + 1] === 'security';
     }""")
+    page.locator('[data-act="look"]:visible').click()
+    reference = page.locator(".backrow button:visible").last
+    icon_style = "el => [el.firstElementChild.textContent, getComputedStyle(el.firstElementChild).color]"
+    appearance_icon = reference.evaluate(icon_style)
+    reference.click()
     if width == 320:
         assert_model_entry_fits_at_double_font(entry)
     entry.focus()
@@ -539,7 +544,7 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     capture(page, f"settings-{width}-{theme}-{"fresh" if fresh else "classic"}")
     entry.click()
     page.wait_for_url(origin + "/my-ai/")
-    page.get_by_role("heading", level=1, name="ИИ-помощники").wait_for()
+    page.get_by_role("heading", level=1, name="Подключение AI-агента").wait_for()
     card = page.locator('details[data-client="chatgpt"]')
     assert "Можно подключить" in card.locator(":scope > summary").inner_text()
     assert_ai_model_selection(page)
@@ -553,6 +558,7 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, f"chatgpt-card-{width}-{theme}-{'fresh' if fresh else 'classic'}")
     back = page.get_by_role("button", name="Назад", exact=True)
+    assert back.evaluate(icon_style) == appearance_icon
     back.focus()
     page.keyboard.press("Enter")
     page.wait_for_url(origin + "/app?tab=more")
@@ -571,7 +577,7 @@ def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
     entry.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
     capture(page, "mini-app-entry-320-dark")
     entry.click()
-    dialog = page.get_by_role("dialog", name="ИИ-помощники")
+    dialog = page.get_by_role("dialog", name="Подключение AI-агента")
     chatgpt = dialog.locator('details[data-client="chatgpt"] > summary')
     assert_ai_model_selection(dialog)
     capture(page, "mini-app-selection-320-dark")
@@ -637,7 +643,7 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     assert_model_entry_fits_at_double_font(entry)
     entry.click()
 
-    panel = page.get_by_role("dialog", name="ИИ-помощники") if surface == "mini" else page.locator("#panel")
+    panel = page.get_by_role("dialog", name="Подключение AI-агента") if surface == "mini" else page.locator("#panel")
     claude = panel.locator('details[data-client="claude"]')
     claude.get_by_text("Можно подключить", exact=True).click()
     assert claude.locator("ol > li").count() == 3
@@ -720,7 +726,7 @@ def test_claude_manual_setup_on_direct_url(stand, monkeypatch, ready):
 
 
 @pytest.mark.parametrize(("state", "mini_app"), [("closed", False), ("not_ready", False), ("unknown", True)])
-def test_model_entry_is_neutral_without_confirmed_readiness(stand, monkeypatch, state, mini_app):
+def test_model_entry_keeps_its_label_without_confirmed_readiness(stand, monkeypatch, state, mini_app):
     page, origin = open_shell(stand, monkeypatch, 320, "light")
     if state == "closed":
         monkeypatch.delenv("PERSONAL_AI_REVIEWERS")
@@ -735,13 +741,12 @@ def test_model_entry_is_neutral_without_confirmed_readiness(stand, monkeypatch, 
     else:
         page.goto(origin + "/app")
 
-    with page.expect_response(lambda response: response.url.endswith("/my-ai")):
-        if mini_app:
-            page.locator("#more-btn").click()
-        else:
-            page.get_by_role("tab", name="Ещё", exact=True).click()
-    page.get_by_role("button", name="ИИ-помощники", exact=True).wait_for()
-    assert page.get_by_role("button", name="Подключить AI-агента", exact=True).count() == 0
+    if mini_app:
+        page.locator("#more-btn").click()
+    else:
+        page.get_by_role("tab", name="Ещё", exact=True).click()
+    page.get_by_role("button", name="Подключить AI-агента", exact=True).wait_for()
+    assert page.get_by_role("button", name="ИИ-помощники", exact=True).count() == 0
 
 
 @pytest.mark.parametrize("mini_app", [False, True])
@@ -756,9 +761,8 @@ def test_only_hidden_grant_opens_management_from_more(accounts_with_access, stan
         page.goto(origin + "/app")
         menu = page.get_by_role("tab", name="Ещё", exact=True)
 
-    with page.expect_response(lambda response: response.url.endswith("/my-ai")):
-        menu.click()
-    entry = page.get_by_role("button", name="ИИ-помощники", exact=True)
+    menu.click()
+    entry = page.get_by_role("button", name="Подключить AI-агента", exact=True)
     entry.click()
     issued = page.get_by_role("heading", name="Выданный доступ").locator("..")
     issued.locator('details[data-client="qwen"] > summary').click()
@@ -814,7 +818,7 @@ def test_claude_manual_setup_keeps_existing_grant_manageable(limited_model_acces
     configure_claude_only(monkeypatch)
     page.goto(issuer + "/app")
     page.get_by_role("tab", name="Ещё", exact=True).click()
-    page.get_by_role("button", name="ИИ-помощники", exact=True).click()
+    page.get_by_role("button", name="Подключить AI-агента", exact=True).click()
     claude = page.locator('details[data-client="claude"]')
     claude.get_by_text("Подключено", exact=True).click()
     assert claude.locator("a, code").count() == 0
@@ -824,6 +828,7 @@ def test_claude_manual_setup_keeps_existing_grant_manageable(limited_model_acces
         el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 &&
         (!i || el.getBoundingClientRect().top >= els[i - 1].getBoundingClientRect().bottom))""")
     claude.get_by_role("button", name=re.compile("Отключить.*напоминани")).click()
+    claude.get_by_role("listitem").filter(has_text="Изменение личных целей и напоминаний").wait_for(state="detached")
     claude.get_by_role("listitem").filter(has_text="Расписание, дедлайны и баллы").wait_for()
     grants = client.get("/api/v1/my-ai", headers={"Authorization": f"Bearer {account}"}).json()["connections"]
     assert next(grant for grant in grants if grant["client"] == "claude")["scopes"] == "study.read"
@@ -854,7 +859,7 @@ def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand,
     read_deadline()
     page.goto(issuer + "/app")
     page.get_by_role("tab", name="Ещё", exact=True).click()
-    page.get_by_role("button", name="ИИ-помощники", exact=True).click()
+    page.get_by_role("button", name="Подключить AI-агента", exact=True).click()
     card = page.locator('details[data-client="chatgpt"] > summary')
     card.click()
     assert "Подключено" in card.inner_text()

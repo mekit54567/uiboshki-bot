@@ -31,7 +31,7 @@ html.my-ai-doc, .my-ai-page { height: auto; min-height: 100%; overflow: auto; }
   background: var(--accent);
 }
 .my-ai h2 { font-size: 1.25rem; }
-.my-ai :is(a, button), .my-ai-close { color: var(--link, var(--accent)); }
+.my-ai :where(a, button), .my-ai-close { color: var(--link, var(--accent)); }
 .my-ai a { text-decoration: underline; text-underline-offset: .15em; }
 .my-ai :is(button, a, summary, input):focus-visible, .my-ai-close:focus-visible {
   outline: 2px solid var(--link, var(--accent));

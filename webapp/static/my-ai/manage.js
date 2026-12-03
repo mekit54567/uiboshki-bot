@@ -66,13 +66,13 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     Array.from(root.querySelectorAll("details[data-client][open]"), row => row.dataset.client)
   );
   root.replaceChildren();
-  const heading = add("h1", params ? "Подключение помощника" : "ИИ-помощники");
+  const heading = add("h1", params ? "Подключение помощника" : "Подключение AI-агента");
   heading.classList.add("ttl");
   if (!params) {
     add("p", "Подключи свой ИИ, чтобы спрашивать о расписании, дедлайнах и баллах. Ты выбираешь, что ему доступно.").className = "bd mut my-ai-intro";
   }
   function showLogin() {
-    heading.textContent = params ? "Подключение помощника" : "ИИ-помощники";
+    heading.textContent = params ? "Подключение помощника" : "Подключение AI-агента";
     root.replaceChildren(heading);
     add("p", "Вход устарел — войди снова.");
     const login = link("Войти в Капибару в соседней вкладке", "/app");
@@ -100,7 +100,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     const choices = [];
     let fieldset;
     if (data.eligible) {
-      add("p", "Выбери, что помощник сможет запрашивать или делать от твоего имени. Права можно отозвать в разделе «ИИ-помощники».");
+      add("p", "Выбери, что помощник сможет запрашивать или делать от твоего имени. Права можно отозвать в разделе «Подключение AI-агента».");
       fieldset = add("fieldset", "");
       fieldset.className = "my-ai-rights";
       add("legend", "Разрешения", fieldset);

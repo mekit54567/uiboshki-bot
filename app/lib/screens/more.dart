@@ -69,16 +69,15 @@ class MoreScreen extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) => _AiEntryOverview(api: api, builder: _build);
-
-  Widget _build(BuildContext context, bool canConnectAi, VoidCallback openAi) {
+  Widget build(BuildContext context) {
+    void openAi() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => MyAiScreen(api: api)));
     final s = AppStyle.of(context);
     final p = s.p;
     if (s.fresh) {
       return Loader<Map<String, dynamic>>(
         load: () async => Map<String, dynamic>.from(await api.get('/me')),
         onUnauthorized: onUnauthorized,
-        builder: (context, me, _) => _FreshMore(screen: this, me: me, canConnectAi: canConnectAi, openAi: openAi),
+        builder: (context, me, _) => _FreshMore(screen: this, me: me, openAi: openAi),
       );
     }
     return Loader<Map<String, dynamic>>(
@@ -130,9 +129,9 @@ class MoreScreen extends StatelessWidget {
                     _TileItem(
                       key: const Key('more:my-ai'),
                       icon: Icons.link,
-                      title: canConnectAi ? _AiEntryOverview.connectTitle : MyAiScreen.title,
+                      title: MyAiScreen.entryTitle,
                       onTap: openAi,
-                      fullWidth: canConnectAi,
+                      fullWidth: true,
                     ),
                     _TileItem(
                       key: const Key('more:security'),
@@ -721,79 +720,6 @@ class _IconBox extends StatelessWidget {
       child: Icon(icon, size: 19, color: p.accent),
     );
   }
-}
-
-class _AiEntryOverview extends StatefulWidget {
-  static const connectTitle = 'Подключить AI-агента';
-
-  final Api api;
-  final Widget Function(BuildContext, bool, VoidCallback) builder;
-  const _AiEntryOverview({required this.api, required this.builder});
-
-  @override
-  State<_AiEntryOverview> createState() => _AiEntryOverviewState();
-}
-
-class _AiEntryOverviewState extends State<_AiEntryOverview> with WidgetsBindingObserver {
-  late String? _token = widget.api.token;
-  late Future<bool> _canConnect = _load();
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void didUpdateWidget(_AiEntryOverview oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.api, widget.api) || _token != widget.api.token) _refresh();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refresh();
-  }
-
-  void _refresh() {
-    setState(() {
-      _token = widget.api.token;
-      _canConnect = _load();
-    });
-  }
-
-  Future<bool> _load() async {
-    final api = widget.api;
-    final token = api.token;
-    if (token == null) return false;
-    try {
-      final data = await api.get('/my-ai');
-      return api.token == token && MyAiScreen.canStartConnection(data);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<void> _open() async {
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => MyAiScreen(api: widget.api)));
-    if (mounted) _refresh();
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<bool>(
-    future: _canConnect,
-    builder: (context, snap) => widget.builder(
-      context,
-      _token == widget.api.token && snap.connectionState == ConnectionState.done && snap.data == true,
-      _open,
-    ),
-  );
 }
 
 class _TileItem {
