@@ -66,6 +66,42 @@ jobs:
           TEST_PREVIEW_PORT: ${{ job.services.lecture-preview.ports[3000] }}
         run: python -m pytest -v
 
+  # Своё приложение (app/, Flutter, этап 3): анализатор и тесты виджетов.
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: true
+
+      - name: Зависимости
+        run: flutter pub get
+
+      - name: Анализатор
+        run: flutter analyze
+
+      - name: Тесты
+        run: flutter test
+
+  submission-pilot:
+    name: Submission pilot in Chromium
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
       - name: Install Chromium for the submission pilot
         run: |
           python -m pip install playwright==1.65.3
@@ -100,27 +136,3 @@ jobs:
           if not report.findall(".//testcase") or report.findall(".//skipped"):
               raise SystemExit("All Chromium submission pilot tests must run without skips")
           PY_RESULTS
-
-  # Своё приложение (app/, Flutter, этап 3): анализатор и тесты виджетов.
-  app:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: 3.47.6
-          channel: stable
-          cache: true
-
-      - name: Зависимости
-        run: flutter pub get
-
-      - name: Анализатор
-        run: flutter analyze
-
-      - name: Тесты
-        run: flutter test
