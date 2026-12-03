@@ -84,12 +84,14 @@ function messageFor(state) {
   }
 }
 
-function terminal(state) {
+function terminal(state, detail) {
   setHeading(state === "submitted" ? "Работа сдана" : "Статус сдачи");
   details.before(status);
   snapshot = null;
   actions.replaceChildren();
-  status.textContent = messageFor(state);
+  status.textContent = state === "rejected"
+    ? ["Файл не отправлен.", detail].filter(Boolean).join(" ")
+    : messageFor(state);
   if (state === "pending" || state === "unknown") action("Проверить состояние", () => load());
 }
 
@@ -134,7 +136,7 @@ async function load(notice = "") {
       details.focus();
     }
     if (data.state !== "awaiting_confirmation") {
-      terminal(data.state);
+      terminal(data.state, data.detail);
       return;
     }
     const expires = Number.isSafeInteger(data.expires) ? data.expires * 1000 : NaN;
@@ -236,7 +238,7 @@ async function confirm(review) {
       await load("Вход изменился. Проверь состояние под текущим аккаунтом.");
       return;
     }
-    terminal(result?.state);
+    terminal(result?.state, result?.detail);
     if (result?.state === "submitted") heading.focus();
   } catch (error) {
     if (current !== version) return;

@@ -179,6 +179,10 @@ async def pilot(db, monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
     monkeypatch.setattr(ai_tools.sdo, "api_sdo_submit", downstream)
     monkeypatch.setattr(ai_tools.sdo, "submit_checked", downstream)
+    async def formats(cookie, cmid, name):
+        assert cookie == f"synthetic-personal-{REVIEWER}" and cmid == CMID
+
+    monkeypatch.setattr(ai_tools.ai_pilot.submit, "check_pilot_upload", formats)
     monkeypatch.setattr(ai_tools.ai_pilot, "task_summary", task)
     with TestClient(app, base_url=ISSUER) as client:
         harness = PilotHarness(client, monkeypatch, sessions, writes)

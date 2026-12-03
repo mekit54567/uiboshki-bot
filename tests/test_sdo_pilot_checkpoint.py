@@ -37,7 +37,7 @@ FORM = f"""
   <input type="submit" name="cancel" value="Отмена">
 </form>
 <script>
-M.form_filemanager.init(Y, {json.dumps({"itemid": 721, "context": {"id": 190}, "client_id": "synthetic"})});
+M.form_filemanager.init(Y, {json.dumps({"itemid": 721, "accepted_types": "*", "context": {"id": 190}, "client_id": "synthetic"})});
 var upload = {{"type":"upload","id":12}};
 </script>
 """

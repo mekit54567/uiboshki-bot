@@ -1,6 +1,8 @@
 """Файлы курсов: список по предметам и типам, «В чат», подписанные ссылки
 /dl для «📥 Скачать», удаление и правка."""
 
+import io
+
 import httpx
 import logging
 import re
@@ -13,6 +15,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from kapibara.core.config import is_starosta
+from kapibara.features.lectures import pdf_page
 from webapp import deps
 from webapp.deps import CurrentUser
 
@@ -130,6 +133,26 @@ async def _telegram_file(bot, f: dict):
     if not tf.file_path:
         raise HTTPException(502, "Telegram не прислал путь к файлу")
     return tf
+
+
+class _LimitedPdfBuffer(io.BytesIO):
+    def write(self, data, /):
+        if self.tell() + len(data) > pdf_page.MAX_SOURCE:
+            raise HTTPException(413, "PDF превышает лимит 20 МБ.")
+        return super().write(data)
+
+
+async def pdf_source(material: dict) -> bytes:
+    bot = deps.tg_bot()
+    tf = await _telegram_file(bot, material)
+    if tf.file_size is not None and tf.file_size > pdf_page.MAX_SOURCE:
+        raise HTTPException(413, "PDF превышает лимит 20 МБ.")
+    try:
+        with _LimitedPdfBuffer() as destination:
+            await bot.download_file(tf.file_path, destination=destination, timeout=15)
+            return destination.getvalue()
+    except (TelegramAPIError, ClientError, *NETWORK) as e:
+        raise HTTPException(502, "Не удалось загрузить оригинал PDF.") from e
 
 
 @router.post("/api/files/{file_id}/link")
