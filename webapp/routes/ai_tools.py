@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -119,15 +120,29 @@ async def timetable(ctx, date: str):
     return await schedule.api_day(date, ctx.user)
 
 
+def _deadline_search_text(text: str) -> str:
+    text = re.sub(r"№(?=\s*\d)", " ", text.casefold())
+    # Синк может сохранить «Работа№4» как «Работа4».
+    text = re.sub(r"(?<=[^\W\d_])(?=\d)", " ", text)
+    return " ".join(text.split())
+
+
 @tool("study.read")
 async def find_deadlines(ctx, query: str = "", include_done: bool = False):
     """Найти свои задания по предмету, тексту или дате. Уточни неоднозначные совпадения."""
     data = await deadlines.api_deadlines(include_done, ctx.user)
-    return [
-        d
-        for d in data["items"]
-        if query.casefold() in " ".join(str(d.get(k) or "") for k in ("subject", "description", "due_date")).casefold()
-    ]
+    needle = _deadline_search_text(query)
+    if not needle:
+        return data["items"]
+    left = r"(?<!\d)" if needle[0].isdecimal() else ""
+    right = r"(?!\d)" if needle[-1].isdecimal() else ""
+    pattern = re.compile(left + re.escape(needle) + right)
+    matches = []
+    for deadline in data["items"]:
+        text = " ".join(str(deadline.get(field) or "") for field in ("subject", "description", "due_date"))
+        if pattern.search(_deadline_search_text(text)):
+            matches.append(deadline)
+    return matches
 
 
 @tool("study.read", moodle=True)
