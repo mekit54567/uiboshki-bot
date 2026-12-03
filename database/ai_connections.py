@@ -8,6 +8,8 @@ import aiosqlite
 
 from database._conn import connect
 
+PILOT_TOOL = "submit_pilot"
+
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
@@ -23,26 +25,49 @@ async def migrate(db):
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
             client TEXT NOT NULL, scopes TEXT NOT NULL, consent_at INTEGER NOT NULL,
             last_used INTEGER, access_hash TEXT UNIQUE, access_until INTEGER,
-            refresh_hash TEXT UNIQUE, refresh_until INTEGER,
+            refresh_hash TEXT UNIQUE, refresh_until INTEGER, scope_chosen_at REAL, pilot_tag TEXT,
             UNIQUE(user_id,client));
         CREATE TABLE IF NOT EXISTS ai_codes(
             hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, client TEXT NOT NULL,
             redirect TEXT NOT NULL, challenge TEXT NOT NULL, scopes TEXT NOT NULL,
-            expires INTEGER NOT NULL);
+            expires INTEGER NOT NULL, scope_chosen_at REAL, pilot_tag TEXT);
         CREATE TABLE IF NOT EXISTS ai_operations(
             user_id INTEGER NOT NULL, client TEXT NOT NULL, operation TEXT NOT NULL,
             tool TEXT NOT NULL, fingerprint TEXT NOT NULL, created INTEGER NOT NULL,
-            state TEXT NOT NULL, result TEXT, cmid INTEGER, PRIMARY KEY(user_id,client,operation));
+            state TEXT NOT NULL, result TEXT, cmid INTEGER, pilot_grant_id INTEGER, PRIMARY KEY(user_id,client,operation));
+        CREATE TABLE IF NOT EXISTS ai_submission_pilot(
+            grant_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
+            client TEXT NOT NULL, cmid INTEGER NOT NULL, operation TEXT NOT NULL,
+            name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+            moodle_binding TEXT, expires INTEGER NOT NULL, data BLOB, UNIQUE(user_id,operation));
+        CREATE INDEX IF NOT EXISTS ai_submission_pilot_expires ON ai_submission_pilot(expires);
         """)
+    await db.execute("BEGIN IMMEDIATE")
+    consent_columns = ("scope_chosen_at REAL", "pilot_tag TEXT")
+    for table, declarations in (
+        ("ai_connections", consent_columns), ("ai_codes", consent_columns),
+        ("ai_operations", ("pilot_grant_id INTEGER",)), ("ai_submission_pilot", ("moodle_binding TEXT",)),
+    ):
+        columns = {row[1] for row in await (await db.execute(f"PRAGMA table_info({table})")).fetchall()}
+        for declaration in declarations:
+            if declaration.split()[0] not in columns:
+                await db.execute(f"ALTER TABLE {table} ADD COLUMN {declaration}")
+    await db.execute(
+        """DELETE FROM ai_submission_pilot
+           WHERE moodle_binding IS NULL OR length(moodle_binding)<>97 OR substr(moodle_binding,33,1)<>'.'"""
+    )
+    await db.commit()
 
 
-async def issue(uid, client, redirect, challenge, scopes):
+async def issue(uid, client, redirect, challenge, scopes, *, scope_chosen_at=None, pilot_tag=None):
     code = secret()
     now = int(time.time())
     async with connect() as db:
         await db.execute("DELETE FROM ai_codes WHERE expires<=? OR (user_id=? AND client=?)", (now, uid, client))
         await db.execute(
-            "INSERT INTO ai_codes VALUES(?,?,?,?,?,?,?)", (digest(code), uid, client, redirect, challenge, scopes, now + 180)
+            """INSERT INTO ai_codes(hash,user_id,client,redirect,challenge,scopes,expires,scope_chosen_at,pilot_tag)
+               VALUES(?,?,?,?,?,?,?,?,?)""",
+            (digest(code), uid, client, redirect, challenge, scopes, now + 180, scope_chosen_at, pilot_tag),
         )
         await db.commit()
     return code
@@ -71,11 +96,15 @@ async def exchange(client, code, redirect, challenge, refresh=False):
             return None
         if not refresh:
             await db.execute("DELETE FROM ai_codes WHERE hash=?", (digest(code),))
-            # New consent invalidates links bound to the previous grant id.
+            # New consent invalidates links and staged files of the previous grant.
+            await db.execute(
+                "DELETE FROM ai_submission_pilot WHERE user_id=? AND client=?", (row["user_id"], client)
+            )
             await db.execute("DELETE FROM ai_connections WHERE user_id=? AND client=?", (row["user_id"], client))
             await db.execute(
-                "INSERT INTO ai_connections(user_id,client,scopes,consent_at) VALUES(?,?,?,?)",
-                (row["user_id"], client, row["scopes"], now),
+                """INSERT INTO ai_connections(user_id,client,scopes,consent_at,scope_chosen_at,pilot_tag)
+                   VALUES(?,?,?,?,?,?)""",
+                (row["user_id"], client, row["scopes"], now, row["scope_chosen_at"], row["pilot_tag"]),
             )
         access, renewal = secret(), secret()
         await db.execute(
@@ -136,6 +165,8 @@ async def overview(uid):
 async def restrict(uid, client, remove):
     async with connect() as db:
         await db.execute("DELETE FROM ai_codes WHERE user_id=? AND client=?", (uid, client))
+        if not remove or remove == "submit.write":
+            await db.execute("DELETE FROM ai_submission_pilot WHERE user_id=? AND client=?", (uid, client))
         if remove:
             row = await (
                 await db.execute("SELECT scopes FROM ai_connections WHERE user_id=? AND client=?", (uid, client))
@@ -164,14 +195,16 @@ async def reserve(uid, client, key, tool, fingerprint, cmid=None):
             active = await (
                 await db.execute(
                     """SELECT 1 FROM ai_operations WHERE user_id=? AND cmid=?
-                          AND state='pending' AND (client!=? OR operation!=?)""",
-                    (uid, cmid, client, key),
+                          AND (client!=? OR operation!=?)
+                          AND (state='pending' OR (tool=? AND state='unknown'))""",
+                    (uid, cmid, client, key, PILOT_TOOL),
                 )
             ).fetchone()
             if active:
                 return False, None
         cur = await db.execute(
-            """INSERT OR IGNORE INTO ai_operations VALUES(?,?,?,?,?,?,'pending',NULL,?)""",
+            """INSERT OR IGNORE INTO ai_operations(user_id,client,operation,tool,fingerprint,created,state,cmid)
+               VALUES(?,?,?,?,?,?,'pending',?)""",
             (uid, client, key, tool, fingerprint, now, cmid),
         )
         created = cur.rowcount == 1

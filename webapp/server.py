@@ -41,7 +41,7 @@ from webapp import deps, pages
 # пути и общие куски страниц — в webapp/pages (их берут и routes/site, meta);
 # здесь — прежние имена, ими пользуются тесты и старые места
 from webapp.pages import FLUTTER_DIR, GUIDE_SLUG, STATIC_DIR, digest as _digest, guide_link as _guide_link  # noqa: F401
-from webapp.routes import (account, achievements, ai_connect, ai_tools, aitest, auth, billing, channel, chat, deadlines, files, legal, meta,
+from webapp.routes import (account, achievements, ai_connect, ai_pilot, ai_tools, aitest, auth, billing, channel, chat, deadlines, files, legal, meta,
                            push, rating, reactions, reports, roadmap_page, schedule, sdo, site)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -161,6 +161,7 @@ async def security_headers(request: Request, call_next):
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     if request.url.path.startswith("/my-ai/"):
+        resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
     if request.url.path.startswith(("/api/", "/dl/", "/sdl/", "/ai/", "/mcp", "/my-ai/")):
         resp.headers["Cache-Control"] = "no-store"
@@ -208,7 +209,7 @@ async def ready():
 # ── Обработчики по темам (webapp/routes/*) ──────────────────────────────────
 # Пути у них не пересекаются, так что порядок не важен; важно только, что
 # статика ниже — последней.
-for _module in (ai_connect, ai_tools, schedule, account, achievements, deadlines, files, chat, sdo, channel, site, legal, aitest, auth, meta, push,
+for _module in (ai_connect, ai_pilot, ai_tools, schedule, account, achievements, deadlines, files, chat, sdo, channel, site, legal, aitest, auth, meta, push,
                 billing, reports, reactions, rating, roadmap_page):
     app.include_router(_module.router)
 

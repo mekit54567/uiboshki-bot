@@ -64,7 +64,9 @@ jobs:
       - name: Run tests
         env:
           TEST_PREVIEW_PORT: ${{ job.services.lecture-preview.ports[3000] }}
-        run: python -m pytest -v --ignore=tests/test_my_ai_browser.py
+        run: >-
+          python -m pytest -v --ignore=tests/test_my_ai_browser.py
+          --ignore=tests/test_pilot_end_to_end.py --ignore=tests/test_pilot_confirm_browser.py
 
       - name: Проверка подключения AI-агента в Chromium
         env:
@@ -119,3 +121,65 @@ jobs:
 
       - name: Тесты
         run: flutter test
+
+  submission-pilot:
+    name: Submission pilot in Chromium
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Install Chromium for the submission pilot
+        run: |
+          python -m pip install playwright==1.65.3
+          python -m playwright install --with-deps chromium
+
+      - name: Test submission pilot in Chromium
+        shell: bash
+        env:
+          MY_AI_SCREENSHOTS: ${{ runner.temp }}/submission-pilot-screens
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          CHROMIUM="$(python - <<'PY_BROWSER'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as playwright:
+              executable = Path(playwright.chromium.executable_path)
+              if not executable.is_file():
+                  raise SystemExit("Chromium is required for the submission pilot")
+              print(executable)
+          PY_BROWSER
+          )"
+          export CHROMIUM
+          python -m pytest -q tests/test_pilot_confirm_browser.py tests/test_pilot_end_to_end.py --junitxml="$RUNNER_TEMP/submission-pilot.xml"
+          python - "$RUNNER_TEMP/submission-pilot.xml" <<'PY_RESULTS'
+          import sys
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse(sys.argv[1])
+          if not report.findall(".//testcase") or report.findall(".//skipped"):
+              raise SystemExit("All Chromium submission pilot tests must run without skips")
+          PY_RESULTS
+          for view in light dark light-200 dark-200; do
+            test -s "$MY_AI_SCREENSHOTS/confirmation-320-$view.png"
+            test -s "$MY_AI_SCREENSHOTS/receipt-320-$view.png"
+          done
+
+      - name: Upload synthetic confirmation and receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: submission-pilot-chromium
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/submission-pilot-screens/confirmation-320-*.png
+            ${{ runner.temp }}/submission-pilot-screens/receipt-320-*.png
+            ${{ runner.temp }}/submission-pilot.xml

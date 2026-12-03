@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from database import ai_connections as store
+from kapibara.features.ai import submission_pilot as pilot
 from kapibara.features.billing.plans import has_plus
 from kapibara.features.privacy import privacy
 from webapp import deps
@@ -67,7 +68,11 @@ async def check_access(grant, scope=None):
         raise HTTPException(403, "Доступ приостановлен. Открой раздел «Подключение AI-агента» в Капибаре.")
     if scope and scope not in grant["scopes"].split():
         raise HTTPException(403, "Разрешение не выдано")
-    if scope == "submit.write" and not clients()[grant["client"]].get("submit", False):
+    if scope == "submit.write" and pilot.restricted(grant):
+        permit = pilot.current()
+        if not permit or not permit.permits(grant):
+            raise HTTPException(403, "Временный допуск к сдаче недоступен")
+    elif scope == "submit.write" and not clients()[grant["client"]].get("submit", False):
         raise HTTPException(403, "Сдача через этот клиент выключена")
 
 
@@ -163,6 +168,7 @@ async def authorize(request: Request):
 class Consent(BaseModel):
     params: dict[str, str]
     scopes: list[str]
+    pilot_tag: str | None = None
 
 
 @router.post("/api/my-ai/consent")
@@ -176,8 +182,14 @@ async def consent(body: Consent, user: dict = CurrentUser):
         return {"redirect": _authorization_response(p, error="access_denied")}
     if set(body.scopes) - set(requested) or not await eligible(user["id"]):
         raise HTTPException(403, "Доступ не выдан")
+    tag = None
+    if p["client_id"] == "chatgpt" and "submit.write" in body.scopes and (pilot.configured() or body.pilot_tag):
+        tag = pilot.enrollment(user["id"]).get("tag")
+        if not tag or tag != body.pilot_tag:
+            raise HTTPException(403, "Открой новое подключение и подтверди временный допуск")
     code = await store.issue(
-        user["id"], p["client_id"], p["redirect_uri"], p["code_challenge"], " ".join(sorted(set(body.scopes)))
+        user["id"], p["client_id"], p["redirect_uri"], p["code_challenge"], " ".join(sorted(set(body.scopes))),
+        scope_chosen_at=int(time.time()) if tag else None, pilot_tag=tag,
     )
     return {"redirect": _authorization_response(p, code=code)}
 
@@ -221,6 +233,7 @@ async def manage(user: dict = CurrentUser):
         "account": user.get("first_name") or str(user["id"]),
         "eligible": await eligible(user["id"]),
         "mcp_url": issuer() + "/mcp",
+        **({"submission_pilot": pilot.enrollment(user["id"])} if pilot.configured() else {}),
         "promo_end": promo_start() + 30 * 86400 if promo_start() else None,
         "connections": grants,
         "history": history,
