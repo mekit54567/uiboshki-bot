@@ -140,3 +140,9 @@ summary.my-ai-client-heading { cursor: pointer; list-style: none; }
   .my-ai-client[data-client="claude"] .my-ai-client-body { padding-inline: .5rem; }
   .my-ai-client[data-client="claude"] li :is(a, button) { padding-inline: .25rem; }
 }
+
+.my-ai .my-ai-intro { --sz: 15px; }
+.my-ai-granted { margin: .25rem 0 .75rem; padding-inline-start: 1.35em; }
+.my-ai-granted li + li { margin-top: .25rem; }
+#my-ai-back .backrow { padding-inline: 0; }
+#my-ai-back { margin-bottom: var(--m); }

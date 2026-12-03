@@ -69,7 +69,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
   const heading = add("h1", params ? "Подключение помощника" : "ИИ-помощники");
   heading.classList.add("ttl");
   if (!params) {
-    add("p", "Подключи своего помощника, чтобы спрашивать о расписании, дедлайнах и баллах. Ты выбираешь, что ему доступно.");
+    add("p", "Подключи свой ИИ, чтобы спрашивать о расписании, дедлайнах и баллах. Ты выбираешь, что ему доступно.").className = "bd mut my-ai-intro";
   }
   function showLogin() {
     heading.textContent = params ? "Подключение помощника" : "ИИ-помощники";
@@ -218,7 +218,10 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     if (chatgpt && p.details && p.details !== "Подключение проходит проверку") add("p",p.details,row);
     if (grant) {
       const connectionPath = "/my-ai/" + encodeURIComponent(p.id);
-      add("p", "Выданные права: " + grant.scopes.split(" ").filter(Boolean).map(s => rights[s] || s).join(" · "), row);
+      add("strong", "Выданные права", row);
+      const list = add("ul", "", row);
+      list.className = "my-ai-granted";
+      for (const scope of grant.scopes.split(" ").filter(Boolean)) add("li", rights[scope] || scope, list);
       if (grant.last_used) add("p","Последнее обращение: "+new Date(grant.last_used*1000).toLocaleString("ru-RU"),row);
       for (const scope of grant.scopes.split(" ").filter(s=>s.endsWith(".write")))
         button("Отключить: " + (rights[scope] || scope), async()=>{
