@@ -144,5 +144,12 @@ summary.my-ai-client-heading { cursor: pointer; list-style: none; }
 .my-ai .my-ai-intro { --sz: 15px; }
 .my-ai-granted { margin: .25rem 0 .75rem; padding-inline-start: 1.35em; }
 .my-ai-granted li + li { margin-top: .25rem; }
-#my-ai-back .backrow { padding-inline: 0; }
-#my-ai-back { margin-bottom: var(--m); }
+.my-ai-page > .my-ai:has(#my-ai-back:not([hidden])) {
+  padding-top: calc(var(--sat) + 1px);
+}
+#my-ai-back {
+  margin-inline: calc(0px - var(--l));
+  margin-bottom: var(--m);
+  padding-inline: max(0px, calc(env(safe-area-inset-left) - var(--m)))
+    max(0px, calc(env(safe-area-inset-right) - var(--m)));
+}

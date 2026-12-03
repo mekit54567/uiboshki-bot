@@ -171,6 +171,7 @@ def test_consent_controls_fit_and_can_be_activated(stand, width, theme):
     client, open_page, account, issuer = stand
     page = open_page(width, theme)
     open_consent(page, issuer)
+    assert not page.get_by_role("button", name="Назад", exact=True).is_visible()
     controls = consent_controls(page)
     for control in controls:
         control.wait_for(state="visible")
@@ -293,7 +294,7 @@ def test_consent_retry_selective_grant_and_revoke(stand):
     remove_scope = page.get_by_role("button", name=re.compile(r"Отключить.*напоминани", re.IGNORECASE))
     remove_scope.focus()
     page.keyboard.press("Enter")
-    page.get_by_text("Выданные права: Расписание, дедлайны и баллы", exact=True).wait_for()
+    page.get_by_role("listitem").filter(has_text="Расписание, дедлайны и баллы").wait_for()
     assert grants()[0]["scopes"] == "study.read"
     assert summary.evaluate("element => document.activeElement === element")
     capture(page, "oauth-keyboard-scope-revoked")
@@ -551,8 +552,11 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     assert_ai_model_selection(page)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, f"chatgpt-card-{width}-{theme}-{'fresh' if fresh else 'classic'}")
-    page.go_back()
-    page.get_by_role("tab", name="Ещё", exact=True).wait_for()
+    back = page.get_by_role("button", name="Назад", exact=True)
+    back.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_url(origin + "/app?tab=more")
+    entry.wait_for()
 
 
 def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
@@ -814,8 +818,13 @@ def test_claude_manual_setup_keeps_existing_grant_manageable(limited_model_acces
     claude = page.locator('details[data-client="claude"]')
     claude.get_by_text("Подключено", exact=True).click()
     assert claude.locator("a, code").count() == 0
+    items = claude.get_by_role("listitem")
+    assert set(items.all_text_contents()) == {"Расписание, дедлайны и баллы", "Изменение личных целей и напоминаний"}
+    assert items.evaluate_all("""els => els.every((el, i) =>
+        el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 &&
+        (!i || el.getBoundingClientRect().top >= els[i - 1].getBoundingClientRect().bottom))""")
     claude.get_by_role("button", name=re.compile("Отключить.*напоминани")).click()
-    claude.get_by_text("Выданные права: Расписание, дедлайны и баллы", exact=True).wait_for()
+    claude.get_by_role("listitem").filter(has_text="Расписание, дедлайны и баллы").wait_for()
     grants = client.get("/api/v1/my-ai", headers={"Authorization": f"Bearer {account}"}).json()["connections"]
     assert next(grant for grant in grants if grant["client"] == "claude")["scopes"] == "study.read"
     claude.get_by_role("button", name="Отозвать подключение").click()
@@ -859,3 +868,20 @@ def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand,
     page.get_by_role("button", name="Отмена", exact=True).click()
     assert callback_query(page, issuer)["error"] == ["access_denied"]
     read_deadline()
+
+def test_back_from_new_tab_returns_to_settings(stand):
+    _, open_page, _, origin = stand
+    source = open_page()
+    source.goto(origin + "/my-ai/")
+    with source.context.expect_page() as opened:
+        source.evaluate("""() => {
+          const link = document.createElement("a");
+          link.href = "/my-ai/";
+          link.target = "_blank";
+          document.body.append(link);
+          link.click();
+        }""")
+    page = opened.value
+    page.get_by_role("button", name="Назад", exact=True).click()
+    page.wait_for_url(origin + "/app?tab=more")
+    assert source.url == origin + "/my-ai/"

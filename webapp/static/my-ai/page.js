@@ -27,10 +27,6 @@ if (!consentParams.client_id) {
   const nav = document.getElementById("my-ai-back");
   nav.innerHTML = backRow();
   nav.hidden = false;
-  nav.querySelector("button").onclick = () => {
-    const ref = document.referrer && new URL(document.referrer);
-    if (ref && ref.origin === location.origin && /^\/app\/?$/.test(ref.pathname) && history.length > 1) history.back();
-    else location.assign("/app?tab=more");
-  };
+  nav.querySelector("button").onclick = () => location.assign("/app?tab=more");
 }
 window.showMyAI(document.getElementById("panel"),aiApi,consentParams.client_id ? consentParams : null);
