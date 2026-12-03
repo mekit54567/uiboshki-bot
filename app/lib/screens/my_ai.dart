@@ -9,22 +9,8 @@ import '../widgets/common.dart';
 import 'files.dart' show BackRow;
 
 class MyAiScreen extends StatefulWidget {
-  static const title = 'ИИ-помощники';
-
-  static bool canStartConnection(dynamic overview) {
-    if (overview is! Map || overview['eligible'] != true) return false;
-    final grants = overview['connections'];
-    final clients = overview['clients'];
-    if (grants is! List || grants.isNotEmpty || clients is! List) return false;
-    final mcpUrl = _address(overview['mcp_url']);
-    return clients.whereType<Map>().any(
-      (client) => switch (client['id']) {
-        'chatgpt' => _address(client['url']) != null || client['manual'] == true && mcpUrl != null,
-        'claude' => _claudeReady(client, mcpUrl),
-        _ => false,
-      },
-    );
-  }
+  static const title = 'Подключение AI-агента';
+  static const entryTitle = 'Подключить AI-агента';
 
   static bool _claudeReady(Map? client, String? mcpUrl) => client?['manual_ready'] == true && mcpUrl != null;
 
@@ -149,9 +135,16 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Подключи своего помощника, чтобы спрашивать о расписании, дедлайнах и баллах. '
+            'Подключи свой ИИ, чтобы спрашивать о расписании, дедлайнах и баллах. '
             'Ты выбираешь, что ему доступно.',
             style: s.body(16),
+          ),
+          const SizedBox(height: Space.s),
+          Text(
+            'По умолчанию отмечено только чтение этих данных. '
+            'Чтение файлов и сдачу работ выбираешь отдельно. '
+            'Сдача доступна, если её включили для сервиса.',
+            style: s.body(14),
           ),
           const SizedBox(height: Space.m),
           Text('Аккаунт: ${data['account']}', style: s.body(15, color: s.p.muted)),

@@ -64,7 +64,39 @@ jobs:
       - name: Run tests
         env:
           TEST_PREVIEW_PORT: ${{ job.services.lecture-preview.ports[3000] }}
-        run: python -m pytest -v
+        run: >-
+          python -m pytest -v --ignore=tests/test_my_ai_browser.py
+          --ignore=tests/test_pilot_end_to_end.py --ignore=tests/test_pilot_confirm_browser.py
+
+      - name: Проверка подключения AI-агента в Chromium
+        env:
+          MY_AI_SCREENSHOTS: ${{ runner.temp }}/my-ai-screens
+        run: |
+          pip install playwright
+          export CHROMIUM="$(command -v google-chrome)"
+          test -x "$CHROMIUM"
+          python -m pytest -q tests/test_my_ai_browser.py --junitxml="$RUNNER_TEMP/my-ai-browser.xml"
+          python - "$RUNNER_TEMP/my-ai-browser.xml" <<'PY_REPORT'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if not cases or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("The browser suite must run without skips")
+          PY_REPORT
+
+      - name: Снимки подключения AI-агента
+        uses: actions/upload-artifact@v4
+        with:
+          name: my-ai-permissions-chromium
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/my-ai-screens/selection-320-dark-fresh.png
+            ${{ runner.temp }}/my-ai-screens/selection-390-light-fresh.png
+            ${{ runner.temp }}/my-ai-screens/mini-app-selection-320-dark.png
+            ${{ runner.temp }}/my-ai-screens/consent-chatgpt-320-dark-*.png
+            ${{ runner.temp }}/my-ai-screens/consent-chatgpt-390-light-*.png
+            ${{ runner.temp }}/my-ai-browser.xml
 
   # Своё приложение (app/, Flutter, этап 3): анализатор и тесты виджетов.
   app:
@@ -110,6 +142,7 @@ jobs:
       - name: Test submission pilot in Chromium
         shell: bash
         env:
+          MY_AI_SCREENSHOTS: ${{ runner.temp }}/submission-pilot-screens
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
@@ -127,7 +160,7 @@ jobs:
           PY_BROWSER
           )"
           export CHROMIUM
-          python -m pytest -q tests/test_pilot_end_to_end.py --junitxml="$RUNNER_TEMP/submission-pilot.xml"
+          python -m pytest -q tests/test_pilot_confirm_browser.py tests/test_pilot_end_to_end.py --junitxml="$RUNNER_TEMP/submission-pilot.xml"
           python - "$RUNNER_TEMP/submission-pilot.xml" <<'PY_RESULTS'
           import sys
           from xml.etree import ElementTree
@@ -136,3 +169,17 @@ jobs:
           if not report.findall(".//testcase") or report.findall(".//skipped"):
               raise SystemExit("All Chromium submission pilot tests must run without skips")
           PY_RESULTS
+          for view in light dark light-200 dark-200; do
+            test -s "$MY_AI_SCREENSHOTS/confirmation-320-$view.png"
+            test -s "$MY_AI_SCREENSHOTS/receipt-320-$view.png"
+          done
+
+      - name: Upload synthetic confirmation and receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: submission-pilot-chromium
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/submission-pilot-screens/confirmation-320-*.png
+            ${{ runner.temp }}/submission-pilot-screens/receipt-320-*.png
+            ${{ runner.temp }}/submission-pilot.xml

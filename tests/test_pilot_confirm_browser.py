@@ -81,6 +81,8 @@ def test_file_metadata_download_and_one_explicit_confirmation(preview):
     expect(submit(page)).to_be_visible()
     expect(page.get_by_text(TITLE, exact=True)).to_be_visible()
     expect(page.get_by_text("Учебный курс", exact=True)).to_be_visible()
+    expect(page.get_by_text(SHA, exact=True)).to_be_hidden()
+    page.get_by_text("Технические детали", exact=True).click()
     expect(page.get_by_text("4242", exact=True)).to_be_visible()
     expect(page.get_by_text(SHA, exact=True)).to_be_visible()
     assert page.locator("main img").count() == 0
@@ -95,9 +97,11 @@ def test_file_metadata_download_and_one_explicit_confirmation(preview):
     assert len(page.context.pages) == 1
     assert state["calls"][1][:3] == ("GET", API + "/file", "Bearer " + session)
     assert not writes(state)
+    submit(page).scroll_into_view_if_needed()
     point = submit(page).bounding_box()
     page.mouse.dblclick(point["x"] + point["width"] / 2, point["y"] + point["height"] / 2)
-    expect(page.get_by_role("status")).to_have_text("Файл сдан.")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Работа сдана")
+    expect(page.get_by_role("status")).to_have_text("СДО подтвердила получение файла.")
     assert writes(state) == [("POST", API + "/confirm", "Bearer " + session, {"sha256": SHA, "review_token": REVIEW}, origin)]
     expect(submit(page)).to_have_count(0)
 
@@ -185,6 +189,7 @@ def test_confirmation_outcomes_are_not_reported_as_submitted(preview, result, me
     page.goto(origin + PAGE)
     submit(page).click()
     expect(page.get_by_role("status")).to_contain_text(message)
+    expect(page.get_by_role("heading", level=1)).not_to_have_text("Работа сдана")
     expect(submit(page)).to_have_count(0)
     assert len(writes(state)) == 1
 

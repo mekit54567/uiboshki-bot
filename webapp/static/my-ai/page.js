@@ -23,4 +23,10 @@ async function aiApi(path, method = "GET", body) {
   return sessionApi._req(method, path, body);
 }
 const consentParams = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+if (!consentParams.client_id) {
+  const nav = document.getElementById("my-ai-back");
+  nav.innerHTML = backRow();
+  nav.hidden = false;
+  nav.querySelector("button").onclick = () => location.assign("/app?tab=more");
+}
 window.showMyAI(document.getElementById("panel"),aiApi,consentParams.client_id ? consentParams : null);

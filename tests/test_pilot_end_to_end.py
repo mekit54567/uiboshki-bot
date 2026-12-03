@@ -19,7 +19,7 @@ from database import ai_connections
 from database.sessions import create_session
 from kapibara.core import config
 from kapibara.features.sdo import accounts, grades, submit
-from tests.test_my_ai_browser import CALLBACK_PATH, CHALLENGE, VERIFIER, account, chromium, stand  # noqa: F401
+from tests.test_my_ai_browser import CALLBACK_PATH, CHALLENGE, VERIFIER, account, capture, chromium, stand  # noqa: F401
 from tests.test_personal_ai import call
 from tests.test_sdo_submit import EDIT_PAGE
 
@@ -139,13 +139,30 @@ class Moodle:
         raise AssertionError(f"Unexpected synthetic Moodle request: {method} {path}")
 
 
+def assert_mobile_layout(page, selectors):
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth && innerWidth === 320")
+    previous_bottom = 0
+    for selector in selectors:
+        item = page.locator(selector)
+        item.scroll_into_view_if_needed()
+        box = item.evaluate("""el => {
+          const r = el.getBoundingClientRect();
+          return {top: r.top + scrollY, bottom: r.bottom + scrollY, left: r.left, right: r.right};
+        }""")
+        assert box["top"] >= previous_bottom - 1 and 0 <= box["left"] < box["right"] <= 320
+        previous_bottom = box["bottom"]
+
+
 @pytest.mark.consent_real
-@pytest.mark.parametrize("scenario", [
-    "success", "wrong_assignment", "wrong_action", "nonempty_draft", "saved_text",
-    "incomplete_draft", "lost_personal_session", "changed_personal_session",
+@pytest.mark.parametrize(("scenario", "theme", "scale"), [
+    ("success", "light", 1), ("success", "dark", 1), ("success", "light", 2), ("success", "dark", 2),
+    *((scenario, "light", 1) for scenario in (
+        "cancel", "wrong_assignment", "wrong_action", "nonempty_draft", "saved_text",
+        "incomplete_draft", "lost_personal_session", "changed_personal_session",
+    )),
 ])
 def test_browser_approves_one_real_mcp_staged_file(
-    db, stand, monkeypatch, scenario,  # noqa: F811 - imported pytest fixture
+    db, stand, monkeypatch, scenario, theme, scale,  # noqa: F811 - imported pytest fixture
 ):
     from playwright.sync_api import expect
 
@@ -169,7 +186,7 @@ def test_browser_approves_one_real_mcp_staged_file(
 
     monkeypatch.setattr(httpx, "AsyncClient", local_moodle)
 
-    page = new_page(375, "light")
+    page = new_page(320, theme)
     params = {
         "client_id": "chatgpt", "redirect_uri": callback, "response_type": "code",
         "scope": "study.read files.read submit.write", "code_challenge_method": "S256",
@@ -223,11 +240,47 @@ def test_browser_approves_one_real_mcp_staged_file(
     assert isinstance(metadata["review_token"], str) and metadata["review_token"].strip()
     expect(page.get_by_text(TITLE, exact=True)).to_be_visible()
     expect(page.get_by_text(NAME, exact=True)).to_be_visible()
+    heading = page.get_by_role("heading", level=1)
+    expect(heading).to_have_text("Сдача работы")
+    expect(page.locator("#details > dl dt")).to_have_text(["Аккаунт", "Задание", "Файл", "Размер"])
+    expect(page.get_by_text(sha, exact=True)).to_be_hidden()
+    expect(page.get_by_text(str(CMID), exact=True)).to_be_hidden()
+    toggle = page.get_by_text("Технические детали", exact=True)
+    shot = f"320-{theme}" + ("-200" if scale == 2 else "")
+    if scenario == "success":
+        expect(page.locator("html")).to_have_attribute("data-dark", "1" if theme == "dark" else "0")
+        if scale == 2:
+            body_size = page.locator("body").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
+            title_size = heading.evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
+            page.locator("body").evaluate("(el, size) => el.style.fontSize = size + 'px'", body_size * 2)
+            heading.evaluate("(el, size) => el.style.fontSize = size + 'px'", title_size * 2)
+            assert heading.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") == pytest.approx(title_size * 2)
+            assert toggle.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") == pytest.approx(body_size * 2)
+        assert_mobile_layout(page, ["h1", "#details > dl", "summary", "#status", ".my-ai-review-deadline",
+                                    "#actions button:first-of-type", "#actions .my-ai-primary", "#actions a"])
+        capture(page, f"confirmation-{shot}")
+    toggle.focus()
+    toggle.press("Enter")
     expect(page.get_by_text(sha, exact=True)).to_be_visible()
+    expect(page.get_by_text(str(CMID), exact=True)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    toggle.press("Space")
+    expect(page.get_by_text(sha, exact=True)).to_be_hidden()
     with page.expect_download() as original:
         page.get_by_role("button", name="Скачать файл для проверки").click()
     assert original.value.suggested_filename == NAME and original.value.path().read_bytes() == body
     assert not moodle.mutations
+
+    if scenario == "cancel":
+        posts = []
+        page.on("request", lambda req: posts.append(req.url) if req.method == "POST" else None)
+        page.get_by_role("link", name="Отмена", exact=True).click()
+        page.wait_for_url(origin + "/app")
+        current = client.get(approval, headers={"Authorization": "Bearer " + browser_token})
+        assert current.status_code == 200 and current.json()["state"] == "awaiting_confirmation"
+        assert origin + approval + "/confirm" not in posts
+        assert not moodle.mutations
+        return
 
     if scenario == "success":
         other_device = run_async(create_session, UID, "Второй синтетический браузер")
@@ -272,7 +325,7 @@ def test_browser_approves_one_real_mcp_staged_file(
             assert len(moodle.cookies) == moodle_request_count
         else:
             assert confirmed.value.status == 400, confirmed.value.text()
-        expect(page.get_by_role("status")).not_to_have_text("Файл сдан.")
+        expect(heading).not_to_have_text("Работа сдана")
         assert not moodle.mutations and not moodle.unexpected
         assert set(moodle.cookies) == {f"MoodleSession={COOKIE}"}
         if scenario in ("nonempty_draft", "incomplete_draft"):
@@ -280,8 +333,20 @@ def test_browser_approves_one_real_mcp_staged_file(
         return
 
     assert confirmed.value.ok
-    expect(page.get_by_role("status")).to_have_text("Файл сдан.")
+    expect(heading).to_have_text("Работа сдана")
+    expect(heading).to_be_focused()
+    expect(page).to_have_title("Работа сдана · Капибара")
+    expect(page.get_by_role("status")).to_have_text("СДО подтвердила получение файла.")
+    expect(page.get_by_text("Подтвердить до", exact=False)).to_have_count(0)
+    expect(page.get_by_role("button", name="Сдать этот файл")).to_have_count(0)
+    expect(page.get_by_role("link", name="Отмена")).to_have_count(0)
+    assert_mobile_layout(page, ["h1", "#status", "#details > dl", "summary", "main > p:last-child a"])
     assert confirmed.value.json()["state"] == "submitted"
+    capture(page, f"receipt-{shot}")
+    page.reload()
+    expect(heading).to_have_text("Работа сдана")
+    expect(page.get_by_text("Подтвердить до", exact=False)).to_have_count(0)
+    expect(page.locator("#actions > *")).to_have_count(0)
     assert moodle.uploads == [(NAME, body)] and len(moodle.saves) == 1
 
     assignment = call(client, token, "assignment", cmid=CMID)

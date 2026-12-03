@@ -20,40 +20,6 @@ Widget screen(Api api, {Palette palette = Palette.depth}) => AppStyle(
 );
 
 void main() {
-  test('действие в меню требует доступного провайдера и отсутствия любых привязок', () {
-    final overview = <String, Object?>{
-      'eligible': true,
-      'connections': [],
-      'clients': [
-        {'id': 'chatgpt', 'manual': true},
-        {'id': 'claude', 'url': 'https://example.test/claude'},
-      ],
-    };
-    expect(MyAiScreen.canStartConnection(null), isFalse);
-    expect(MyAiScreen.canStartConnection(overview), isFalse);
-    overview['mcp_url'] = 'https://example.test/mcp';
-    expect(MyAiScreen.canStartConnection(overview), isTrue);
-    overview['eligible'] = false;
-    expect(MyAiScreen.canStartConnection(overview), isFalse);
-    overview['eligible'] = true;
-    overview['connections'] = [{'client': 'legacy-client'}];
-    expect(MyAiScreen.canStartConnection(overview), isFalse);
-    overview['connections'] = [];
-    final claude = <String, Object?>{'id': 'claude', 'manual_ready': true};
-    overview['clients'] = [claude];
-    expect(MyAiScreen.canStartConnection(overview), isTrue);
-    overview['eligible'] = false;
-    expect(MyAiScreen.canStartConnection(overview), isFalse);
-    overview['eligible'] = true;
-    claude['manual_ready'] = false;
-    expect(MyAiScreen.canStartConnection(overview), isFalse);
-    claude['manual_ready'] = 'true';
-    expect(MyAiScreen.canStartConnection(overview), isFalse);
-    claude['manual_ready'] = true;
-    overview['mcp_url'] = ' ';
-    expect(MyAiScreen.canStartConnection(overview), isFalse);
-  });
-
   testWidgets('заголовок из брендбука остаётся при 404, повтор загружает подключения', (t) async {
     phone(t);
     var calls = 0;
@@ -68,7 +34,7 @@ void main() {
     )..token = 'device';
     await t.pumpWidget(screen(api));
     await settle(t);
-    expect(t.widget<Text>(find.text(FitWords.glue('ИИ-помощники'))).style?.fontFamily, 'SourceSerif');
+    expect(t.widget<Text>(find.text(FitWords.glue('Подключение AI-агента'))).style?.fontFamily, 'SourceSerif');
     expect(find.textContaining('Not Found'), findsNothing);
     expect(find.text('Не удалось загрузить подключения'), findsOneWidget);
     await t.tap(find.text('Повторить'));
@@ -99,6 +65,15 @@ void main() {
     await settle(t);
     final chatgpt = find.text('ChatGPT');
     final claude = find.text('Claude');
+    final intro = find.textContaining('Ты выбираешь, что ему доступно.');
+    final hint = find.textContaining('По умолчанию отмечено только чтение этих данных');
+    expect(intro, findsOneWidget);
+    expect(hint, findsOneWidget);
+    expect(t.widget<Text>(intro).style?.fontSize, 16);
+    expect(t.widget<Text>(hint).style?.fontSize, 14);
+    expect(t.getBottomLeft(intro).dy, lessThan(t.getTopLeft(hint).dy));
+    expect(find.textContaining('Чтение файлов и сдачу работ выбираешь отдельно'), findsOneWidget);
+    expect(find.textContaining('Сдача доступна, если её включили для сервиса.'), findsOneWidget);
     final otherModels = find.text('Тестируем доступ к другим моделям');
     expect(t.getTopLeft(chatgpt).dy, lessThan(t.getTopLeft(claude).dy));
     expect(t.getTopLeft(claude).dy, lessThan(t.getTopLeft(otherModels).dy));
@@ -209,7 +184,7 @@ void main() {
       );
       await t.pumpWidget(screen(api, palette: palette));
       await settle(t);
-      final title = find.text(FitWords.glue('ИИ-помощники'));
+      final title = find.text(FitWords.glue('Подключение AI-агента'));
       expect(title, findsOneWidget);
       expect(t.getTopLeft(title).dx, greaterThanOrEqualTo(0));
       expect(t.getTopRight(title).dx, lessThanOrEqualTo(320));

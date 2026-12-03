@@ -192,7 +192,7 @@ void main() {
 
       await t.tap(entry.hitTestable());
       await settle(t);
-      expect(find.text(FitWords.glue('ИИ-помощники')), findsOneWidget);
+      expect(find.text(FitWords.glue('Подключение AI-агента')), findsOneWidget);
       expect(find.text('Аккаунт: Студент'), findsOneWidget);
 
       final messenger = t.binding.defaultBinaryMessenger;
@@ -248,9 +248,9 @@ void main() {
       await settle(t);
       await t.scrollUntilVisible(entry, 200, scrollable: find.byType(Scrollable).first);
       await settle(t);
-      expect(find.descendant(of: entry, matching: find.text('ИИ-помощники')), findsOneWidget);
-      expect(label, findsNothing);
-      expect(requests.where((request) => request == 'GET /api/my-ai'), hasLength(3));
+      expect(find.descendant(of: entry, matching: find.text('Подключить AI-агента')), findsOneWidget);
+      expect(label, findsOneWidget);
+      expect(requests.where((request) => request == 'GET /api/my-ai'), hasLength(1));
 
       // Проверяем ту же плитку отдельно от нижней панели и ачивок оболочки.
       t.platformDispatcher.textScaleFactorTestValue = 2;

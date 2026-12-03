@@ -10,6 +10,7 @@ if (inTopWindow) Api._req("GET", "/meta").then(meta => {
 }).catch(() => {});
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => Theme.apply());
 
+const heading = document.querySelector("main h1");
 const status = document.getElementById("status");
 const details = document.getElementById("details");
 const actions = document.getElementById("actions");
@@ -35,37 +36,44 @@ function action(label, run, primary = false) {
   return button;
 }
 
+function setHeading(text) {
+  heading.textContent = text;
+  document.title = text + " · Капибара";
+}
+
 function clear() {
+  setHeading("Сдача работы");
+  details.after(status);
   snapshot = null;
   details.replaceChildren();
   actions.replaceChildren();
 }
 
+function addFact(list, label, value, tag = "span") {
+  if (!["string", "number"].includes(typeof value) || value === "") return;
+  add(list, "dt", label);
+  add(add(list, "dd", ""), tag, String(value));
+}
+
 function listing(data) {
   details.replaceChildren();
   const list = add(details, "dl", "");
-  for (const [label, value] of [
-    ["Аккаунт", data.account],
-    ["Задание", data.title],
-    ["Курс", data.course ?? data.course_title],
-    ["Номер задания (cmid)", data.cmid],
-    ["Имя файла", data.name],
-    ["Размер", Number.isSafeInteger(data.size) ? new Intl.NumberFormat("ru").format(data.size) + " Б" : null],
-    ["SHA-256", data.sha256],
-    ["Подтвердить до", Number.isSafeInteger(data.expires)
-      ? new Date(data.expires * 1000).toLocaleString("ru-RU") : null],
-  ]) {
-    if (!["string", "number"].includes(typeof value) || value === "") continue;
-    add(list, "dt", label);
-    const item = add(list, "dd", "");
-    // У хеша и длинных имён не должно быть прокрутки по горизонтали.
-    add(item, label === "SHA-256" ? "code" : "span", String(value));
-  }
+  addFact(list, "Аккаунт", data.account);
+  addFact(list, "Задание", data.title);
+  addFact(list, "Файл", data.name);
+  if (Number.isSafeInteger(data.size)) addFact(list, "Размер", new Intl.NumberFormat("ru").format(data.size) + " Б");
+  addFact(list, "Курс", data.course ?? data.course_title);
+
+  const technical = add(details, "details", "");
+  add(technical, "summary", "Технические детали");
+  const identifiers = add(technical, "dl", "");
+  addFact(identifiers, "Номер задания (cmid)", data.cmid);
+  addFact(identifiers, "SHA-256", data.sha256, "code");
 }
 
 function messageFor(state) {
   switch (state) {
-    case "submitted": return "Файл сдан.";
+    case "submitted": return "СДО подтвердила получение файла.";
     case "draft": return "Файл сохранён как черновик. Открой задание в Капибаре, чтобы проверить его.";
     case "pending": return "Сдача ещё обрабатывается. Проверь состояние позже.";
     case "expired": return "Время подтверждения истекло. Запроси новую отправку.";
@@ -77,6 +85,8 @@ function messageFor(state) {
 }
 
 function terminal(state) {
+  setHeading(state === "submitted" ? "Работа сдана" : "Статус сдачи");
+  details.before(status);
   snapshot = null;
   actions.replaceChildren();
   status.textContent = messageFor(state);
@@ -145,7 +155,8 @@ async function load(notice = "") {
     }
     const review = { token, data, expires };
     snapshot = review;
-    status.textContent = notice || "Скачай файл для проверки или подтверди отправку именно этого файла.";
+    status.textContent = notice || "Проверь файл перед сдачей.";
+    add(actions, "p", "Подтвердить до " + new Date(expires).toLocaleString("ru-RU")).className = "my-ai-review-deadline";
     const download = action("Скачать файл для проверки", () => save(review, download));
     action("Сдать этот файл", () => confirm(review), true);
     const cancellation = add(actions, "p", "");
@@ -226,6 +237,7 @@ async function confirm(review) {
       return;
     }
     terminal(result?.state);
+    if (result?.state === "submitted") heading.focus();
   } catch (error) {
     if (current !== version) return;
     if (Api.token !== review.token) {

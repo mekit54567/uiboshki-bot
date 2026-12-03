@@ -31,7 +31,7 @@ html.my-ai-doc, .my-ai-page { height: auto; min-height: 100%; overflow: auto; }
   background: var(--accent);
 }
 .my-ai h2 { font-size: 1.25rem; }
-.my-ai :is(a, button), .my-ai-close { color: var(--link, var(--accent)); }
+.my-ai :where(a, button), .my-ai-close { color: var(--link, var(--accent)); }
 .my-ai a { text-decoration: underline; text-underline-offset: .15em; }
 .my-ai :is(button, a, summary, input):focus-visible, .my-ai-close:focus-visible {
   outline: 2px solid var(--link, var(--accent));
@@ -56,14 +56,23 @@ html.my-ai-doc, .my-ai-page { height: auto; min-height: 100%; overflow: auto; }
   border-radius: var(--r-tile);
 }
 .my-ai-rights label {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  align-items: start;
   gap: .75rem;
   min-height: 44px;
   cursor: pointer;
 }
 .my-ai-rights label span { min-inline-size: 0; }
-.my-ai-rights input { flex: none; margin: 0; accent-color: var(--accent); }
+.my-ai-rights label small { display: block; color: var(--muted, var(--hint)); }
+.my-ai-rights input {
+  inline-size: 1em;
+  block-size: 1em;
+  margin: 0;
+  margin-block-start: calc((1lh - 1em) / 2);
+  accent-color: var(--accent);
+}
 .my-ai .my-ai-privacy { margin-block: 1rem; }
 .my-ai-privacy a { display: inline-flex; align-items: center; min-height: 44px; }
 .my-ai-privacy span { display: block; color: var(--muted); font-size: .875rem; }
@@ -123,7 +132,7 @@ summary.my-ai-client-heading { cursor: pointer; list-style: none; }
 .my-ai-client details > summary { padding: .625rem 0; cursor: pointer; }
 .my-ai-model-note { color: var(--muted, var(--hint)); }
 .my-ai-copy-value { user-select: text; }
-.my-ai-client[data-client="claude"] .my-ai-copy-status { color: var(--text); }
+.my-ai-client .my-ai-copy-status { color: var(--text); }
 .my-ai-client a.my-ai-settings-link {
   display: inline-flex;
   align-items: center;
@@ -137,6 +146,34 @@ summary.my-ai-client-heading { cursor: pointer; list-style: none; }
 }
 @media (max-width: 360px) {
   #my-ai-dialog { padding-inline: .5rem; }
-  .my-ai-client[data-client="claude"] .my-ai-client-body { padding-inline: .5rem; }
-  .my-ai-client[data-client="claude"] li :is(a, button) { padding-inline: .25rem; }
+  .my-ai-client .my-ai-client-body { padding-inline: .5rem; }
+  .my-ai-client li :is(a, button) { padding-inline: .25rem; }
 }
+
+.my-ai .my-ai-intro { --sz: 15px; }
+.my-ai-granted { margin: .25rem 0 .75rem; padding-inline-start: 1.35em; }
+.my-ai-granted li + li { margin-top: .25rem; }
+.my-ai-page > .my-ai:has(#my-ai-back:not([hidden])) {
+  padding-top: calc(var(--sat) + 1px);
+}
+#my-ai-back {
+  margin-inline: calc(0px - var(--l));
+  margin-bottom: var(--m);
+  padding-inline: max(0px, calc(env(safe-area-inset-left) - var(--m)))
+    max(0px, calc(env(safe-area-inset-right) - var(--m)));
+}
+
+.my-ai-title-word { white-space: nowrap; }
+.my-ai h1:has(.my-ai-title-word) { overflow-wrap: anywhere; }
+.my-ai-title-word { font-size: min(1em, 20vw); }
+
+.my-ai-submission dl { margin: 0 0 var(--m); }
+.my-ai-submission dt { color: var(--muted); }
+.my-ai-submission dd { margin: 0 0 var(--s); }
+.my-ai-submission details { border-block-start: 1px solid var(--line); }
+.my-ai-submission summary {
+  min-height: 44px;
+  padding-block: .625rem;
+  cursor: pointer;
+}
+.my-ai-submission .my-ai-review-deadline { flex-basis: 100%; margin: 0; color: var(--muted); }
