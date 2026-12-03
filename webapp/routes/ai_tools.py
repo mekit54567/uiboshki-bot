@@ -17,13 +17,14 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
-from database import ai_connections as store
+from database import ai_connections as store, ai_submission_pilot
 from database.groups import enter
 from kapibara.core import ratelimit
+from kapibara.features.ai import submission_pilot as pilot
 from kapibara.features.groups.optional_subjects import apply_for
 from kapibara.features.sdo.submit import MAX_BYTES
 from webapp import deps
-from webapp.routes import deadlines, files, schedule, sdo
+from webapp.routes import ai_pilot, deadlines, files, schedule, sdo
 from webapp.routes.ai_connect import check_access, clients, issuer
 
 logger = logging.getLogger(__name__)
@@ -275,6 +276,11 @@ async def submit_bytes(ctx, cmid: int, files: list[sdo.SdoFile], replace: bool =
 @tool("study.read")
 async def operation_status(ctx, operation_id: UUID):
     """Проверить операцию. Если итог неизвестен, открой assignment для текущего статуса СДО."""
+    if pilot.restricted(ctx.grant):
+        staged = await ai_submission_pilot.get(ctx.user["id"], str(operation_id))
+        if staged and staged["grant_id"] == ctx.grant["id"]:
+            ai_pilot.require_permit(ctx.grant, staged["cmid"])
+            return {"state": staged["state"], "cmid": staged["cmid"], "operation_id": str(operation_id)}
     row = await store.operation_status(ctx.user["id"], ctx.grant["client"], str(operation_id))
     if not row:
         raise HTTPException(404, "Операция не найдена")
@@ -292,13 +298,21 @@ async def prepare_upload(ctx, cmid: int, name: str, replace: bool = False):
     """Для песочницы с сетью: дай ей выполнить PUT готового файла по upload_url. PUT сдаёт ответ в СДО."""
     gid = ctx.grant["id"]
     key = str(ctx.request.state.ai_operation)
-    payload = json.dumps(["upload", gid, cmid, name, replace, key]).encode()
+    restricted = pilot.restricted(ctx.grant)
+    if restricted:
+        ai_pilot.require_permit(ctx.grant, cmid)
+        ai_pilot.check_name(name)
+        if replace:
+            raise HTTPException(403, "При пробной сдаче нельзя заменить прежние файлы")
+    kind = "pilot_upload" if restricted else "upload"
+    payload = json.dumps([kind, gid, cmid, name, replace, key]).encode()
     ticket = cipher().encrypt(payload).decode()
     return {
         "upload_url": issuer() + "/ai/upload/" + ticket,
         "method": "PUT",
         "expires_in": 600,
         "state": "awaiting_upload",
+        **({"next": "PUT подготовит файл. Открой confirmation_url и лично подтверди отправку в Капибаре."} if restricted else {}),
         "upload_operation": str(UUID(hex=store.digest("put:" + key)[:32])),
     }
 
@@ -307,12 +321,21 @@ async def prepare_upload(ctx, cmid: int, name: str, replace: bool = False):
 async def upload(ticket: str, request: Request):
     try:
         kind, gid, cmid, name, replace, key = json.loads(cipher().decrypt(ticket.encode(), ttl=600))
-        if kind != "upload":
+        if kind not in ("upload", "pilot_upload"):
             raise ValueError()
     except (InvalidToken, ValueError):
         raise HTTPException(410, "Запроси новую ссылку загрузки") from None
     grant = await store.grant(grant_id=gid)
     await check_access(grant, "submit.write")
+    if (kind == "pilot_upload") != pilot.restricted(grant):
+        raise HTTPException(403, "Запроси новую ссылку для этого режима сдачи")
+    if kind == "pilot_upload":
+        ai_pilot.require_permit(grant, cmid)
+        if replace:
+            raise HTTPException(403, "Замена файлов недоступна")
+        await personal_moodle(grant["user_id"])
+        operation = str(UUID(hex=store.digest("put:" + key)[:32]))
+        return await ai_pilot.receive(request, grant, cmid, name, operation)
     await personal_moodle(grant["user_id"])
     data = await request.body()
     if not data or len(data) > MAX_BYTES:
@@ -335,9 +358,14 @@ async def upload(ticket: str, request: Request):
 async def call_tool(ctx, name, arguments):
     fn, scope, model, moodle = TOOLS[name]
     await check_access(ctx.grant, scope)
+    args = model.model_validate(arguments)
+    if scope == "submit.write" and pilot.restricted(ctx.grant):
+        if name != "prepare_upload" or args.replace:
+            raise HTTPException(403, "Сначала подготовь один файл для личного подтверждения в Капибаре")
+        ai_pilot.require_permit(ctx.grant, args.cmid)
+        ai_pilot.check_name(args.name)
     if moodle:
         await personal_moodle(ctx.user["id"])
-    args = model.model_validate(arguments)
     values = dict(args)
     if not scope.endswith(".write"):
         return await fn(ctx, **values)
@@ -370,11 +398,13 @@ async def call_tool(ctx, name, arguments):
     return dict(result, operation_id=key)
 
 
-def descriptor(name):
+def descriptor(name, *, staged=False):
     fn, scope, model, _ = TOOLS[name]
     result = {
         "name": name,
-        "description": fn.__doc__,
+        "description": ("Подготовить один файл для пробной сдачи. PUT по ссылке сохраняет файл для проверки. "
+                        "Покажи пользователю confirmation_url: отправку он подтверждает в Капибаре."
+                        if staged and name == "prepare_upload" else fn.__doc__),
         "inputSchema": model.model_json_schema(),
         "annotations": {
             "readOnlyHint": scope.endswith(".read"),
@@ -428,11 +458,15 @@ async def mcp(request: Request):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
+        restricted = pilot.restricted(grant)
+        permit = pilot.current() if restricted else None
+        can_submit = bool(permit and permit.permits(grant)) if restricted else clients()[grant["client"]].get("submit")
         result = {
             "tools": [
-                descriptor(n)
+                descriptor(n, staged=restricted)
                 for n, (_, scope, _, _) in TOOLS.items()
-                if scope in grant["scopes"].split() and (scope != "submit.write" or clients()[grant["client"]].get("submit"))
+                if scope in grant["scopes"].split() and
+                (scope != "submit.write" or (can_submit and (not restricted or n == "prepare_upload")))
             ]
         }
     elif method == "tools/call":

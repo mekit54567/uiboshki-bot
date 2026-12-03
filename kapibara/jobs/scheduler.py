@@ -546,6 +546,8 @@ def start_scheduler(bot: Bot, executor: AsyncIOExecutor | None = None) -> AsyncI
     scheduler.add_job(quiz_alerts.send_due,    "cron", minute="*",             args=[bot])
     from kapibara.features.deadlines import soon as deadline_soon                  # «срок скоро, а ты не сдал» (Уведомления → Срок скоро)
     scheduler.add_job(deadline_soon.send_due,  "cron", minute="*/5",           args=[bot])
+    from database.ai_submission_pilot import cleanup as purge_staged_submissions
+    scheduler.add_job(purge_staged_submissions, "cron", minute="*/5")
     from database.sdo import purge_quiz_alerts
     scheduler.add_job(purge_quiz_alerts,       "cron", hour=4, minute=22)
     from database.schedule import purge_lesson_reminders   # отметки «напомнил о паре» старше вчера

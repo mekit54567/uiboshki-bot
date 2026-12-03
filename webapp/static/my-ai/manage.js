@@ -98,6 +98,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     if (!provider) return;
     heading.textContent = "Подключить " + provider.name;
     const choices = [];
+    const pilot = provider.id === "chatgpt" ? data.submission_pilot : null;
     let fieldset;
     if (data.eligible) {
       add("p", "Выбери, что помощник сможет запрашивать или делать от твоего имени. Права можно отозвать в разделе «ИИ-помощники».");
@@ -106,6 +107,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       add("legend", "Разрешения", fieldset);
       for (const scope of (params.scope || Object.keys(rights).join(" ")).split(" ")) {
         if (!rights[scope]) continue;
+        if (scope === "submit.write" && pilot && !pilot.tag) continue;
         const label = add("label", "", fieldset);
         const box = document.createElement("input");
         box.type = "checkbox";
@@ -117,6 +119,9 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       }
       if (choices.some(box => box.value === "files.read")) {
         add("p", "Помощник может сохранить копии файлов, которые получит с твоего разрешения.");
+      }
+      if (pilot?.tag && choices.some(box => box.value === "submit.write")) {
+        add("p", "Только для задания №" + pilot.cmid + ". Каждый файл ты подтверждаешь в Капибаре перед сдачей.");
       }
       const privacy = add("p", "");
       privacy.className = "my-ai-privacy";
@@ -152,7 +157,9 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       pending = true;
       setDisabled(true);
       try {
-        const result = await api("/my-ai/consent", "POST", { params, scopes });
+        const body = { params, scopes };
+        if (scopes.includes("submit.write") && pilot?.tag) body.pilot_tag = pilot.tag;
+        const result = await api("/my-ai/consent", "POST", body);
         location.replace(result.redirect);
       } catch (error) {
         if (error.sessionChanged) {

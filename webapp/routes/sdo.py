@@ -199,6 +199,10 @@ async def api_sdo_submit_rules(cmid: int = 0, deadline_id: int = 0, user: dict =
 
 @router.post("/api/sdo/submit")
 async def api_sdo_submit(body: SdoSubmit, user: dict = CurrentUser):
+    return await submit_checked(body, user)
+
+
+async def submit_checked(body: SdoSubmit, user: dict, *, before_write=None):
     import base64
     from kapibara.features.sdo import accounts as sdo_accounts
     from kapibara.features.sdo import submit as sdo_submit
@@ -234,10 +238,13 @@ async def api_sdo_submit(body: SdoSubmit, user: dict = CurrentUser):
     try:
         result = await sdo_submit.submit_file(cookie, cmid, files=files, replace=body.replace,
                                                allow_statement=user.get("via") != "personal_ai",
-                                               overwrite=body.replace or user.get("via") != "personal_ai")
+                                               overwrite=body.replace or user.get("via") != "personal_ai",
+                                               **({"before_write": before_write} if before_write else {}))
     except SdoSessionExpired:
         await sdo_accounts.mark_expired(user["id"])
         raise HTTPException(status_code=403, detail="вход в СДО устарел — подключи заново: вкладка СДО → Вход") from None
+    except HTTPException:
+        raise
     except sdo_submit.SdoUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
     except sdo_submit.SubmitError as e:
