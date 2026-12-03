@@ -1,10 +1,11 @@
-"""Сессия в расписании: фон и три разных вида аттестации."""
+"""Сессия в расписании: фон и разные виды аттестации."""
 from datetime import date, datetime
 
 from kapibara.features.schedule.events import lessons_for_date, week_overview
 from kapibara.features.schedule.format import TZ, _split_kind
 
 MONDAY = date(2027, 1, 11)
+PRACTICE_DAY = date(2026, 12, 23)
 _ICS = """BEGIN:VCALENDAR
 VERSION:2.0
 BEGIN:VEVENT
@@ -12,6 +13,20 @@ UID:session
 SUMMARY:Сессия
 DTSTART;VALUE=DATE:20270109
 DTEND;VALUE=DATE:20270114
+END:VEVENT
+BEGIN:VEVENT
+UID:december-session
+SUMMARY:Сессия
+DTSTART;VALUE=DATE:20261222
+DTEND;VALUE=DATE:20261225
+END:VEVENT
+BEGIN:VEVENT
+UID:graded-credit
+SUMMARY:ЗД Производственная практика
+DTSTART;TZID=Europe/Moscow:20261223T124000
+DTEND;TZID=Europe/Moscow:20261223T141000
+LOCATION:кафедра (В-78)
+DESCRIPTION:УИБО-03-24\\nУИБО-04-24
 END:VEVENT
 BEGIN:VEVENT
 UID:consultation
@@ -71,3 +86,17 @@ def test_session_real_event_labels_keep_times_rooms_and_completed_state():
     assert (ordinary["title"], ordinary["kind"], ordinary["status"]) == ("Экономика", "лекция", "past")
     assert _split_kind("Экономика")[0:2] == ("Экономика", "")
     assert _split_kind("ЭКЗ Экономика")[0:2] == ("Экономика", "экзамен")
+
+
+def test_graded_credit_keeps_exact_timed_row_and_one_dot():
+    lesson, = lessons_for_date(_ICS, PRACTICE_DAY)
+    assert (lesson["title"], lesson["kind"], lesson["start"], lesson["end"], lesson["room"], lesson["groups"]) == (
+        "Производственная практика", "зачёт с оценкой", "12:40", "14:10",
+        "кафедра (В-78)", "УИБО-03-24, УИБО-04-24",
+    )
+    practice_week = week_overview(_ICS, date(2026, 12, 21), days=5)["days"]
+    assert [day["dots"] for day in practice_week] == [[], [], ["зачёт с оценкой"], [], []]
+    assert lessons_for_date(_ICS, date(2026, 12, 24)) == []
+    assert _split_kind("ЗАЧ Экономика") == ("Экономика", "зачёт", "зач")
+    assert _split_kind("Здание университета") == ("Здание университета", "", "")
+    assert _split_kind("ЗД") == ("ЗД", "", "")

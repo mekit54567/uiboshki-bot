@@ -20,6 +20,7 @@ function assessmentLabel(kind) {
     case "экзамен": return "Экзамен";
     case "зачет":
     case "зачёт": return "Зачёт";
+    case "зачёт с оценкой": return "Зачёт с оценкой";
     case "консультация": return "Консультация";
     default: return "";
   }

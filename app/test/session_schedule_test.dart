@@ -61,6 +61,41 @@ void main() {
     });
   }
 
+  testWidgets('Неделя: зачёт с оценкой сохраняет метку и время на узком экране', (t) async {
+    t.view.physicalSize = const Size(320, 740);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    SharedPreferences.setMockInitialValues({WeekScreen.viewKey: 'days'});
+    final monday = mondayOf(now());
+    final wednesday = monday.add(const Duration(days: 2));
+    final api = fakeApi(overrides: {
+      'GET /api/week?start=${iso(monday)}': {'days': [], 'week': null},
+      for (var i = 0; i < 7; i++)
+        'GET /api/day?date=${iso(monday.add(Duration(days: i)))}': {
+          'lessons': i == 2 ? [{
+            ..._lesson(wednesday.add(const Duration(hours: 12, minutes: 40)), 'зачёт с оценкой',
+                'Производственная практика', 'кафедра (В-78)'),
+            'num': 3,
+            'start': '12:40',
+            'end': '14:10',
+            'groups': 'УИБО-03-24, УИБО-04-24',
+          }] : [],
+        },
+    });
+    await t.pumpWidget(_wrap(WeekScreen(api: api), fresh: true));
+    await settle(t);
+    expect(t.widgetList<DayCell>(find.byType(DayCell)).map((c) => c.dots), [0, 0, 1, 0, 0, 0, 0]);
+    await t.tap(find.byKey(ValueKey('day:${iso(wednesday)}')));
+    await settle(t);
+    expect(find.text('Зачёт с оценкой'), findsOneWidget);
+    expect(find.text('Производственная практика'), findsOneWidget);
+    expect(find.text('кафедра (В-78)'), findsOneWidget);
+    expect(find.text('12:40'), findsOneWidget);
+    expect(find.text('14:10'), findsOneWidget);
+    expect(find.text('Сессия'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Неделя: один экзамен даёт одну точку, свободные дни без точек', (t) async {
     phone(t);
     SharedPreferences.setMockInitialValues({WeekScreen.viewKey: 'days'});

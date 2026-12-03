@@ -23,7 +23,7 @@ function humanMinutes(min) {
 const KIND_COLORS = {
   "лекция": "#a78bfa", "практика": "#4fc3f7", "лабораторная": "#34d399",
   "сам. работа": "#f28b82", "доп. занятие": "#fbbf24",
-  "экзамен": "#ff6363", "зачёт": "#ff6363", "консультация": "#ff9f6e",
+  "экзамен": "#ff6363", "зачёт": "#ff6363", "зачёт с оценкой": "#ff6363", "консультация": "#ff9f6e",
   "курсовой проект": "#ff9f6e", "курсовая работа": "#ff9f6e",
 };
 
@@ -33,7 +33,7 @@ function kindDot(kind) {
 
 function lessonMeta(l) {
   const rest = [l.room ? icon("place", "inl") + escapeHtml(l.room) : "", escapeHtml(l.teacher || "")].filter(Boolean);
-  const assessment = ["экзамен", "зачёт", "консультация"].includes(l.kind);
+  const assessment = ["экзамен", "зачёт", "зачёт с оценкой", "консультация"].includes(l.kind);
   const label = assessment ? l.kind[0].toUpperCase() + l.kind.slice(1) : l.kind;
   return (l.kind ? kindDot(l.kind) + escapeHtml(label) + (rest.length ? " · " : "") : "") + rest.join(" · ");
 }
