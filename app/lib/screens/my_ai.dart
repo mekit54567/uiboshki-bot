@@ -139,6 +139,13 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
             'Ты выбираешь, что ему доступно.',
             style: s.body(16),
           ),
+          const SizedBox(height: Space.s),
+          Text(
+            'По умолчанию отмечено только чтение этих данных. '
+            'Чтение файлов и сдачу работ выбираешь отдельно. '
+            'Сдача доступна, если её включили для сервиса.',
+            style: s.body(14),
+          ),
           const SizedBox(height: Space.m),
           Text('Аккаунт: ${data['account']}', style: s.body(15, color: s.p.muted)),
           if (!eligible) const Text('Подключение сейчас недоступно.'),

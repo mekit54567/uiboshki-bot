@@ -63,6 +63,7 @@ html.my-ai-doc, .my-ai-page { height: auto; min-height: 100%; overflow: auto; }
   cursor: pointer;
 }
 .my-ai-rights label span { min-inline-size: 0; }
+.my-ai-rights label small { display: block; color: var(--muted, var(--hint)); }
 .my-ai-rights input { flex: none; margin: 0; accent-color: var(--accent); }
 .my-ai .my-ai-privacy { margin-block: 1rem; }
 .my-ai-privacy a { display: inline-flex; align-items: center; min-height: 44px; }
