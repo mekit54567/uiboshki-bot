@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from database import ai_connections as grants
 from database.sessions import create_session
 from kapibara.features.privacy import privacy
+from kapibara.features.sdo import accounts
 from tests.test_personal_ai import call, rpc
 from webapp.routes import ai_connect, ai_tools
 from webapp.server import app
@@ -151,7 +152,7 @@ async def pilot(db, monkeypatch):
     for uid in (REVIEWER, OTHER):
         await db.upsert_user(uid, "", f"Synthetic {uid}")
         await privacy.give(uid, "pd", "test")
-        await db.save_sdo_session(uid, "synthetic-encrypted-placeholder")
+        await db.save_sdo_session(uid, accounts.encrypt(f"synthetic-personal-{uid}"))
         sessions[uid] = await create_session(uid, "test browser")
 
     writes = []
@@ -161,7 +162,7 @@ async def pilot(db, monkeypatch):
 
     async def downstream(body, user, *, before_write=None):
         if before_write is not None:
-            await before_write()
+            assert await before_write() == f"synthetic-personal-{REVIEWER}"
         assert body.cmid == CMID and user["id"] == REVIEWER and user["via"] == "personal_ai"
         assert not body.replace and len(body.files) == 1
         attachment = body.files[0]
@@ -169,8 +170,8 @@ async def pilot(db, monkeypatch):
         writes.append(user["id"])
         return {"state": "submitted", "status": "Отправлено для оценивания"}
 
-    async def task(cmid, request, module, user):
-        assert cmid == CMID and user["id"] == REVIEWER
+    async def task(cmid, cookie):
+        assert cmid == CMID and cookie == f"synthetic-personal-{REVIEWER}"
         return {"title": "Синтетическое задание", "course": "Синтетический курс", "can_submit": True,
                 "files": [], "mine": [], "submitted": False, "draft": False, "status": "Нет ответа"}
 
@@ -178,7 +179,7 @@ async def pilot(db, monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
     monkeypatch.setattr(ai_tools.sdo, "api_sdo_submit", downstream)
     monkeypatch.setattr(ai_tools.sdo, "submit_checked", downstream)
-    monkeypatch.setattr(ai_tools.sdo, "api_sdo_task", task)
+    monkeypatch.setattr(ai_tools.ai_pilot, "task_summary", task)
     with TestClient(app, base_url=ISSUER) as client:
         harness = PilotHarness(client, monkeypatch, sessions, writes)
         harness.configure_providers()
@@ -359,6 +360,52 @@ async def test_pilot_requires_current_permit_and_grant_after_staging(pilot, chan
         await pilot.permit(token, starts_at=int(time.time()) - 100, expires_at=int(time.time()) - 1)
     assert_http_denied(pilot.client.get(path + "/file", headers=pilot.app_headers()))
     assert_http_denied(pilot.confirm(path))
+    assert pilot.writes == []
+
+
+@pytest.mark.consent_real
+@pytest.mark.parametrize("change", ["unlink", "relink_same_cookie", "expired", "unreadable", "changed_cookie"])
+async def test_prepared_url_requires_original_personal_login(pilot, db, change):
+    token = pilot.enroll_chatgpt()
+    await pilot.permit(token)
+    key = str(uuid4())
+    prepared = pilot.prepare(token, operation_id=key)
+    if change == "unlink":
+        await db.delete_sdo_session(REVIEWER)
+    elif change == "relink_same_cookie":
+        await db.save_sdo_session(REVIEWER, accounts.encrypt(f"synthetic-personal-{REVIEWER}"))
+    elif change == "expired":
+        await db.set_sdo_status(REVIEWER, "expired")
+    elif change == "changed_cookie":
+        await db.update_sdo_cookie(REVIEWER, accounts.encrypt("another-synthetic-login"))
+    else:
+        await db.update_sdo_cookie(REVIEWER, "unreadable-test-value")
+    assert_http_denied(pilot.put(prepared))
+    assert_call_denied(pilot, token, "prepare_upload", cmid=CMID, name=NAME, operation_id=key)
+    assert pilot.writes == []
+
+
+@pytest.mark.consent_real
+async def test_personal_cookie_rotation_preserves_only_the_same_session_at_confirmation(pilot, db):
+    token = pilot.enroll_chatgpt()
+    await pilot.permit(token)
+    path = pilot.stage(token)
+    await db.update_sdo_cookie(REVIEWER, accounts.encrypt(f"synthetic-personal-{REVIEWER}"))
+    assert pilot.client.get(path, headers=pilot.app_headers()).is_success
+    await db.update_sdo_cookie(REVIEWER, accounts.encrypt("another-synthetic-login"))
+    assert_http_denied(pilot.client.get(path + "/file", headers=pilot.app_headers()))
+    assert_http_denied(pilot.confirm(path))
+    assert pilot.writes == []
+
+
+@pytest.mark.consent_real
+async def test_unbound_pilot_ticket_from_earlier_release_requires_new_preparation(pilot):
+    token = pilot.enroll_chatgpt()
+    await pilot.permit(token)
+    grant = await grants.grant(token=token["access_token"])
+    fields = ["pilot_upload", grant["id"], CMID, NAME, False, str(uuid4())]
+    ticket = ai_tools.cipher().encrypt(json.dumps(fields).encode()).decode()
+    assert pilot.client.put("/ai/upload/" + ticket, content=BODY).status_code == 410
     assert pilot.writes == []
 
 

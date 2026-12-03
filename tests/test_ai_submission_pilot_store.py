@@ -7,7 +7,7 @@ import aiosqlite
 
 from database import ai_connections as oauth
 from database import ai_submission_pilot as pilot
-from database import privacy
+from database import privacy, sdo
 from database._conn import connect
 
 UID = 222
@@ -19,6 +19,8 @@ DATA = b"test ciphertext"
 
 
 async def _grant(*, chosen=True):
+    if not await sdo.get_sdo_session(UID):
+        await sdo.save_sdo_session(UID, "synthetic")
     code = await oauth.issue(
         UID, CLIENT, CALLBACK, "challenge", "study.read submit.write",
         scope_chosen_at=100.125 if chosen else None, pilot_tag=TAG if chosen else None,
@@ -27,8 +29,20 @@ async def _grant(*, chosen=True):
     return tokens, await oauth.grant(token=tokens["access_token"])
 
 
+async def _binding():
+    session = await sdo.get_sdo_session(UID)
+    return session["link_generation"] + "." + "b" * 64
+
+
 async def _stage(grant, operation="one", *, sha=SHA, data=DATA):
-    return await pilot.stage(grant, 123, operation, "sample.txt", data, int(time.time()) + 300, size=20, sha256=sha)
+    return await pilot.stage(
+        grant, 123, operation, "sample.txt", data, int(time.time()) + 300, size=20, sha256=sha,
+        moodle_binding=await _binding(),
+    )
+
+
+async def _claim(grant, sha=SHA):
+    return await pilot.claim(UID, grant["id"], 123, "one", sha, moodle_binding=await _binding())
 
 
 async def test_migration_keeps_unmarked_oauth_codes_and_grants(tmp_path):
@@ -40,6 +54,11 @@ async def test_migration_keeps_unmarked_oauth_codes_and_grants(tmp_path):
             INSERT INTO ai_connections VALUES (7);
             CREATE TABLE ai_operations(operation TEXT PRIMARY KEY);
             INSERT INTO ai_operations VALUES ('historical');
+            CREATE TABLE ai_submission_pilot(
+                grant_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, operation TEXT NOT NULL,
+                expires INTEGER NOT NULL, data BLOB, UNIQUE(user_id,operation)
+            );
+            INSERT INTO ai_submission_pilot VALUES(7, 222, 'pre-binding', 9999999999, X'1234');
         """)
         await oauth.migrate(conn)
         await oauth.migrate(conn)
@@ -47,6 +66,7 @@ async def test_migration_keeps_unmarked_oauth_codes_and_grants(tmp_path):
             row = await (await conn.execute(f"SELECT * FROM {table}")).fetchone()
             assert row == (expected, None, None)
         assert await (await conn.execute("SELECT * FROM ai_operations")).fetchone() == ("historical", None)
+        assert await (await conn.execute("SELECT * FROM ai_submission_pilot")).fetchone() is None
 
 
 async def test_pilot_requires_new_marked_consent_and_preserves_it_on_refresh(db):
@@ -71,10 +91,10 @@ async def test_atomic_claim_uses_shared_journal_and_drops_staged_bytes(db):
     assert await _stage(grant, "different") is None
     assert await pilot.get(UID + 1, "one", with_data=True) is None
     assert (await pilot.get(UID, "one", with_data=True))["data"] == DATA
-    assert not await pilot.claim(UID, grant["id"], 123, "one", "wrong")
+    assert not await _claim(grant, "wrong")
 
     results = await asyncio.gather(*(
-        pilot.claim(UID, grant["id"], 123, "one", SHA) for _ in range(8)
+        _claim(grant) for _ in range(8)
     ))
     assert results.count(True) == 1
     assert (await pilot.get(UID, "one", with_data=True))["data"] is None
@@ -96,12 +116,12 @@ async def test_expiry_and_revocation_remove_slots_without_allowing_replay(db):
     assert await pilot.get(UID, "one")
     await oauth.restrict(UID, CLIENT, "submit.write")
     assert await pilot.get(UID, "one", with_data=True) is None
-    assert not await pilot.claim(UID, grant["id"], 123, "one", SHA)
+    assert not await _claim(grant)
     assert await _stage(grant) is None
 
     _, grant = await _grant()
     assert await _stage(grant)
-    assert await pilot.claim(UID, grant["id"], 123, "one", SHA)
+    assert await _claim(grant)
     await oauth.finish(UID, CLIENT, "one", "rejected", '{"state":"rejected"}')
     async with connect() as conn:
         await conn.execute("UPDATE ai_submission_pilot SET expires=0")
@@ -124,19 +144,19 @@ async def test_generic_submit_and_pilot_race_for_one_assignment(db):
     _, grant = await _grant()
     assert await _stage(grant)
     pilot_won, (generic_won, _) = await asyncio.gather(
-        pilot.claim(UID, grant["id"], 123, "one", SHA),
+        _claim(grant),
         oauth.reserve(UID, "claude", "race", "submit_file", "fingerprint", 123),
     )
     assert pilot_won != generic_won
     if generic_won:
         await oauth.finish(UID, "claude", "race", "unknown", '{"state":"unknown"}')
-        assert not await pilot.claim(UID, grant["id"], 123, "one", SHA)
+        assert not await _claim(grant)
 
 
 async def test_cleanup_marks_crashed_claim_unknown_without_returning_bytes(db):
     _, grant = await _grant()
     assert await _stage(grant)
-    assert await pilot.claim(UID, grant["id"], 123, "one", SHA)
+    assert await _claim(grant)
     async with connect() as conn:
         await conn.execute("UPDATE ai_operations SET created=0 WHERE user_id=?", (UID,))
         await conn.commit()
@@ -144,4 +164,87 @@ async def test_cleanup_marks_crashed_claim_unknown_without_returning_bytes(db):
     assert (await pilot.get(UID, "one"))["state"] == "unknown"
     assert (await oauth.operation_status(UID, CLIENT, "one"))["state"] == "unknown"
     assert (await pilot.get(UID, "one", with_data=True))["data"] is None
-    assert not await pilot.claim(UID, grant["id"], 123, "one", SHA)
+    assert not await _claim(grant)
+
+
+async def test_personal_moodle_generation_migration_backfills_stable_ids(db):
+    async with connect() as conn:
+        await conn.executescript("""
+            DROP TABLE sdo_sessions;
+            CREATE TABLE sdo_sessions(
+                user_id INTEGER PRIMARY KEY, cookie_enc TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ok', checked_at TEXT DEFAULT (datetime('now'))
+            );
+            INSERT INTO sdo_sessions(user_id,cookie_enc) VALUES (222,'first'),(333,'second');
+        """)
+    await db.init_db()
+    first = (await sdo.get_sdo_session(222))["link_generation"]
+    second = (await sdo.get_sdo_session(333))["link_generation"]
+    assert len(first) == len(second) == 32 and first != second
+    await db.init_db()
+    assert (await sdo.get_sdo_session(222))["link_generation"] == first
+    assert (await sdo.get_sdo_session(333))["link_generation"] == second
+
+
+async def test_relink_prevents_old_claim_even_after_same_operation_is_restaged(db):
+    _, grant = await _grant()
+    original = await _stage(grant)
+    old = original["moodle_binding"]
+
+    assert await sdo.update_sdo_cookie(UID, "re-encrypted", only_if="synthetic")
+    assert await _binding() == old
+    assert not await sdo.set_sdo_status(UID, "expired", only_if="synthetic")
+    assert (await pilot.get(UID, "one"))["moodle_binding"] == old
+
+    await sdo.save_sdo_session(UID, "new-login")
+    assert await pilot.get(UID, "one", with_data=True) is None
+    assert await pilot.stage(
+        grant, 123, "one", "sample.txt", DATA, int(time.time()) + 300, size=20, sha256=SHA, moodle_binding=old,
+    ) is None
+    replacement = await _stage(grant)
+    assert replacement["moodle_binding"] != old
+    assert not await pilot.claim(UID, grant["id"], 123, "one", SHA, moodle_binding=old)
+    assert await _claim(grant)
+
+    await sdo.delete_sdo_session(UID)
+    await sdo.save_sdo_session(UID, "new-login")
+    assert await _binding() != replacement["moodle_binding"]
+    assert await pilot.get(UID, "one", with_data=True) is None
+
+
+async def test_expired_moodle_session_never_restores_staged_file_or_old_binding(db):
+    _, grant = await _grant()
+    original = await _stage(grant)
+    old = original["moodle_binding"]
+    assert await sdo.set_sdo_status(UID, "expired", only_if="synthetic")
+    expired = await sdo.get_sdo_session(UID)
+    assert expired["status"] == "expired" and expired["link_generation"] != old.split(".")[0]
+    assert await pilot.get(UID, "one", with_data=True) is None
+    assert not await pilot.claim(UID, grant["id"], 123, "one", SHA, moodle_binding=old)
+    assert await _stage(grant) is None
+    async with connect() as conn:
+        assert await (await conn.execute("SELECT COUNT(*) FROM ai_submission_pilot")).fetchone() == (0,)
+
+    assert await sdo.set_sdo_status(UID, "ok", only_if="synthetic")
+    assert (await sdo.get_sdo_session(UID))["link_generation"] == expired["link_generation"]
+    assert await pilot.get(UID, "one", with_data=True) is None
+    assert await pilot.stage(
+        grant, 123, "one", "sample.txt", DATA, int(time.time()) + 300, size=20, sha256=SHA, moodle_binding=old,
+    ) is None
+    assert (await _stage(grant))["moodle_binding"] == await _binding()
+
+
+async def test_binding_requires_generation_and_full_hmac_for_replay_and_claim(db):
+    _, grant = await _grant()
+    binding = await _binding()
+    generation = binding.split(".")[0]
+    expires = int(time.time()) + 300
+    for bad in (generation, generation + "." + "g" * 64, generation + "." + "A" * 64):
+        assert await pilot.stage(grant, 123, "one", "sample.txt", DATA, expires, size=20, sha256=SHA,
+                                 moodle_binding=bad) is None
+    assert await _stage(grant)
+    different_hmac = generation + "." + "c" * 64
+    assert await pilot.stage(grant, 123, "one", "sample.txt", DATA, expires, size=20, sha256=SHA,
+                             moodle_binding=different_hmac) is None
+    assert not await pilot.claim(UID, grant["id"], 123, "one", SHA, moodle_binding=different_hmac)
+    assert await pilot.claim(UID, grant["id"], 123, "one", SHA, moodle_binding=binding)

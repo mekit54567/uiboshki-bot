@@ -30,6 +30,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from kapibara.features.sdo import net as sdo_net
+from kapibara.features.sdo import pilot_preflight
 from kapibara.core.config import SDO_BASE_URL
 
 logger = logging.getLogger(__name__)
@@ -352,6 +353,8 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
     («Редактировать ответ»). → {"status": текст статуса в СДО, "url": ...}"""
     from kapibara.features.sdo.net import SdoSessionExpired, get_checked
     files = files or [(name, data)]
+    if before_write and (replace or len(files) != 1 or overwrite or allow_statement):
+        raise SubmitError(pilot_preflight.ERROR)
     if not files or any(not d for _, d in files):
         raise SubmitError("пустой файл")
     if len(files) > MAX_FILES:
@@ -363,10 +366,13 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
         if before_write:
             # В пилоте POST никогда не повторяется на адресе из перенаправления.
             client.follow_redirects = False
+            pilot_preflight.pin_client(client, SDO_BASE_URL, cookie)
         try:
             resp = await get_checked(client, url + "&action=editsubmission")
             try:
                 page = parse_edit_page(resp.text)
+                if before_write:
+                    page["fields"] = pilot_preflight.check_edit_form(resp.text, page["itemid"])
             except NoForm as e:
                 view = await get_checked(client, url)
                 why = str(e) or submission_summary(view.text)
@@ -382,6 +388,8 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
                 raise SubmitError(f"«{bad[0]}» не подойдёт: {only_text(page['accepted'])}")
             if before_write:
                 _pilot_form(page["action"], page["fields"], cmid, "savesubmission")
+                await pilot_preflight.check_saved(client, SDO_BASE_URL, await get_checked(client, url))
+                await pilot_preflight.check_draft(client, SDO_BASE_URL, page)
             if replace:
                 await _clear_draft(client, page)
             for fname, fdata in files:
@@ -389,6 +397,8 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
                     await before_write()
                 await _upload(client, page, fname, fdata, overwrite=overwrite)
             if before_write:
+                await pilot_preflight.check_draft(client, SDO_BASE_URL, page, files[0])
+                await pilot_preflight.check_saved(client, SDO_BASE_URL, await get_checked(client, url))
                 await before_write()
             form = dict(page["fields"], submitbutton="Сохранить")
             action = f"{SDO_BASE_URL}/mod/assign/view.php" if before_write else page["action"]
@@ -400,6 +410,10 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
             soup = BeautifulSoup(resp.text, "html.parser")
             if soup.find("input", attrs={"name": "files_filemanager"}):
                 raise SubmitError("СДО не сохранил ответ: " + (_notice(soup) or "проверь задание на сайте"))
+            if before_write:
+                # Do not trust the response to save as proof of persisted contents.
+                resp = await get_checked(client, url)
+                await pilot_preflight.check_saved(client, SDO_BASE_URL, resp, files[0])
             # Черновики: ответ надо ещё «Отправить на проверку»
             if soup.find("input", attrs={"name": "action", "value": "submit"}) or "action=submit" in resp.text:
                 resp = await get_checked(client, url + "&action=submit")
@@ -407,21 +421,32 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
                     "input", attrs={"name": "action", "value": "confirmsubmit"})
                 if confirm:
                     confirm_form = confirm.find_parent("form")
-                    form = form_fields(confirm_form)
-                    box = confirm_form.find("input", attrs={"name": "submissionstatement"}) if confirm_form else None
-                    if confirm_form is not None and box is not None and not allow_statement:
-                        return {"status": "Черновик", "url": url, "requires_student": True,
-                                "statement": confirm_form.get_text(" ", strip=True)}
-                    if box is not None:
-                        form["submissionstatement"] = box.get("value") or "1"
                     if before_write:
+                        form, statement = pilot_preflight.check_confirm_form(confirm_form)
                         _pilot_form(_action(confirm_form), form, cmid, "confirmsubmit")
+                        if statement:
+                            return {"status": "Черновик", "url": url, "requires_student": True,
+                                    "statement": confirm_form.get_text(" ", strip=True) if confirm_form else ""}
+                        current = await get_checked(client, url)
+                        await pilot_preflight.check_saved(client, SDO_BASE_URL, current, files[0], draft_only=True)
                         await before_write()
+                    else:
+                        form = form_fields(confirm_form)
+                        box = confirm_form.find("input", attrs={"name": "submissionstatement"}) if confirm_form else None
+                        if confirm_form is not None and box is not None and not allow_statement:
+                            return {"status": "Черновик", "url": url, "requires_student": True,
+                                    "statement": confirm_form.get_text(" ", strip=True)}
+                        if box is not None:
+                            form["submissionstatement"] = box.get("value") or "1"
                     form["submitbutton"] = "Продолжить"
                     resp = await client.post(f"{SDO_BASE_URL}/mod/assign/view.php", data=form)
                     if before_write:
                         await _pilot_response(client, resp, cmid)
             resp = await get_checked(client, url)
+            if before_write:
+                await pilot_preflight.check_saved(client, SDO_BASE_URL, resp, files[0])
+        except pilot_preflight.UnverifiedSubmission as e:
+            raise SubmitError(str(e)) from None
         except httpx.HTTPError as e:
             logger.warning(f"СДО: сдача в задание {cmid} оборвалась: {type(e).__name__}")
             raise SdoUnavailable(UNAVAILABLE) from e

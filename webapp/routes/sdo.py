@@ -218,7 +218,12 @@ async def submit_checked(body: SdoSubmit, user: dict, *, before_write=None):
         if not d or not sdo_submit.can_submit(d):
             raise HTTPException(status_code=404, detail="это не задание из СДО")
         cmid = sdo_submit.cmid_of(d["description"]) or 0
-    cookie = await sdo_accounts.cookie_for(user["id"])
+    if before_write is None:
+        cookie = await sdo_accounts.cookie_for(user["id"])
+    else:
+        cookie = await before_write()
+        if body.comment or body.replace or not body.cmid or len(body.files) != 1:
+            raise HTTPException(403, "Подтверди один файл для выбранного задания")
     if not cookie:
         raise HTTPException(status_code=403, detail="сначала подключи СДО: вкладка СДО → Вход")
     items = body.files or [SdoFile(name=body.name, data=body.data)]
@@ -235,13 +240,19 @@ async def submit_checked(body: SdoSubmit, user: dict, *, before_write=None):
             files.append((clean[:120], base64.b64decode(it.data, validate=False)))
     except (ValueError, TypeError):     # binascii.Error — тоже ValueError
         raise HTTPException(status_code=400, detail="файл повреждён") from None
+
+    async def check_pinned_login():
+        if await before_write() != cookie:
+            raise HTTPException(403, "Личный вход в СДО изменился. Подготовь файл заново")
+
     try:
         result = await sdo_submit.submit_file(cookie, cmid, files=files, replace=body.replace,
                                                allow_statement=user.get("via") != "personal_ai",
                                                overwrite=body.replace or user.get("via") != "personal_ai",
-                                               **({"before_write": before_write} if before_write else {}))
+                                               before_write=check_pinned_login if before_write is not None else None)
     except SdoSessionExpired:
-        await sdo_accounts.mark_expired(user["id"])
+        if before_write is None:
+            await sdo_accounts.mark_expired(user["id"])
         raise HTTPException(status_code=403, detail="вход в СДО устарел — подключи заново: вкладка СДО → Вход") from None
     except HTTPException:
         raise

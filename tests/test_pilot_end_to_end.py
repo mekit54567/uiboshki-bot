@@ -29,6 +29,9 @@ NAME = "pilot-answer.docx"
 TITLE = "Синтетическое задание пилота"
 MOODLE = "https://moodle.fixture.invalid"
 COOKIE = "syntheticmoodlesessionfortest"
+REPLACEMENT_COOKIE = "syntheticreplacementmoodlesession"
+SHARED_COOKIE = "syntheticsharedmoodlesentinel"
+DRAFT_LIST = "/repository/draftfiles_ajax.php"
 SAVED_STATUS = "Отправлено для оценивания"
 MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -46,6 +49,12 @@ class Moodle:
         self.saved = {}
         self.reads = []
         self.unexpected = []
+        self.draft = {}
+        self.draft_reads = []
+        self.cookies = []
+        self.mutations = []
+        self.existing_text = False
+        self.incomplete_draft = False
         self.edit = EDIT_PAGE.replace("https://online-edu.mirea.ru", MOODLE)
 
     def assignment(self):
@@ -55,19 +64,45 @@ class Moodle:
             f'<li><a href="{MOODLE}/pluginfile.php/190/assignsubmission_file/submission_files/1/{name}">{name}</a></li>'
             for name in self.saved
         )
+        text_row = "<tr><th>Ответ в виде текста</th><td>Старый учебный текст</td></tr>" if self.existing_text else ""
+        files_row = f"<tr><th>Файлы ответа</th><td><ul>{links}</ul></td></tr>" if links else ""
         return f"""
           <div id="region-main"><div role="main"><h2>{TITLE}</h2>
-          <table><tr><th>Состояние ответа на задание</th><td class="{css}">{status}</td></tr>
-          <tr><th>Состояние оценивания</th><td>Не оценено</td></tr></table>
-          <ul>{links}</ul><a href="?id={CMID}&amp;action=editsubmission">Редактировать ответ</a>
+          <div class="submissionstatustable"><table>
+          <tr><th>Состояние ответа на задание</th><td class="{css}">{status}</td></tr>
+          <tr><th>Состояние оценивания</th><td>Не оценено</td></tr>
+          {text_row}{files_row}</table></div>
+          <a href="?id={CMID}&amp;action=editsubmission">Редактировать ответ</a>
           </div></div>"""
 
     async def request(self, request):
         path = request.url.path
         query = request.url.params
         method = request.method
+        read_only_draft = method == "POST" and path == DRAFT_LIST and query.get("action") == "list"
+        if method not in ("GET", "HEAD") and not read_only_draft:
+            self.mutations.append((method, path))
+        self.cookies.append(request.headers.get("cookie"))
         assert request.url.host == "moodle.fixture.invalid"
-        assert request.headers["cookie"] == f"MoodleSession={COOKIE}"
+        assert self.cookies[-1] == f"MoodleSession={COOKIE}"
+        if read_only_draft:
+            fields = parse_qs((await request.aread()).decode())
+            assert fields["itemid"] == ["555"] and fields["filepath"] == ["/"]
+            assert fields["sesskey"] == ["SK123"] and fields["client_id"] == ["6511ab3c9d1e2"]
+            payload = {
+                "path": [{"path": "/"}], "tree": {"children": []},
+                "filecount": len(self.draft), "filesize": sum(map(len, self.draft.values())),
+            }
+            self.draft_reads.append(tuple(self.draft))
+            if not self.incomplete_draft:
+                payload["list"] = [
+                    {"filename": name, "filepath": "/", "size": len(content), "type": "file", "isref": False,
+                     "url": f"{MOODLE}/draftfile.php/9001/user/draft/555/{name}"}
+                    for name, content in self.draft.items()
+                ]
+            return httpx.Response(200, json=payload)
+        if method == "GET" and path.startswith("/draftfile.php/9001/user/draft/555/"):
+            return httpx.Response(200, content=self.draft[path.rsplit("/", 1)[-1]])
         if method == "GET" and path == "/mod/assign/view.php":
             assert query["id"] == str(CMID)
             if query.get("action") == "editsubmission":
@@ -82,28 +117,35 @@ class Moodle:
             assert fields["itemid"].get_payload(decode=True) == b"555"
             assert fields["sesskey"].get_payload(decode=True) == b"SK123"
             binary = fields["repo_upload_file"]
-            self.uploads.append((binary.get_filename(), binary.get_payload(decode=True)))
+            content = binary.get_payload(decode=True)
+            self.uploads.append((binary.get_filename(), content))
+            self.draft[binary.get_filename()] = content
             return httpx.Response(200, json={"url": "fixture", "id": 555, "file": NAME})
         if method == "POST" and path == "/mod/assign/view.php":
             fields = parse_qs((await request.aread()).decode())
             assert fields["id"] == [str(CMID)] and fields["action"] == ["savesubmission"]
             assert fields["files_filemanager"] == ["555"]
             self.saves.append(fields)
-            self.saved.update(self.uploads)
+            self.saved.update(self.draft)
+            self.draft.clear()
             return httpx.Response(200, text=self.assignment())
         if method == "GET" and path.startswith("/pluginfile.php/190/assignsubmission_file/submission_files/1/"):
             filename = path.rsplit("/", 1)[-1]
-            assert query.get("forcedownload") == "1"
-            self.reads.append(filename)
+            force = query.get("forcedownload")
+            assert force in (None, "1")
+            self.reads.append((filename, force))
             return httpx.Response(200, content=self.saved[filename], headers={"content-type": MIME})
         self.unexpected.append((method, request.url.path, dict(query)))
         raise AssertionError(f"Unexpected synthetic Moodle request: {method} {path}")
 
 
 @pytest.mark.consent_real
-@pytest.mark.parametrize("invalid_form", [None, "wrong_assignment", "wrong_action"])
+@pytest.mark.parametrize("scenario", [
+    "success", "wrong_assignment", "wrong_action", "nonempty_draft", "saved_text",
+    "incomplete_draft", "lost_personal_session", "changed_personal_session",
+])
 def test_browser_approves_one_real_mcp_staged_file(
-    db, stand, monkeypatch, invalid_form,  # noqa: F811 - imported pytest fixture
+    db, stand, monkeypatch, scenario,  # noqa: F811 - imported pytest fixture
 ):
     from playwright.sync_api import expect
 
@@ -114,6 +156,8 @@ def test_browser_approves_one_real_mcp_staged_file(
     permit = {"user_id": UID, "cmid": CMID, "starts_at": now - 5, "expires_at": now + 300}
     monkeypatch.setenv("PERSONAL_AI_SUBMIT_PILOT", json.dumps(permit))
     run_async(db.save_sdo_session, UID, accounts.encrypt(COOKIE))
+    monkeypatch.setattr(accounts, "SDO_SESSION_COOKIE", SHARED_COOKIE)
+    monkeypatch.setattr(accounts, "is_starosta", lambda user_id: user_id == UID)
 
     moodle = Moodle()
     for module in (config, grades, submit):
@@ -168,7 +212,7 @@ def test_browser_approves_one_real_mcp_staged_file(
     stage = staged.json()
     assert stage["state"] == "awaiting_confirmation" and stage["operation_id"] == prepared["upload_operation"]
     assert stage["confirmation_url"] == origin + "/my-ai/submission/#" + stage["operation_id"]
-    assert not moodle.uploads and not moodle.saves
+    assert not moodle.mutations
 
     approval = "/api/v1/my-ai/submission/" + stage["operation_id"]
     with page.expect_response(lambda response: response.url == origin + approval) as details:
@@ -183,9 +227,9 @@ def test_browser_approves_one_real_mcp_staged_file(
     with page.expect_download() as original:
         page.get_by_role("button", name="Скачать файл для проверки").click()
     assert original.value.suggested_filename == NAME and original.value.path().read_bytes() == body
-    assert not moodle.uploads and not moodle.saves
+    assert not moodle.mutations
 
-    if not invalid_form:
+    if scenario == "success":
         other_device = run_async(create_session, UID, "Второй синтетический браузер")
         stale = client.post(
             approval + "/confirm",
@@ -193,27 +237,46 @@ def test_browser_approves_one_real_mcp_staged_file(
             json={"sha256": sha, "review_token": metadata["review_token"]},
         )
         assert stale.status_code == 409
-        assert not moodle.uploads and not moodle.saves
+        assert not moodle.mutations
 
-    if invalid_form:
+    draft_read_count = len(moodle.draft_reads)
+    moodle_request_count = len(moodle.cookies)
+    if scenario in ("wrong_assignment", "wrong_action"):
         original = moodle.edit
-        if invalid_form == "wrong_assignment":
+        if scenario == "wrong_assignment":
             moodle.edit = original.replace(f'name="id" type="hidden" value="{CMID}"',
                                            f'name="id" type="hidden" value="{CMID + 1}"')
         else:
             moodle.edit = original.replace('name="action" type="hidden" value="savesubmission"',
                                            'name="action" type="hidden" value="remove"')
         assert moodle.edit != original
+    elif scenario == "nonempty_draft":
+        moodle.draft["existing-synthetic.docx"] = b"A prior synthetic draft"
+    elif scenario == "saved_text":
+        moodle.existing_text = True
+    elif scenario == "incomplete_draft":
+        moodle.incomplete_draft = True
+    elif scenario == "lost_personal_session":
+        run_async(db.delete_sdo_session, UID)
+    elif scenario == "changed_personal_session":
+        run_async(db.save_sdo_session, UID, accounts.encrypt(REPLACEMENT_COOKIE))
 
     with page.expect_response(lambda response: response.url == origin + approval + "/confirm") as confirmed:
         page.get_by_role("button", name="Сдать этот файл", exact=True).click()
     assert confirmed.value.request.header_value("authorization") == "Bearer " + browser_token
     assert confirmed.value.request.header_value("origin") == origin
     assert confirmed.value.request.post_data_json == {"sha256": sha, "review_token": metadata["review_token"]}
-    if invalid_form:
-        assert confirmed.value.status == 400
-        expect(page.get_by_role("status")).to_contain_text("не подтверждён")
-        assert not moodle.uploads and not moodle.saves and not moodle.unexpected
+    if scenario != "success":
+        if scenario in ("lost_personal_session", "changed_personal_session"):
+            assert confirmed.value.status in (403, 404, 409), confirmed.value.text()
+            assert len(moodle.cookies) == moodle_request_count
+        else:
+            assert confirmed.value.status == 400, confirmed.value.text()
+        expect(page.get_by_role("status")).not_to_have_text("Файл сдан.")
+        assert not moodle.mutations and not moodle.unexpected
+        assert set(moodle.cookies) == {f"MoodleSession={COOKIE}"}
+        if scenario in ("nonempty_draft", "incomplete_draft"):
+            assert len(moodle.draft_reads) > draft_read_count, "the current draft must be checked before any write"
         return
 
     assert confirmed.value.ok
@@ -226,7 +289,23 @@ def test_browser_approves_one_real_mcp_staged_file(
     assert [item["name"] for item in assignment["mine"]] == [NAME]
     url = assignment["mine"][0]["download_url"]
     assert url.startswith(origin + "/ai/download/")
+    read_count = len(moodle.reads)
     saved = client.get(urlsplit(url).path)
     assert saved.status_code == 200 and saved.headers["content-type"] == MIME
-    assert saved.content == body and moodle.reads == [NAME]
+    assert saved.content == body and moodle.reads[read_count:] == [(NAME, "1")]
     assert moodle.uploads == [(NAME, body)] and len(moodle.saves) == 1 and not moodle.unexpected
+    assert moodle.draft_reads and moodle.draft_reads[0] == () and (NAME,) in moodle.draft_reads
+    assert set(moodle.cookies) == {f"MoodleSession={COOKIE}"}
+
+    headers = {"Authorization": "Bearer " + browser_token, "Origin": origin}
+    confirmation = {"sha256": sha, "review_token": metadata["review_token"]}
+    request_count = len(moodle.cookies)
+    receipt = client.post(approval + "/confirm", headers=headers, json=confirmation)
+    assert receipt.status_code == 200 and receipt.json()["state"] == "submitted"
+    assert len(moodle.cookies) == request_count
+
+    run_async(db.save_sdo_session, UID, accounts.encrypt(REPLACEMENT_COOKIE))
+    assert client.get(approval, headers=headers).status_code == 404
+    assert client.post(approval + "/confirm", headers=headers, json=confirmation).status_code == 404
+    assert len(moodle.cookies) == request_count
+    assert moodle.uploads == [(NAME, body)] and len(moodle.saves) == 1

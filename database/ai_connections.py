@@ -39,18 +39,23 @@ async def migrate(db):
             grant_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
             client TEXT NOT NULL, cmid INTEGER NOT NULL, operation TEXT NOT NULL,
             name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
-            expires INTEGER NOT NULL, data BLOB, UNIQUE(user_id,operation));
+            moodle_binding TEXT, expires INTEGER NOT NULL, data BLOB, UNIQUE(user_id,operation));
         CREATE INDEX IF NOT EXISTS ai_submission_pilot_expires ON ai_submission_pilot(expires);
         """)
     await db.execute("BEGIN IMMEDIATE")
     consent_columns = ("scope_chosen_at REAL", "pilot_tag TEXT")
     for table, declarations in (
-        ("ai_connections", consent_columns), ("ai_codes", consent_columns), ("ai_operations", ("pilot_grant_id INTEGER",)),
+        ("ai_connections", consent_columns), ("ai_codes", consent_columns),
+        ("ai_operations", ("pilot_grant_id INTEGER",)), ("ai_submission_pilot", ("moodle_binding TEXT",)),
     ):
         columns = {row[1] for row in await (await db.execute(f"PRAGMA table_info({table})")).fetchall()}
         for declaration in declarations:
             if declaration.split()[0] not in columns:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {declaration}")
+    await db.execute(
+        """DELETE FROM ai_submission_pilot
+           WHERE moodle_binding IS NULL OR length(moodle_binding)<>97 OR substr(moodle_binding,33,1)<>'.'"""
+    )
     await db.commit()
 
 

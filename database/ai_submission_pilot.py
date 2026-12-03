@@ -1,5 +1,6 @@
 """Слот с шифротекстом и одноразовое подтверждение пилотной сдачи."""
 
+import re
 import time
 
 import aiosqlite
@@ -7,9 +8,10 @@ import aiosqlite
 from database._conn import connect
 from database.ai_connections import PILOT_TOOL
 
-_METADATA = ("grant_id", "user_id", "client", "cmid", "operation", "name", "size", "sha256", "expires")
+_METADATA = ("grant_id", "user_id", "client", "cmid", "operation", "name", "size", "sha256", "moodle_binding", "expires")
 _COLUMNS = ",".join(_METADATA)
 _STAGE = "awaiting_confirmation"
+_BINDING = re.compile(r"([0-9a-f]{32})\.[0-9a-f]{64}")
 
 
 async def _active_grant(db, uid, gid, now):
@@ -59,15 +61,22 @@ async def _get(db, where, args, with_data, now):
         f"""SELECT {columns}, CASE WHEN o.state='pending' AND o.created<? THEN 'unknown'
                                    ELSE COALESCE(o.state,?) END AS state
             FROM ai_submission_pilot p
+            JOIN sdo_sessions s ON s.user_id=p.user_id AND s.status='ok'
+                AND s.link_generation=substr(p.moodle_binding,1,32)
             LEFT JOIN ai_operations o ON o.user_id=p.user_id AND o.client=p.client AND o.operation=p.operation
             WHERE p.expires>? AND ({where})""",
         (now - 900, _STAGE, now, *args),
     )).fetchone()
-    return dict(row) if row else None
+    return dict(row) if row and _BINDING.fullmatch(row["moodle_binding"]) else None
 
 
-async def stage(grant, cmid, operation, name, data: bytes, expires: int, *, size: int, sha256: str):
+async def stage(
+    grant, cmid, operation, name, data: bytes, expires: int, *, size: int, sha256: str, moodle_binding: str,
+):
     """Выделить слот гранту. Повтор с теми же данными сохраняет первый TTL."""
+    binding = _BINDING.fullmatch(moodle_binding)
+    if not binding:
+        return None
     uid, gid = grant["user_id"], grant["id"]
     async with connect() as db:
         db.row_factory = aiosqlite.Row
@@ -76,15 +85,20 @@ async def stage(grant, cmid, operation, name, data: bytes, expires: int, *, size
         await _cleanup(db, now)
         client = await _active_grant(db, uid, gid, now)
         result = None
-        if client and expires > now:
-            fields = dict(zip(_METADATA, (gid, uid, client, cmid, operation, name, size, sha256, expires), strict=True))
+        active_moodle = await (await db.execute(
+            "SELECT 1 FROM sdo_sessions WHERE user_id=? AND link_generation=? AND status='ok'",
+            (uid, binding[1]),
+        )).fetchone()
+        if client and active_moodle and expires > now:
+            values = (gid, uid, client, cmid, operation, name, size, sha256, moodle_binding, expires)
+            fields = dict(zip(_METADATA, values, strict=True))
             existing = await _get(db, "p.grant_id=? OR (p.user_id=? AND p.operation=?)", (gid, uid, operation), False, now)
             if existing:
                 if all(existing[key] == fields[key] for key in _METADATA[:-1]):
                     result = existing
             elif not await _blocked(db, uid, gid, client, cmid, operation):
                 await db.execute(
-                    f"INSERT INTO ai_submission_pilot({_COLUMNS},data) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    f"INSERT INTO ai_submission_pilot({_COLUMNS},data) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (*fields.values(), data),
                 )
                 result = {**fields, "state": _STAGE}
@@ -102,8 +116,10 @@ async def get(uid, operation, *, with_data=False):
     return None
 
 
-async def claim(uid, gid, cmid, operation, sha256) -> bool:
+async def claim(uid, gid, cmid, operation, sha256, *, moodle_binding: str) -> bool:
     """Погасить слот и занять операцию до первого обращения в СДО."""
+    if not _BINDING.fullmatch(moodle_binding):
+        return False
     async with connect() as db:
         db.row_factory = aiosqlite.Row
         # Запись должна пережить сбой питания до/после запроса к СДО.
@@ -117,8 +133,13 @@ async def claim(uid, gid, cmid, operation, sha256) -> bool:
             return False
         slot = await db.execute(
             """UPDATE ai_submission_pilot SET data=NULL WHERE data IS NOT NULL
-               AND grant_id=? AND user_id=? AND client=? AND cmid=? AND operation=? AND sha256=?""",
-            (gid, uid, client, cmid, operation, sha256),
+               AND grant_id=? AND user_id=? AND client=? AND cmid=? AND operation=? AND sha256=? AND moodle_binding=?
+               AND EXISTS (
+                   SELECT 1 FROM sdo_sessions s
+                   WHERE s.user_id=ai_submission_pilot.user_id AND s.status='ok'
+                         AND s.link_generation=substr(ai_submission_pilot.moodle_binding,1,32)
+               )""",
+            (gid, uid, client, cmid, operation, sha256, moodle_binding),
         )
         if slot.rowcount != 1:
             await db.commit()

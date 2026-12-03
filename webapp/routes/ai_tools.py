@@ -299,13 +299,14 @@ async def prepare_upload(ctx, cmid: int, name: str, replace: bool = False):
     gid = ctx.grant["id"]
     key = str(ctx.request.state.ai_operation)
     restricted = pilot.restricted(ctx.grant)
+    ticket_fields = ["upload", gid, cmid, name, replace, key]
     if restricted:
         ai_pilot.require_permit(ctx.grant, cmid)
         ai_pilot.check_name(name)
         if replace:
             raise HTTPException(403, "При пробной сдаче нельзя заменить прежние файлы")
-    kind = "pilot_upload" if restricted else "upload"
-    payload = json.dumps([kind, gid, cmid, name, replace, key]).encode()
+        ticket_fields = ["pilot_upload", gid, cmid, name, replace, key, ctx.request.state.ai_moodle_binding]
+    payload = json.dumps(ticket_fields).encode()
     ticket = cipher().encrypt(payload).decode()
     return {
         "upload_url": issuer() + "/ai/upload/" + ticket,
@@ -320,10 +321,13 @@ async def prepare_upload(ctx, cmid: int, name: str, replace: bool = False):
 @router.put("/ai/upload/{ticket}")
 async def upload(ticket: str, request: Request):
     try:
-        kind, gid, cmid, name, replace, key = json.loads(cipher().decrypt(ticket.encode(), ttl=600))
-        if kind not in ("upload", "pilot_upload"):
+        kind, gid, cmid, name, replace, key, *bindings = json.loads(cipher().decrypt(ticket.encode(), ttl=600))
+        if kind == "pilot_upload":
+            if len(bindings) != 1 or not isinstance(bindings[0], str) or not bindings[0]:
+                raise ValueError()
+        elif kind != "upload" or bindings:
             raise ValueError()
-    except (InvalidToken, ValueError):
+    except (InvalidToken, ValueError, TypeError):
         raise HTTPException(410, "Запроси новую ссылку загрузки") from None
     grant = await store.grant(grant_id=gid)
     await check_access(grant, "submit.write")
@@ -333,9 +337,8 @@ async def upload(ticket: str, request: Request):
         ai_pilot.require_permit(grant, cmid)
         if replace:
             raise HTTPException(403, "Замена файлов недоступна")
-        await personal_moodle(grant["user_id"])
         operation = str(UUID(hex=store.digest("put:" + key)[:32]))
-        return await ai_pilot.receive(request, grant, cmid, name, operation)
+        return await ai_pilot.receive(request, grant, cmid, name, operation, bindings[0])
     await personal_moodle(grant["user_id"])
     data = await request.body()
     if not data or len(data) > MAX_BYTES:
@@ -359,12 +362,15 @@ async def call_tool(ctx, name, arguments):
     fn, scope, model, moodle = TOOLS[name]
     await check_access(ctx.grant, scope)
     args = model.model_validate(arguments)
-    if scope == "submit.write" and pilot.restricted(ctx.grant):
+    restricted_upload = scope == "submit.write" and pilot.restricted(ctx.grant)
+    if restricted_upload:
         if name != "prepare_upload" or args.replace:
             raise HTTPException(403, "Сначала подготовь один файл для личного подтверждения в Капибаре")
         ai_pilot.require_permit(ctx.grant, args.cmid)
         ai_pilot.check_name(args.name)
-    if moodle:
+        binding, _ = await ai_pilot.personal_login(ctx.user["id"])
+        ctx.request.state.ai_moodle_binding = binding
+    elif moodle:
         await personal_moodle(ctx.user["id"])
     values = dict(args)
     if not scope.endswith(".write"):
@@ -372,7 +378,10 @@ async def call_tool(ctx, name, arguments):
     key = str(values.pop("operation_id"))
     ctx.request.state.ai_operation = key
     identity = (ctx.user["id"], ctx.grant["client"], key)
-    fingerprint = store.digest(name + json.dumps(args.model_dump(mode="json"), sort_keys=True))
+    fingerprint_input = name + json.dumps(args.model_dump(mode="json"), sort_keys=True)
+    if restricted_upload:
+        fingerprint_input += ":" + ctx.request.state.ai_moodle_binding
+    fingerprint = store.digest(fingerprint_input)
     cmid = values.get("cmid") if name in {"submit_file", "submit_bytes"} else None
     created, row = await store.reserve(*identity, name, fingerprint, cmid)
     if row is None:
