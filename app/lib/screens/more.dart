@@ -126,6 +126,14 @@ class MoreScreen extends StatelessWidget {
                       onTap: () => _themeSheet(context),
                     ),
                     _TileItem(
+                      key: const Key('more:my-ai'),
+                      icon: Icons.link,
+                      title: MyAiScreen.title,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => MyAiScreen(api: api)),
+                      ),
+                    ),
+                    _TileItem(
                       key: const Key('more:security'),
                       icon: Icons.shield_outlined,
                       title: 'Безопасность',
@@ -249,14 +257,6 @@ class MoreScreen extends StatelessWidget {
                     Divider(height: 1, color: p.line),
                     _AdminRequest(api: api),
                   ],
-                  Divider(height: 1, color: p.line),
-                  _MenuRow(
-                    key: const Key('more:my-ai'),
-                    icon: Icons.link,
-                    title: 'Мой ИИ',
-                    sub: 'внешние ассистенты и их разрешения',
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => MyAiScreen(api: api))),
-                  ),
                 ],
               ),
             ),

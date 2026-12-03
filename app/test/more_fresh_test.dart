@@ -155,9 +155,11 @@ void main() {
     );
     await settle(t);
     final list = find.byType(Scrollable).first;
-    await t.scrollUntilVisible(find.byKey(const Key('more:about')), 300, scrollable: list);
+    final about = find.byKey(const Key('more:about'));
+    await t.scrollUntilVisible(about, 300, scrollable: list);
+    await settle(t);
     expect(find.text('как пользоваться, другие устройства, поддержка'), findsOneWidget);
-    await t.tap(find.byKey(const Key('more:about')));
+    await t.tap(about.hitTestable());
     await settle(t);
     expect(find.byKey(const Key('more:plus')), findsOneWidget);
     expect(find.byKey(const Key('more:donate')), findsOneWidget);

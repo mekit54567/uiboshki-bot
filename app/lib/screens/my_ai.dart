@@ -9,6 +9,8 @@ import '../widgets/common.dart';
 import 'files.dart' show BackRow;
 
 class MyAiScreen extends StatefulWidget {
+  static const title = 'ИИ-помощники';
+
   final Api api;
   const MyAiScreen({super.key, required this.api});
 
@@ -74,7 +76,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
           children: [
             const BackRow(),
             ScreenTitle(
-              title: 'Мой ИИ',
+              title: MyAiScreen.title,
               trailing: IconButton(
                 icon: const Icon(Icons.refresh),
                 tooltip: 'Обновить',
@@ -115,7 +117,13 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Аккаунт: ${data['account']}', style: s.body(16)),
+          Text(
+            'Подключи своего помощника, чтобы спрашивать о расписании, дедлайнах и баллах. '
+            'Ты выбираешь, что ему доступно.',
+            style: s.body(16),
+          ),
+          const SizedBox(height: Space.m),
+          Text('Аккаунт: ${data['account']}', style: s.body(15, color: s.p.muted)),
           if (data['eligible'] != true) const Text('Подключение сейчас недоступно.'),
           if (data['promo_end'] != null && data['promo_end'] * 1000 > DateTime.now().millisecondsSinceEpoch)
             Text('Общий период доступа до ${date(data['promo_end'])}'),
@@ -147,6 +155,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     final url = client['url'] as String?;
     final address = client['manual'] == true ? mcpUrl : null;
     final configured = address != null || url != null;
+    final reconnect = id == 'chatgpt' && grant != null;
     final status = !eligible
         ? 'Доступ пока закрыт'
         : grant != null
@@ -170,40 +179,11 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
         children: [
           if (!eligible)
             Text('Подключение ещё не открыто для этого аккаунта.', style: s.body(15))
-          else if (!configured)
+          else if (!configured && grant == null)
             Text('Настройка этого сервиса ещё не завершена.', style: s.body(15)),
           if (client['details'] case final String details when details != 'Подключение проходит проверку')
             Text(details, style: s.body(15)),
-          if (id == 'chatgpt') ...[
-            Text('В браузере открой плагины ChatGPT и выбери «Добавить» → «Добавить пользовательский сервер MCP».', style: s.body(15)),
-            TextButton(
-              onPressed: () => _openLink('https://chatgpt.com/plugins'),
-              child: const Text('Открыть плагины ChatGPT'),
-            ),
-          ],
-          if (eligible && address != null) ...[
-            if (id == 'chatgpt') ...[
-              const Text('Назови плагин «Капибара», вставь адрес ниже и выбери OAuth. Затем создай плагин.'),
-              const Text('Когда ChatGPT попросит подключиться, войди в Капибару и разреши доступ.'),
-            ] else ...[
-              const Text('В настройках удалённого MCP укажи адрес сервера.'),
-              Text('Если сервис запрашивает Client ID, введи $id.'),
-            ],
-            SelectableText(address, key: PageStorageKey('my-ai-address:$id')),
-            TextButton(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: address));
-                if (context.mounted) showToast(context, 'Адрес скопирован');
-              },
-              child: const Text('Скопировать адрес'),
-            ),
-          ],
-          if (id == 'chatgpt')
-            TextButton(
-              onPressed: () =>
-                  _openLink('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'),
-              child: const Text('Справка OpenAI'),
-            ),
+          if (eligible && address != null && !reconnect) ..._manualSetup(context, id, address, showHeading: true),
           if (eligible && url != null)
             TextButton(onPressed: () => _openLink(url), child: Text(grant != null ? 'Открыть ИИ' : 'Подключить')),
           if (grant != null) ...[
@@ -218,8 +198,55 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
                 Text(rights[scope] ?? scope),
             TextButton(onPressed: _busy == null ? () => _revoke(id) : null, child: const Text('Отозвать подключение')),
           ],
+          if (eligible && address != null && reconnect)
+            ExpansionTile(
+              key: const PageStorageKey('my-ai:chatgpt-reconnect'),
+              tilePadding: EdgeInsets.zero,
+              shape: const Border(),
+              collapsedShape: const Border(),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              title: Text('Как подключить ещё раз', style: s.body(15, weight: FontWeight.w600)),
+              children: _manualSetup(context, id, address, showHeading: false),
+            ),
         ],
       ),
     );
   }
+
+  List<Widget> _manualSetup(BuildContext context, String id, String address, {required bool showHeading}) => [
+    if (id == 'chatgpt') ...[
+      if (showHeading) ...[
+        Text('Как подключить в веб-версии ChatGPT', style: AppStyle.of(context).name(16)),
+        const SizedBox(height: Space.s),
+      ],
+      const Text(
+        '1. Открой плагины ChatGPT в браузере. Нажми «Добавить» и выбери '
+        '«Добавить пользовательский сервер MCP».',
+      ),
+      TextButton(
+        onPressed: () => _openLink('https://chatgpt.com/plugins'),
+        child: const Text('Открыть плагины ChatGPT'),
+      ),
+      const Text('2. Скопируй адрес ниже. Назови плагин «Капибара», вставь адрес, выбери OAuth и создай плагин.'),
+    ] else ...[
+      const Text('В настройках удалённого MCP укажи адрес сервера.'),
+      Text('Если сервис запрашивает Client ID, введи $id.'),
+    ],
+    SelectableText(address, key: PageStorageKey('my-ai-address:$id')),
+    TextButton(
+      onPressed: () async {
+        await Clipboard.setData(ClipboardData(text: address));
+        if (context.mounted) showToast(context, 'Адрес скопирован');
+      },
+      child: const Text('Скопировать адрес'),
+    ),
+    if (id == 'chatgpt') ...[
+      const Text('3. Когда ChatGPT попросит подключиться, войди в Капибару и выбери, что ему разрешить.'),
+      TextButton(
+        onPressed: () =>
+            _openLink('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'),
+        child: const Text('Справка OpenAI'),
+      ),
+    ],
+  ];
 }
