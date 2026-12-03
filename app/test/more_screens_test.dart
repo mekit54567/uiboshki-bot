@@ -183,6 +183,7 @@ void main() {
       final label = find.descendant(of: entry, matching: find.text('Подключить AI-агента'));
       expect(label.hitTestable(), findsOneWidget);
       final entryWidget = t.widget(entry);
+      final entryWidth = t.getSize(entry).width;
       final appearance = find.byKey(const Key('more:theme'));
       final security = find.byKey(const Key('more:security'));
       expect(t.getTopLeft(appearance).dy, lessThan(t.getTopLeft(entry).dy));
@@ -204,11 +205,16 @@ void main() {
 
       // Проверяем ту же плитку отдельно от нижней панели и ачивок оболочки.
       t.platformDispatcher.textScaleFactorTestValue = 2;
-      await t.pumpWidget(_wrap(Scaffold(body: Center(child: entryWidget))));
+      await t.pumpWidget(_wrap(Scaffold(body: Center(child: SizedBox(width: entryWidth, child: entryWidget)))));
+      expect(t.getSize(entry).width, entryWidth);
       await settle(t);
       expect(label.hitTestable(), findsOneWidget);
       final paragraph = t.renderObject<RenderParagraph>(label);
       expect(paragraph.didExceedMaxLines, isFalse);
+      final firstWord = paragraph.getBoxesForSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 'Подключить'.length),
+      );
+      expect(firstWord.map((box) => box.top).toSet(), hasLength(1));
       expect(t.widget<Text>(label).style?.fontSize, 15);
       expect(t.getTopLeft(label).dx, greaterThanOrEqualTo(0));
       expect(t.getTopRight(label).dx, lessThanOrEqualTo(320));
