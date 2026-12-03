@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import json
+import tarfile
+import zipfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from email.parser import BytesParser
@@ -20,7 +22,7 @@ from database.sessions import create_session
 from kapibara.core import config
 from kapibara.features.sdo import accounts, grades, submit
 from tests.test_my_ai_browser import CALLBACK_PATH, CHALLENGE, VERIFIER, account, capture, chromium, stand  # noqa: F401
-from tests.test_personal_ai import call
+from tests.test_personal_ai import call, rpc
 from tests.test_sdo_submit import EDIT_PAGE
 
 UID = 222  # Synthetic browser account from the stand fixture.
@@ -153,17 +155,8 @@ def assert_mobile_layout(page, selectors):
         previous_bottom = box["bottom"]
 
 
-@pytest.mark.consent_real
-@pytest.mark.parametrize(("scenario", "theme", "scale"), [
-    ("success", "light", 1), ("success", "dark", 1), ("success", "light", 2), ("success", "dark", 2),
-    *((scenario, "light", 1) for scenario in (
-        "cancel", "wrong_assignment", "wrong_action", "nonempty_draft", "saved_text",
-        "incomplete_draft", "lost_personal_session", "changed_personal_session",
-    )),
-])
-def test_browser_approves_one_real_mcp_staged_file(
-    db, stand, monkeypatch, scenario, theme, scale,  # noqa: F811 - imported pytest fixture
-):
+@pytest.fixture
+def browser_pilot(db, stand, monkeypatch, theme):  # noqa: F811 - imported pytest fixture
     from playwright.sync_api import expect
 
     client, new_page, browser_token, origin = stand
@@ -215,6 +208,23 @@ def test_browser_approves_one_real_mcp_staged_file(
     assert grant["pilot_tag"] and grant["scope_chosen_at"]
     monkeypatch.setenv("PERSONAL_AI_SUBMIT_PILOT", json.dumps(dict(permit, grant_id=grant["id"])))
 
+    return client, page, browser_token, origin, token, moodle
+
+
+@pytest.mark.consent_real
+@pytest.mark.parametrize(("scenario", "theme", "scale"), [
+    ("success", "light", 1), ("success", "dark", 1), ("success", "light", 2), ("success", "dark", 2),
+    *((scenario, "light", 1) for scenario in (
+        "cancel", "wrong_assignment", "wrong_action", "nonempty_draft", "saved_text",
+        "incomplete_draft", "lost_personal_session", "changed_personal_session",
+    )),
+])
+def test_browser_approves_one_real_mcp_staged_file(
+    db, browser_pilot, scenario, theme, scale,
+):
+    from playwright.sync_api import expect
+
+    client, page, browser_token, origin, token, moodle = browser_pilot
     doc = Document()
     doc.add_heading("Синтетический ответ пилота", level=1)
     doc.add_paragraph("Проверяем точное соответствие байтов.")
@@ -374,3 +384,104 @@ def test_browser_approves_one_real_mcp_staged_file(
     assert client.post(approval + "/confirm", headers=headers, json=confirmation).status_code == 404
     assert len(moodle.cookies) == request_count
     assert moodle.uploads == [(NAME, body)] and len(moodle.saves) == 1
+
+
+@pytest.mark.consent_real
+@pytest.mark.parametrize("theme", ["light"])
+@pytest.mark.parametrize("case", ["zip", "tar", "docx", "changed", "missing", "mixed", "conflict", "wrong_target", "lost_ack"])
+def test_archive_format_through_pilot(browser_pilot, case, monkeypatch):
+    from playwright.sync_api import expect
+
+    client, page, browser_token, origin, token, moodle = browser_pilot
+    original = moodle.edit
+
+    def restrict(formats):
+        return original.replace('"maxbytes":10485760', '"maxbytes":10485760,"maxfiles":1,"accepted_types":'
+                                + json.dumps(formats))
+
+    archive_formats = restrict([".zip", ".tar"])
+    moodle.edit = restrict([".docx"]) if case == "changed" else archive_formats
+    if case == "missing":
+        moodle.edit = "<html></html>"
+    elif case == "mixed":
+        moodle.edit = restrict([".zip", "application/msword"])
+    elif case == "conflict":
+        moodle.edit = archive_formats.replace("</form>",
+            '<div class="form-filetypes-descriptions"><ul><li>PDF <small>.pdf</small></li></ul></div></form>')
+    elif case == "wrong_target":
+        moodle.edit = archive_formats.replace(f'value="{CMID}"', f'value="{CMID + 1}"')
+    ext = "tar" if case == "tar" else "zip" if case in ("zip", "lost_ack") else "docx"
+    name = "synthetic-answer." + ext
+    args = {"cmid": CMID, "name": name, "operation_id": str(uuid4())}
+    result = rpc(client, token, "tools/call", {"name": "prepare_upload", "arguments": args}).json()["result"]
+    bad_format = "Формат файла не подходит. Допустимые форматы: .zip, .tar."
+    if case in ("docx", "missing", "mixed", "conflict", "wrong_target"):
+        reason = bad_format if case == "docx" else "Не удалось проверить допустимые форматы этого задания в СДО."
+        assert result["isError"] and result["content"] == [{"type": "text", "text": reason}]
+        assert call(client, token, "operation_status", operation_id=args["operation_id"])["state"] == "rejected"
+        assert not moodle.mutations
+        return
+
+    output = BytesIO()
+    if ext == "zip":
+        with zipfile.ZipFile(output, "w") as archive:
+            archive.writestr("sample.txt", b"local fixture")
+    elif ext == "tar":
+        with tarfile.open(fileobj=output, mode="w") as archive:
+            member = tarfile.TarInfo("sample.txt")
+            member.size = len(b"local fixture")
+            archive.addfile(member, BytesIO(b"local fixture"))
+    else:
+        Document().save(output)
+    body = output.getvalue()
+    ticket = json.loads(result["content"][0]["text"])
+    staged = client.put(urlsplit(ticket["upload_url"]).path, content=body)
+    assert staged.status_code == 200
+    stage = staged.json()
+    path = "/api/v1/my-ai/submission/" + stage["operation_id"]
+    with page.expect_response(lambda r: r.url == origin + path) as details:
+        page.goto(stage["confirmation_url"])
+    assert details.value.json()["name"] == name
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Скачать файл для проверки").click()
+    assert download.value.suggested_filename == name and download.value.path().read_bytes() == body
+    assert not moodle.mutations
+
+    if case == "changed":
+        moodle.edit = archive_formats
+    elif case == "lost_ack":
+        transport = moodle.request
+
+        async def lose_save_response(request):
+            response = await transport(request)
+            if request.method == "POST" and request.url.path == "/mod/assign/view.php":
+                raise httpx.ReadError("synthetic lost save acknowledgement", request=request)
+            return response
+
+        monkeypatch.setattr(moodle, "request", lose_save_response)
+
+    with page.expect_response(lambda r: r.url == origin + path + "/confirm") as confirmation:
+        page.get_by_role("button", name="Сдать этот файл", exact=True).click()
+    expected_state = {"changed": "rejected", "lost_ack": "unknown"}.get(case, "submitted")
+    message = {"changed": "Файл не отправлен. " + bad_format,
+               "lost_ack": "Результат отправки не подтверждён. Проверь задание в Капибаре."}.get(
+                   case, "СДО подтвердила получение файла.")
+    assert confirmation.value.status == (502 if case == "lost_ack" else 200)
+    expect(page.get_by_role("status")).to_have_text(message)
+    page.reload()
+    expect(page.get_by_role("status")).to_have_text(message)
+    expect(page.get_by_role("button", name="Сдать этот файл")).to_have_count(0)
+    if case in ("changed", "lost_ack"):
+        capture(page, "format-" + case + "-320")
+    status = call(client, token, "operation_status", operation_id=stage["operation_id"])
+    assert status["state"] == expected_state
+    if case == "changed":
+        assert status["detail"] == bad_format
+        assert not moodle.mutations and not moodle.uploads and not moodle.saves
+    else:
+        assert moodle.uploads == [(name, body)] and len(moodle.saves) == 1
+    count = len(moodle.cookies)
+    replay = client.post(path + "/confirm", headers={"Authorization": "Bearer " + browser_token, "Origin": origin},
+                         json=confirmation.value.request.post_data_json)
+    assert replay.status_code == 200 and replay.json()["state"] == expected_state
+    assert len(moodle.cookies) == count

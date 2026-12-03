@@ -27,7 +27,7 @@ import logging
 import re
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from kapibara.features.sdo import net as sdo_net
 from kapibara.features.sdo import pilot_preflight
@@ -41,11 +41,16 @@ UPLOAD_TIMEOUT = 120     # с на загрузку одного файла: PDF
 # СДО МИРЭА не открылось до сдачи (Никита 18.10: ошибку — там, где не прошло действие)
 DOWN = "Сейчас СДО МИРЭА недоступно — попробуй чуть позже"
 UNAVAILABLE = "СДО не ответило вовремя — файл, возможно, не дошёл; проверь в СДО и попробуй ещё раз"
+RULES_UNAVAILABLE = "Не удалось проверить допустимые форматы этого задания в СДО."
 CMID_RE = re.compile(r"/mod/(assign|quiz)/view\.php\?(?:[^#\s\"']*&)?id=(\d+)")
 
 
 class SubmitError(Exception):
     pass
+
+
+class PilotFileRejected(SubmitError):
+    """Правила проверены на исходной форме, до первого запроса записи."""
 
 
 class SdoUnavailable(SubmitError):
@@ -128,7 +133,7 @@ def form_fields(form) -> dict:
     return data
 
 
-def parse_edit_page(html: str) -> dict:
+def parse_edit_page(html: str, *, pilot_cmid: int | None = None) -> dict:
     """Форма ответа на странице editsubmission → всё, что нужно для загрузки."""
     soup = BeautifulSoup(html, "html.parser")
     area = soup.find("input", attrs={"name": "files_filemanager"})
@@ -137,15 +142,21 @@ def parse_edit_page(html: str) -> dict:
             raise SubmitError("в этом задании ответ пишется текстом на сайте, файл не прикрепить")
         raise NoForm(_notice(soup))
     form = area.find_parent("form")
-    fields = form_fields(form)
+    if form is None:
+        raise NoForm()
+    itemid = str(area.get("value", ""))
+    if pilot_cmid is not None:
+        fields = pilot_preflight.check_edit_form(html, itemid)
+        _pilot_form(_action(form), fields, pilot_cmid, "savesubmission")
+    else:
+        fields = form_fields(form)
     repo_id = None
     for block in re.findall(r"\{[^{}]*\"type\":\"upload\"[^{}]*\}", html):
         m = re.search(r"\"id\":\"?(\d+)", block)
         if m:
             repo_id = m.group(1)
             break
-    itemid = str(area.get("value", ""))
-    opts = filemanager_options(html, itemid)
+    opts = filemanager_options(html, itemid, strict=pilot_cmid is not None)
     ctx = (opts.get("context") or {}).get("id") if isinstance(opts.get("context"), dict) else None
     if not ctx:
         m = re.search(r"\"context\":\{\"id\":\"?(\d+)", html) or re.search(r"\"contextid\":\"?(\d+)", html)
@@ -154,7 +165,13 @@ def parse_edit_page(html: str) -> dict:
     if not client:
         m = re.search(r"\"client_id\":\"([0-9a-z]+)\"", html)
         client = m.group(1) if m else ""
-    accepted, labels = accepted_types(opts, soup)
+    if pilot_cmid is not None:
+        descriptions = soup.select(".form-filetypes-descriptions")
+        if len(descriptions) > 1 or any(node.find_parent("form") is not form for node in descriptions):
+            raise PilotFileRejected(RULES_UNAVAILABLE)
+        accepted, labels = accepted_types(opts, form, strict=True)
+    else:
+        accepted, labels = accepted_types(opts, soup)
     if not (repo_id and ctx and fields.get("sesskey")):
         raise SubmitError("не разобрал форму сдачи в СДО — сдай на сайте")
     return {
@@ -179,7 +196,7 @@ def _int(v) -> int:
         return 0
 
 
-def filemanager_options(html: str, itemid: str) -> dict:
+def filemanager_options(html: str, itemid: str, *, strict: bool = False) -> dict:
     """Настройки файлового менеджера ответа — M.form_filemanager.init(Y, {…})
     с itemid поля files_filemanager. Только они: у редактора «ответ текстом»
     свои настройки со списком картинок (.gif … .svgz) и своими лимитами —
@@ -193,27 +210,37 @@ def filemanager_options(html: str, itemid: str) -> dict:
             continue
         if isinstance(obj, dict):
             found.append(obj)
-    for obj in found:
-        if str(obj.get("itemid")) == str(itemid):
-            return obj
+    matches = [obj for obj in found if str(obj.get("itemid")) == itemid]
+    if strict and len(matches) != 1:
+        raise PilotFileRejected(RULES_UNAVAILABLE)
+    if matches:
+        return matches[0]
     return found[0] if len(found) == 1 else {}
 
 
-def accepted_types(opts: dict, soup: BeautifulSoup) -> tuple[list[str], list[str]]:
+def accepted_types(opts: dict, soup: Tag, *, strict: bool = False) -> tuple[list[str], list[str]]:
     """Какие файлы принимает задание — из настроек файлового менеджера ответа и
     подписи СДО под полем файлов («Допустимые типы файлов: Архив (ZIP) .zip»).
     → ([".zip"], ["Архив (ZIP)"]); пустой список — любые. Живой случай 02.10:
     задание брало только ZIP, а бот молча пытался грузить PDF и Word."""
+    extension = r"\.[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*"
     exts: list[str] = []
     has = "accepted_types" in opts
     if has:
         raw = opts["accepted_types"]
         raw = raw if isinstance(raw, list) else [raw]
+        # Нельзя объявлять частичный список расширений исчерпывающим.
+        if strict and raw != ["*"] and not all(isinstance(e, str) and re.fullmatch(extension, e.strip()) for e in raw):
+            raise PilotFileRejected(RULES_UNAVAILABLE)
         exts = [e.strip().lower() for e in raw if isinstance(e, str) and e.strip().startswith(".")]
         if any(isinstance(e, str) and e.strip() == "*" for e in raw):
             exts = []
     labels = []
-    for li in soup.select(".form-filetypes-descriptions li"):
+    described: list[str] = []
+    entries = soup.select(".form-filetypes-descriptions li")
+    if strict and soup.select_one(".form-filetypes-descriptions") and not entries:
+        raise PilotFileRejected(RULES_UNAVAILABLE)
+    for li in entries:
         small = li.find("small")
         tail = small.get_text(" ", strip=True) if small else ""
         if small:
@@ -221,9 +248,31 @@ def accepted_types(opts: dict, soup: BeautifulSoup) -> tuple[list[str], list[str
         name = li.get_text(" ", strip=True)
         if name:
             labels.append(name)
-        if not has:        # нет настроек файлового менеджера — расширения из подписи
-            exts += [e.lower() for e in re.findall(r"\.[0-9A-Za-z]+", tail)]
-    return sorted(set(exts), key=exts.index), labels
+        if strict and not re.fullmatch(rf"{extension}(?:[\s,]+{extension})*", tail):
+            raise PilotFileRejected(RULES_UNAVAILABLE)
+        described.extend(e.lower() for e in re.findall(extension if strict else r"\.[0-9A-Za-z]+", tail))
+    if strict and has and described and set(described) != set(exts):
+        raise PilotFileRejected(RULES_UNAVAILABLE)
+    return list(dict.fromkeys(exts if has else described)), labels
+
+
+def check_file_format(name: str, accepted: list[str], *, pilot: bool):
+    if ext_ok(name, accepted):
+        return
+    if pilot:
+        raise PilotFileRejected("Формат файла не подходит. Допустимые форматы: " + ", ".join(accepted) + ".")
+    raise SubmitError(f"«{name}» не подойдёт: {only_text(accepted)}")
+
+
+async def check_pilot_upload(cookie: str, cmid: int, name: str):
+    """Прочитать форму тем же личным входом, не создавая черновик в СДО."""
+    async with sdo_net.client(cookie) as client:
+        client.follow_redirects = False
+        pilot_preflight.pin_client(client, SDO_BASE_URL, cookie)
+        response = await client.get(f"{SDO_BASE_URL}/mod/assign/view.php?id={cmid}&action=editsubmission")
+        response.raise_for_status()
+        page = parse_edit_page(response.text, pilot_cmid=cmid)
+        check_file_format(name, page["accepted"], pilot=True)
 
 
 def ext_ok(name: str, accepted: list[str]) -> bool:
@@ -370,9 +419,9 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
         try:
             resp = await get_checked(client, url + "&action=editsubmission")
             try:
-                page = parse_edit_page(resp.text)
                 if before_write:
-                    page["fields"] = pilot_preflight.check_edit_form(resp.text, page["itemid"])
+                    resp.raise_for_status()
+                page = parse_edit_page(resp.text, pilot_cmid=cmid if before_write else None)
             except NoForm as e:
                 view = await get_checked(client, url)
                 why = str(e) or submission_summary(view.text)
@@ -380,14 +429,14 @@ async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
                 raise SubmitError("СДО не даёт прикрепить файл"
                                   + (f": {why}" if why else " — сдача закрыта или срок вышел. Проверь задание на сайте")) from e
             if page["maxbytes"] > 0 and any(len(d) > page["maxbytes"] for _, d in files):
+                if before_write:
+                    raise PilotFileRejected(f"Допустимый размер файла: {page['maxbytes']} байт.")
                 raise SubmitError(f"в этом задании файл не больше {page['maxbytes'] // (1024 * 1024) or 1} МБ")
             if page["maxfiles"] > 0 and len(files) > page["maxfiles"]:
                 raise SubmitError(f"в этом задании можно прикрепить не больше {page['maxfiles']} файл(ов)")
-            bad = [n for n, _ in files if not ext_ok(n, page["accepted"])]
-            if bad:
-                raise SubmitError(f"«{bad[0]}» не подойдёт: {only_text(page['accepted'])}")
+            for name, _ in files:
+                check_file_format(name, page["accepted"], pilot=before_write is not None)
             if before_write:
-                _pilot_form(page["action"], page["fields"], cmid, "savesubmission")
                 await pilot_preflight.check_saved(client, SDO_BASE_URL, await get_checked(client, url))
                 await pilot_preflight.check_draft(client, SDO_BASE_URL, page)
             if replace:
