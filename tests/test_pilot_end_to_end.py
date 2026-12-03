@@ -225,6 +225,7 @@ def test_browser_approves_one_real_mcp_staged_file(
     from playwright.sync_api import expect
 
     client, page, browser_token, origin, token, moodle = browser_pilot
+    moodle.edit = moodle.edit.replace('"itemid":555', '"accepted_types":"*","itemid":555')
     doc = Document()
     doc.add_heading("Синтетический ответ пилота", level=1)
     doc.add_paragraph("Проверяем точное соответствие байтов.")
@@ -388,8 +389,14 @@ def test_browser_approves_one_real_mcp_staged_file(
 
 @pytest.mark.consent_real
 @pytest.mark.parametrize("theme", ["light"])
-@pytest.mark.parametrize("case", ["zip", "tar", "docx", "changed", "missing", "mixed", "conflict", "wrong_target", "lost_ack"])
-def test_archive_format_through_pilot(browser_pilot, case, monkeypatch):
+@pytest.mark.parametrize(("case", "ext"), [
+    ("zip", "zip"), ("tar", "tar"), ("docx", "docx"), ("changed", "docx"), ("changed_missing", "zip"),
+    ("missing_form", "zip"), ("missing_metadata", "zip"), ("empty", "docx"), ("star", "docx"), ("list_star", "docx"),
+    ("mixed", "zip"), ("conflict", "zip"), ("wrong_target", "zip"), ("lost_ack", "zip"),
+    ("label_only", "zip"), ("partial_label_only", "zip"), ("partial_conflict", "zip"),
+    ("archive_weak_label", "zip"), ("archive_weak_label", "tar"), ("archive_weak_label", "docx"),
+])
+def test_archive_format_through_pilot(browser_pilot, case, ext, monkeypatch):
     from playwright.sync_api import expect
 
     client, page, browser_token, origin, token, moodle = browser_pilot
@@ -399,27 +406,40 @@ def test_archive_format_through_pilot(browser_pilot, case, monkeypatch):
         return original.replace('"maxbytes":10485760', '"maxbytes":10485760,"maxfiles":1,"accepted_types":'
                                 + json.dumps(formats))
 
+    def label(form, items):
+        return form.replace("</form>", '<div class="form-filetypes-descriptions"><ul>' + items + "</ul></div></form>")
+
     archive_formats = restrict([".zip", ".tar"])
-    moodle.edit = restrict([".docx"]) if case == "changed" else archive_formats
-    if case == "missing":
-        moodle.edit = "<html></html>"
-    elif case == "mixed":
-        moodle.edit = restrict([".zip", "application/msword"])
-    elif case == "conflict":
-        moodle.edit = archive_formats.replace("</form>",
-            '<div class="form-filetypes-descriptions"><ul><li>PDF <small>.pdf</small></li></ul></div></form>')
-    elif case == "wrong_target":
-        moodle.edit = archive_formats.replace(f'value="{CMID}"', f'value="{CMID + 1}"')
-    ext = "tar" if case == "tar" else "zip" if case in ("zip", "lost_ack") else "docx"
+    complete = "<li>Архивы <small>.zip, .tar</small></li>"
+    partial = "<li>ZIP <small>.zip</small></li><li>Другие архивы</li>"
+    moodle.edit = {
+        "changed": restrict([".docx"]),
+        "missing_form": "<html></html>",
+        "missing_metadata": original,
+        "empty": restrict([]),
+        "star": restrict("*"),
+        "list_star": restrict(["*"]),
+        "mixed": restrict([".zip", "application/msword"]),
+        "conflict": label(archive_formats, "<li>PDF <small>.pdf</small></li>"),
+        "wrong_target": archive_formats.replace(f'value="{CMID}"', f'value="{CMID + 1}"'),
+        "label_only": label(original, complete),
+        "partial_label_only": label(original, partial),
+        "partial_conflict": label(archive_formats, partial.replace(".zip", ".pdf")),
+        "archive_weak_label": label(archive_formats, partial),
+    }.get(case, archive_formats)
     name = "synthetic-answer." + ext
     args = {"cmid": CMID, "name": name, "operation_id": str(uuid4())}
     result = rpc(client, token, "tools/call", {"name": "prepare_upload", "arguments": args}).json()["result"]
     bad_format = "Формат файла не подходит. Допустимые форматы: .zip, .tar."
-    if case in ("docx", "missing", "mixed", "conflict", "wrong_target"):
-        reason = bad_format if case == "docx" else "Не удалось проверить допустимые форматы этого задания в СДО."
+    unavailable = "Не удалось проверить допустимые форматы этого задания в СДО."
+    if case in ("docx", "missing_form", "missing_metadata", "mixed", "conflict", "wrong_target",
+                "partial_label_only", "partial_conflict") or (
+            case == "archive_weak_label" and ext == "docx"):
+        reason = bad_format if ext == "docx" else unavailable
         assert result["isError"] and result["content"] == [{"type": "text", "text": reason}]
+        assert "structuredContent" not in result
         assert call(client, token, "operation_status", operation_id=args["operation_id"])["state"] == "rejected"
-        assert not moodle.mutations
+        assert not moodle.mutations and not moodle.uploads and not moodle.saves
         return
 
     output = BytesIO()
@@ -434,6 +454,7 @@ def test_archive_format_through_pilot(browser_pilot, case, monkeypatch):
     else:
         Document().save(output)
     body = output.getvalue()
+    assert not result.get("isError"), result
     ticket = json.loads(result["content"][0]["text"])
     staged = client.put(urlsplit(ticket["upload_url"]).path, content=body)
     assert staged.status_code == 200
@@ -449,6 +470,8 @@ def test_archive_format_through_pilot(browser_pilot, case, monkeypatch):
 
     if case == "changed":
         moodle.edit = archive_formats
+    elif case == "changed_missing":
+        moodle.edit = original
     elif case == "lost_ack":
         transport = moodle.request
 
@@ -462,8 +485,8 @@ def test_archive_format_through_pilot(browser_pilot, case, monkeypatch):
 
     with page.expect_response(lambda r: r.url == origin + path + "/confirm") as confirmation:
         page.get_by_role("button", name="Сдать этот файл", exact=True).click()
-    expected_state = {"changed": "rejected", "lost_ack": "unknown"}.get(case, "submitted")
-    message = {"changed": "Файл не отправлен. " + bad_format,
+    expected_state = {"changed": "rejected", "changed_missing": "rejected", "lost_ack": "unknown"}.get(case, "submitted")
+    message = {"changed": "Файл не отправлен. " + bad_format, "changed_missing": "Файл не отправлен. " + unavailable,
                "lost_ack": "Результат отправки не подтверждён. Проверь задание в Капибаре."}.get(
                    case, "СДО подтвердила получение файла.")
     assert confirmation.value.status == (502 if case == "lost_ack" else 200)
@@ -475,8 +498,8 @@ def test_archive_format_through_pilot(browser_pilot, case, monkeypatch):
         capture(page, "format-" + case + "-320")
     status = call(client, token, "operation_status", operation_id=stage["operation_id"])
     assert status["state"] == expected_state
-    if case == "changed":
-        assert status["detail"] == bad_format
+    if case in ("changed", "changed_missing"):
+        assert status["detail"] == (bad_format if case == "changed" else unavailable)
         assert not moodle.mutations and not moodle.uploads and not moodle.saves
     else:
         assert moodle.uploads == [(name, body)] and len(moodle.saves) == 1

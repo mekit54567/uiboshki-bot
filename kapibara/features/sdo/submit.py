@@ -229,8 +229,11 @@ def accepted_types(opts: dict, soup: Tag, *, strict: bool = False) -> tuple[list
     if has:
         raw = opts["accepted_types"]
         raw = raw if isinstance(raw, list) else [raw]
-        # Нельзя объявлять частичный список расширений исчерпывающим.
-        if strict and raw != ["*"] and not all(isinstance(e, str) and re.fullmatch(extension, e.strip()) for e in raw):
+        # MoodleQuickForm_filemanager::validateSubmitValue принимает и [], и ["*"] как любые типы.
+        # Только явное поле у проверенного itemid может подтвердить отсутствие ограничений.
+        if strict and raw not in ([], ["*"]) and any(
+            not isinstance(e, str) or not re.fullmatch(extension, e.strip()) for e in raw
+        ):
             raise PilotFileRejected(RULES_UNAVAILABLE)
         exts = [e.strip().lower() for e in raw if isinstance(e, str) and e.strip().startswith(".")]
         if any(isinstance(e, str) and e.strip() == "*" for e in raw):
@@ -238,8 +241,7 @@ def accepted_types(opts: dict, soup: Tag, *, strict: bool = False) -> tuple[list
     labels = []
     described: list[str] = []
     entries = soup.select(".form-filetypes-descriptions li")
-    if strict and soup.select_one(".form-filetypes-descriptions") and not entries:
-        raise PilotFileRejected(RULES_UNAVAILABLE)
+    complete_description = bool(entries)
     for li in entries:
         small = li.find("small")
         tail = small.get_text(" ", strip=True) if small else ""
@@ -249,10 +251,17 @@ def accepted_types(opts: dict, soup: Tag, *, strict: bool = False) -> tuple[list
         if name:
             labels.append(name)
         if strict and not re.fullmatch(rf"{extension}(?:[\s,]+{extension})*", tail):
-            raise PilotFileRejected(RULES_UNAVAILABLE)
+            complete_description = False
+            continue
         described.extend(e.lower() for e in re.findall(extension if strict else r"\.[0-9A-Za-z]+", tail))
-    if strict and has and described and set(described) != set(exts):
-        raise PilotFileRejected(RULES_UNAVAILABLE)
+    if strict:
+        if not has and not complete_description:
+            raise PilotFileRejected(RULES_UNAVAILABLE)
+        if has:
+            allowed, visible = set(exts), set(described)
+            # Частичная подпись может опускать типы, но не указывать заведомо другой формат.
+            if (complete_description and visible != allowed) or (allowed and visible - allowed):
+                raise PilotFileRejected(RULES_UNAVAILABLE)
     return list(dict.fromkeys(exts if has else described)), labels
 
 

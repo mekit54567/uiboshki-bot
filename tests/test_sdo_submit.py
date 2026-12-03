@@ -112,7 +112,9 @@ def test_parse_edit_page():
 
 
 @pytest.mark.asyncio
-async def test_submit_file(moodle):
+@pytest.mark.parametrize("rules", ["", '"accepted_types":[],', '"accepted_types":"*",'], ids=["missing", "empty", "star"])
+async def test_submit_file(moodle, rules):
+    moodle.edit = moodle.edit.replace('"itemid":555', rules + '"itemid":555')
     res = await sdo_submit.submit_file(COOKIE, 4242, "work.pdf", b"%PDF-work")
     assert res["status"] == "Отправлено для оценивания"
     (url, form), = moodle.posts()
