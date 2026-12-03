@@ -440,6 +440,12 @@ textarea.field { resize: none; min-height: 96px; }
 .wf-lead { gap: var(--s); }
 .wf-find { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px; border-radius: 999px;
   border: 1px solid var(--edge); font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; }
+/* На узких экранах полная подпись поиска не залезает на заголовок. */
+@media (max-width: 350px) {
+  .wk-head .row:has(> .wf-find) { flex-wrap: wrap; gap: var(--s); }
+  .wk-head .row:has(> .wf-find) > .grow { flex-basis: 100%; }
+  .wk-head .wf-find { margin-left: auto; }
+}
 .sf-cmp { flex: none; min-height: 40px; padding: 0 var(--s); font-size: 13px; font-weight: 700; color: var(--accent); white-space: nowrap; }
 .wf-today { padding: 6px 8px; display: flex; color: var(--accent); }
 .wf-toggle { background: none; border: 1px solid var(--edge); border-radius: 999px; gap: 0; flex: none; }

@@ -952,7 +952,16 @@ class _Name extends StatelessWidget {
       tick();
       onOpen(lesson);
     },
-    child: Text(lesson.title, style: AppStyle.of(context).name(18)),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(lesson.title, style: AppStyle.of(context).name(18)),
+        if (lesson.assessmentLabel case final label?) ...[
+          const SizedBox(height: 4),
+          Text(label, style: AppStyle.of(context).body(13, color: AppStyle.of(context).p.muted)),
+        ],
+      ],
+    ),
   );
 }
 
@@ -1181,7 +1190,7 @@ class LessonCard extends StatelessWidget {
                         ),
                         if (l.kind.isNotEmpty) ...[
                           const SizedBox(height: 5),
-                          dotLine(gone ? p.muted : c, l.kind.toLowerCase(), s.body(13, color: p.muted)),
+                          dotLine(gone ? p.muted : c, l.kindLabel, s.body(13, color: p.muted)),
                         ],
                         if (gone) ...[
                           const SizedBox(height: 7),
@@ -1446,7 +1455,7 @@ class RoomLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppStyle.of(context);
     final c = s.ink(lesson.title);
-    final rest = [if (lesson.kind.isNotEmpty) lesson.kind.toLowerCase(), ...extra].join(' · ');
+    final rest = [if (lesson.kind.isNotEmpty) lesson.kindLabel, ...extra].join(' · ');
     return Wrap(
       spacing: Space.s,
       runSpacing: 4,

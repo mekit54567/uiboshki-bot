@@ -33,7 +33,9 @@ function kindDot(kind) {
 
 function lessonMeta(l) {
   const rest = [l.room ? icon("place", "inl") + escapeHtml(l.room) : "", escapeHtml(l.teacher || "")].filter(Boolean);
-  return (l.kind ? kindDot(l.kind) + escapeHtml(l.kind) + (rest.length ? " · " : "") : "") + rest.join(" · ");
+  const assessment = ["экзамен", "зачёт", "консультация"].includes(l.kind);
+  const label = assessment ? l.kind[0].toUpperCase() + l.kind.slice(1) : l.kind;
+  return (l.kind ? kindDot(l.kind) + escapeHtml(label) + (rest.length ? " · " : "") : "") + rest.join(" · ");
 }
 
 // tap — пара своей группы в «Эта неделя»: нажал → её текущий контроль в СДО

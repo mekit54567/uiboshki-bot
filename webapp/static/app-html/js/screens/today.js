@@ -243,7 +243,7 @@ Screens.today = {
       }
       const nowCard = (l) => {
         // инициалы не отрываются от фамилии (как today_fresh.dart)
-        const sub = [l.kind ? l.kind.toLowerCase() : "", (l.teacher || "").replace(/ (?=[А-ЯЁ]\.)/g, "\u00A0")].filter(Boolean).join(" · ");
+        const sub = [lessonKindLabel(l.kind), (l.teacher || "").replace(/ (?=[А-ЯЁ]\.)/g, "\u00A0")].filter(Boolean).join(" · ");
         const room = l.roomWas ? roomWas(l) : l.room ? roomPill(l.room, ink(l.title), 15, true) : "";
         return `<button class="tile tf-now${current ? " live" : ""}" data-act="lesson" data-k="${key(l)}">
           <div class="row" style="align-items:flex-start;gap:0">
@@ -326,7 +326,11 @@ Screens.today = {
       return `<div class="td-top">${chips}${bell}${card}</div>` + (window.darkAskCard ? darkAskCard() : "");
     };
 
-    const nameRow = (l, key) => `<button class="nm" style="--sz:18px;display:block;text-align:left" data-act="lesson" data-k="${key(l)}">${esc(l.title)}</button>`;
+    const nameRow = (l, key) => {
+      const label = assessmentLabel(l.kind);
+      return `<button class="nm" style="--sz:18px;display:block;text-align:left" data-act="lesson" data-k="${key(l)}">${esc(l.title)}</button>
+        ${label ? `<div class="bd mut" style="--sz:13px;margin-top:4px">${esc(label)}</div>` : ""}`;
+    };
     const roomTile = (l, key) => {
       const r = splitRoom(l.room), c = ink(l.title);
       const fg = Theme.darkInk ? "#fff" : `color-mix(in srgb, ${c}, #000 82%)`;
