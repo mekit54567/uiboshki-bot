@@ -66,7 +66,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     Array.from(root.querySelectorAll("details[data-client][open]"), row => row.dataset.client)
   );
   root.replaceChildren();
-  const heading = add("h1", params ? "Подключение помощника" : "Подключение ");
+  const heading = add("h1", params ? "Доступ" : "Подключение ");
   if (!params) add("span", "AI-агента", heading).className = "my-ai-title-word";
   heading.classList.add("ttl");
   if (!params) {
@@ -74,7 +74,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     add("p", "По умолчанию отмечено только чтение этих данных. Чтение файлов и сдачу работ выбираешь отдельно. Сдача доступна, если её включили для сервиса.").className = "bd mut my-ai-intro";
   }
   function showLogin() {
-    if (params) heading.textContent = "Подключение помощника";
+    if (params) heading.textContent = "Доступ";
     root.replaceChildren(heading);
     add("p", "Вход устарел — войди снова.");
     const login = link("Войти в Капибару в соседней вкладке", "/app");
@@ -98,15 +98,15 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
   if (params) {
     const provider = data.clients.find(p => p.id === params.client_id);
     if (!provider) return;
-    heading.textContent = "Подключить " + provider.name;
+    heading.textContent = provider.name;
     const choices = [];
     let fieldset;
     if (data.eligible) {
-      add("p", "Отметь, что разрешаешь этому помощнику.");
+      add("p", "Выбери, что разрешить при подключении к Капибаре.");
       const hints = {
         "study.read": "Только чтение. Выбрано по умолчанию.",
-        "files.read": "Выбери отдельно, чтобы помощник мог читать файлы и сохранять копии.",
-        "submit.write": "Разрешает отправлять работы. Действует, только если для этого помощника включена сдача.",
+        "files.read": "Отметь отдельно, чтобы сервис мог читать файлы и сохранять копии.",
+        "submit.write": "Работы можно отправлять, только если для сервиса включена сдача.",
       };
       fieldset = add("fieldset", "");
       fieldset.className = "my-ai-rights";
@@ -128,9 +128,9 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
         }
         choices.push(box);
       }
-      add("p", "Права можно отозвать в разделе «Подключение AI-агента». Выбери помощника и нажми «Отозвать подключение». Чтобы выбрать новые права, начни подключение ещё раз из помощника.");
+      add("p", `Права можно отозвать в разделе «Подключение AI-агента». Открой «Ещё» → «Подключить AI-агента», выбери ${provider.name} и нажми «Отозвать подключение». Чтобы добавить права, повтори подключение из сервиса.`);
       if (provider.id === "chatgpt") {
-        const note = add("p", "С настройкой «Разрешить чтение данных» ChatGPT читает без вопросов и спрашивает перед изменениями. «Разрешить все действия» снимает этот запрос. В обоих случаях действуют только права, выбранные в Капибаре. ");
+        const note = add("p", "С настройкой «Разрешить чтение данных» ChatGPT читает без вопросов и спрашивает перед изменениями. «Разрешить все действия» убирает эти запросы. Доступ к Капибаре задают флажки выше. ");
         link("О разрешениях ChatGPT", "https://help.openai.com/en/articles/20001495-managing-app-permissions-in-chatgpt", note);
       }
       const privacy = add("p", "");

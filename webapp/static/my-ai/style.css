@@ -56,15 +56,23 @@ html.my-ai-doc, .my-ai-page { height: auto; min-height: 100%; overflow: auto; }
   border-radius: var(--r-tile);
 }
 .my-ai-rights label {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  align-items: start;
   gap: .75rem;
   min-height: 44px;
   cursor: pointer;
 }
 .my-ai-rights label span { min-inline-size: 0; }
 .my-ai-rights label small { display: block; color: var(--muted, var(--hint)); }
-.my-ai-rights input { flex: none; margin: 0; accent-color: var(--accent); }
+.my-ai-rights input {
+  inline-size: 1em;
+  block-size: 1em;
+  margin: 0;
+  margin-block-start: calc((1lh - 1em) / 2);
+  accent-color: var(--accent);
+}
 .my-ai .my-ai-privacy { margin-block: 1rem; }
 .my-ai-privacy a { display: inline-flex; align-items: center; min-height: 44px; }
 .my-ai-privacy span { display: block; color: var(--muted); font-size: .875rem; }
