@@ -103,7 +103,11 @@ def parse_events_for_date(ical_data: bytes, target: date) -> list[dict]:
     hide = HIDE.get()
     for component in events_raw:
         summary = str(component.get("SUMMARY", "Без названия"))
-        if summary.strip().endswith("неделя"):
+        dtstart = component.get("DTSTART")
+        # Всесуточная «Сессия» обозначает период, а не пару.
+        session_period = (summary.strip().casefold() == "сессия" and dtstart is not None
+                          and isinstance(dtstart.dt, date) and not isinstance(dtstart.dt, datetime))
+        if summary.strip().endswith("неделя") or session_period:
             continue
         if hide and _split_kind(summary)[0] in hide:
             continue   # предмет по выбору, на который человек не ходит
@@ -111,7 +115,6 @@ def parse_events_for_date(ical_data: bytes, target: date) -> list[dict]:
         location = str(component.get("LOCATION", ""))
         teacher  = _extract_teacher(component)
         groups   = _extract_groups(component)
-        dtstart  = component.get("DTSTART")
         dtend    = component.get("DTEND")
 
         time_str = ""

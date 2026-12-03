@@ -80,6 +80,18 @@ class Lesson {
     return (index: 1, of: 1, start: s, end: e, pause: false);
   }
 
+  /// Метки аттестации отделены от названия предмета.
+  String? get assessmentLabel => switch (kind.toLowerCase()) {
+    'экзамен' => 'Экзамен',
+    'зачёт' || 'зачет' => 'Зачёт',
+    'зачёт с оценкой' => 'Зачёт с оценкой',
+    'консультация' => 'Консультация',
+    _ => null,
+  };
+
+  /// Подпись типа занятия в карточке и в списке.
+  String get kindLabel => assessmentLabel ?? kind.toLowerCase();
+
   /// «Лекция · А-17 (В-78)»
   String get place =>
       [if (kind.isNotEmpty) kind[0].toUpperCase() + kind.substring(1), if (room.isNotEmpty) room].join(' · ');
