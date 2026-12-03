@@ -1,5 +1,7 @@
 """СДО: входы студентов (зашифрованные куки) и история баллов."""
 
+import secrets
+
 import aiosqlite
 
 from database._conn import connect
@@ -70,11 +72,15 @@ async def save_sdo_session(user_id: int, cookie_enc: str, next_check_at: str | N
     """Новый вход поверх старого: «делиться с группой» остаётся, как было
     (раньше INSERT OR REPLACE сбрасывал его при каждом переподключении)."""
     async with connect() as db:
-        await db.execute("INSERT INTO sdo_sessions (user_id, cookie_enc, status, checked_at, next_check_at, jitter_left, via) "
-                         "VALUES (?, ?, 'ok', datetime('now'), ?, 3, ?) "
-                         "ON CONFLICT(user_id) DO UPDATE SET cookie_enc=excluded.cookie_enc, status='ok', "
-                         "checked_at=excluded.checked_at, next_check_at=excluded.next_check_at, jitter_left=3, "
-                         "via=excluded.via", (user_id, cookie_enc, next_check_at, via))
+        await db.execute(
+            """INSERT INTO sdo_sessions(user_id,cookie_enc,status,checked_at,next_check_at,jitter_left,via,link_generation)
+               VALUES(?,?,'ok',datetime('now'),?,3,?,?)
+               ON CONFLICT(user_id) DO UPDATE SET cookie_enc=excluded.cookie_enc, status='ok',
+               checked_at=excluded.checked_at, next_check_at=excluded.next_check_at, jitter_left=3,
+               via=excluded.via, link_generation=excluded.link_generation""",
+            (user_id, cookie_enc, next_check_at, via, secrets.token_hex(16)),
+        )
+        await db.execute("DELETE FROM ai_submission_pilot WHERE user_id=?", (user_id,))
         await db.commit()
 
 
@@ -95,14 +101,21 @@ async def get_sdo_sessions(status: str = "ok") -> list[dict]:
 
 async def set_sdo_status(user_id: int, status: str, only_if: str | None = None) -> bool:
     """only_if — зашифрованная кука, которую проверяли: если за время проверки
-    человек подключил новую, её статус не трогаем. → изменилось ли."""
-    sql, args = "UPDATE sdo_sessions SET status=?, checked_at=datetime('now') WHERE user_id=?", [status, user_id]
+    человек подключил новую, её статус не трогаем. Потеря входа делает
+    прежнее поколение непригодным для сдачи, даже если статус снова станет ok."""
+    sql = """UPDATE sdo_sessions SET status=?, checked_at=datetime('now'),
+             link_generation=CASE WHEN ?='ok' THEN link_generation ELSE lower(hex(randomblob(16))) END
+             WHERE user_id=?"""
+    args = [status, status, user_id]
     if only_if is not None:
         sql, args = sql + " AND cookie_enc=?", args + [only_if]
     async with connect() as db:
         cur = await db.execute(sql, args)
+        changed = cur.rowcount > 0
+        if changed and status != "ok":
+            await db.execute("DELETE FROM ai_submission_pilot WHERE user_id=?", (user_id,))
         await db.commit()
-        return cur.rowcount > 0
+        return changed
 
 
 async def update_sdo_cookie(user_id: int, cookie_enc: str, only_if: str | None = None) -> bool:
@@ -127,6 +140,7 @@ async def set_sdo_next_check(user_id: int, next_check_at: str, jitter_left: int)
 async def delete_sdo_session(user_id: int):
     async with connect() as db:
         await db.execute("DELETE FROM sdo_sessions WHERE user_id=?", (user_id,))
+        await db.execute("DELETE FROM ai_submission_pilot WHERE user_id=?", (user_id,))
         await db.commit()
 
 

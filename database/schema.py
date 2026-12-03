@@ -339,7 +339,8 @@ async def init_db():
                 user_id    INTEGER PRIMARY KEY,
                 cookie_enc TEXT NOT NULL,
                 status     TEXT NOT NULL DEFAULT 'ok',
-                checked_at TEXT DEFAULT (datetime('now'))
+                checked_at TEXT DEFAULT (datetime('now')),
+                link_generation TEXT NOT NULL
             )
         """)
         # Проверка входов СДО вразнобой (sdo_accounts.keepalive_due): у каждого
@@ -349,8 +350,12 @@ async def init_db():
         # такому входу бот синхронизирует задания всей группы (group_sync.py);
         # via — как вошёл (page — страницей СДО в приложении, silent — приложение
         # само обновило протухший вход, paste — вставкой куки; 5.102.0)
-        for col in ("next_check_at TEXT", "jitter_left INTEGER DEFAULT 3", "share INTEGER DEFAULT 0", "via TEXT"):
+        for col in ("next_check_at TEXT", "jitter_left INTEGER DEFAULT 3", "share INTEGER DEFAULT 0", "via TEXT",
+                    "link_generation TEXT"):
             await _add_column(db, "sdo_sessions", col)
+        await db.execute(
+            "UPDATE sdo_sessions SET link_generation=lower(hex(randomblob(16))) WHERE link_generation IS NULL"
+        )
         # Вход в Пульс МИРЭА (31.10, pulse_accounts.py): кука сайта Пульса,
         # зашифрована тем же ключом, что входы СДО; сервер держит её проверкой
         # по таймеру (PULSE_KEEPALIVE_MIN), как СДО.

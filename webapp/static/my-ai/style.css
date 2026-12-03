@@ -166,3 +166,14 @@ summary.my-ai-client-heading { cursor: pointer; list-style: none; }
 .my-ai-title-word { white-space: nowrap; }
 .my-ai h1:has(.my-ai-title-word) { overflow-wrap: anywhere; }
 .my-ai-title-word { font-size: min(1em, 20vw); }
+
+.my-ai-submission dl { margin: 0 0 var(--m); }
+.my-ai-submission dt { color: var(--muted); }
+.my-ai-submission dd { margin: 0 0 var(--s); }
+.my-ai-submission details { border-block-start: 1px solid var(--line); }
+.my-ai-submission summary {
+  min-height: 44px;
+  padding-block: .625rem;
+  cursor: pointer;
+}
+.my-ai-submission .my-ai-review-deadline { flex-basis: 100%; margin: 0; color: var(--muted); }
