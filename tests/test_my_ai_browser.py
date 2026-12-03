@@ -294,6 +294,7 @@ def test_consent_retry_selective_grant_and_revoke(stand):
     remove_scope = page.get_by_role("button", name=re.compile(r"Отключить.*напоминани", re.IGNORECASE))
     remove_scope.focus()
     page.keyboard.press("Enter")
+    page.get_by_role("listitem").filter(has_text="Изменение личных целей и напоминаний").wait_for(state="detached")
     page.get_by_role("listitem").filter(has_text="Расписание, дедлайны и баллы").wait_for()
     assert grants()[0]["scopes"] == "study.read"
     assert summary.evaluate("element => document.activeElement === element")
