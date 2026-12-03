@@ -59,7 +59,8 @@ async def _get(db, where, args, with_data, now):
         columns += ",p.data"
     row = await (await db.execute(
         f"""SELECT {columns}, CASE WHEN o.state='pending' AND o.created<? THEN 'unknown'
-                                   ELSE COALESCE(o.state,?) END AS state
+                                   ELSE COALESCE(o.state,?) END AS state,
+                 CASE WHEN o.state='rejected' AND json_valid(o.result) THEN json_extract(o.result,'$.detail') END AS detail
             FROM ai_submission_pilot p
             JOIN sdo_sessions s ON s.user_id=p.user_id AND s.status='ok'
                 AND s.link_generation=substr(p.moodle_binding,1,32)
@@ -101,7 +102,7 @@ async def stage(
                     f"INSERT INTO ai_submission_pilot({_COLUMNS},data) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (*fields.values(), data),
                 )
-                result = {**fields, "state": _STAGE}
+                result = {**fields, "state": _STAGE, "detail": None}
         await db.commit()
         return result
 

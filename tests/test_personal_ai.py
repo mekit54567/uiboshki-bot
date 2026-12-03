@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from database import ai_connections as store
 from database.sessions import create_session
+from kapibara.features.deadlines.names import pretty
 from kapibara.features.privacy import privacy
 from webapp.routes import ai_connect, ai_tools
 from webapp.server import app
@@ -204,6 +205,44 @@ def call(c, tokens, tool_name, **arguments):
     msg = rpc(c, tokens, "tools/call", {"name": tool_name, "arguments": arguments}).json()["result"]
     assert not msg.get("isError"), msg
     return json.loads(msg["content"][0]["text"])
+
+
+@pytest.mark.parametrize(("query", "expected"), [
+    pytest.param("Работа №4", {"synced", "raw"}, id="number-sign"),
+    pytest.param("Работа 4", {"synced", "raw"}, id="plain"),
+    pytest.param("Работа № 4", {"synced", "raw"}, id="space-after-sign"),
+    pytest.param("Работа№4", {"synced", "raw"}, id="no-spaces"),
+    pytest.param("  рАбОтА\t№\u202f4  ", {"synced", "raw"}, id="unicode-whitespace"),
+    pytest.param("4", {"synced", "raw"}, id="whole-number"),
+    pytest.param("№4", {"synced", "raw"}, id="number-only-with-sign"),
+    pytest.param("Работа № 9", {"compact"}, id="synced-without-space"),
+    pytest.param("Работа №40", {"forty"}, id="forty"),
+    pytest.param("Работа 14", {"fourteen"}, id="fourteen"),
+    pytest.param("Работа № 4 (03.12/04.12)", {"synced"}, id="dated-title"),
+    pytest.param("03.12/04.12", {"synced"}, id="date-in-title"),
+    pytest.param("03x12/04x12", set(), id="literal-punctuation"),
+    pytest.param("РАБОТ", {"synced", "raw", "compact", "forty", "fourteen"}, id="text-fragment"),
+    pytest.param("ЁМКОСТ", {"raw"}, id="cyrillic-description"),
+    pytest.param("2099-09-25", {"forty"}, id="due-date"),
+    pytest.param("", {"synced", "raw", "compact", "forty", "fourteen"}, id="empty"),
+])
+async def test_find_deadlines_number_search(linked, db, query, expected):
+    client, _, tokens = linked
+    title = pretty("Работа №4 (03.12/04.12)", "")
+    assert title == "Работа 4 (03.12/04.12)"
+    cards = {
+        "synced": (title, "Таблица", "2099-09-21"),
+        "raw": ("Работа№\u00a04", "Ёмкость", "2099-09-22"),
+        "compact": (pretty("Работа№9", ""), "Без пробела", "2099-09-23"),
+        "forty": ("Работа 40", "График", "2099-09-25"),
+        "fourteen": ("Работа № 14", "Доклад", "2099-09-26"),
+    }
+    for key, (subject, description, due_date) in cards.items():
+        await db.add_deadline(subject, description, due_date, None, 222,
+                              external_id=f"sdo:{key}" if key in {"synced", "compact"} else None)
+    await db.add_deadline(title, "Чужой личный дедлайн", "2099-09-21", None, 333, personal=True)
+    results = call(client, tokens, "find_deadlines", query=query)
+    assert sorted(row["subject"] for row in results) == sorted(cards[key][0] for key in expected)
 
 
 async def test_telegram_attachment_uses_own_course_and_revocable_links(linked, db, monkeypatch):

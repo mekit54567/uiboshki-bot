@@ -1,10 +1,12 @@
 """Инструменты MCP поверх тех же учебных операций, что и у мобильных клиентов."""
 
+import asyncio
 import base64
 import hashlib
 import inspect
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -15,13 +17,14 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, create_model
 
 from database import ai_connections as store, ai_submission_pilot
 from database.groups import enter
 from kapibara.core import ratelimit
 from kapibara.features.ai import submission_pilot as pilot
 from kapibara.features.groups.optional_subjects import apply_for
+from kapibara.features.lectures import pdf_page
 from kapibara.features.sdo.submit import MAX_BYTES
 from webapp import deps
 from webapp.routes import ai_pilot, deadlines, files, schedule, sdo
@@ -119,15 +122,29 @@ async def timetable(ctx, date: str):
     return await schedule.api_day(date, ctx.user)
 
 
+def _deadline_search_text(text: str) -> str:
+    text = re.sub(r"№(?=\s*\d)", " ", text.casefold())
+    # Синк может сохранить «Работа№4» как «Работа4».
+    text = re.sub(r"(?<=[^\W\d_])(?=\d)", " ", text)
+    return " ".join(text.split())
+
+
 @tool("study.read")
 async def find_deadlines(ctx, query: str = "", include_done: bool = False):
     """Найти свои задания по предмету, тексту или дате. Уточни неоднозначные совпадения."""
     data = await deadlines.api_deadlines(include_done, ctx.user)
-    return [
-        d
-        for d in data["items"]
-        if query.casefold() in " ".join(str(d.get(k) or "") for k in ("subject", "description", "due_date")).casefold()
-    ]
+    needle = _deadline_search_text(query)
+    if not needle:
+        return data["items"]
+    left = r"(?<!\d)" if needle[0].isdecimal() else ""
+    right = r"(?!\d)" if needle[-1].isdecimal() else ""
+    pattern = re.compile(left + re.escape(needle) + right)
+    matches = []
+    for deadline in data["items"]:
+        text = " ".join(str(deadline.get(field) or "") for field in ("subject", "description", "due_date"))
+        if pattern.search(_deadline_search_text(text)):
+            matches.append(deadline)
+    return matches
 
 
 @tool("study.read", moodle=True)
@@ -163,13 +180,55 @@ async def course_materials(ctx, subject: str = "", query: str = ""):
     ]
 
 
+@dataclass
+class VisualPage:
+    metadata: dict
+    jpeg: str
+
+
+_pdf_slots = asyncio.Semaphore(2)
+
+
 @tool("files.read")
-async def lecture_page(ctx, file_id: int, page: int = 1):
-    """Текст страницы лекции. При ответе укажи название лекции и страницу."""
-    await visible_material(file_id, ctx.user)
-    result = await files.api_file_page(file_id, page, ctx.request, ctx.user)
-    result.pop("image", None)
-    return result
+async def lecture_page(ctx, file_id: int, page: StrictInt = 1, mode: Literal["text", "visual"] = "text"):
+    """Для PDF — точная физическая страница с 1 и её текстовый слой. Для формул и сканов явно запроси
+    mode=visual: получишь изображение этой страницы PDF. Для других материалов — текст из индекса.
+    При ответе укажи название и страницу."""
+    material = await visible_material(file_id, ctx.user)
+    if page < 1:
+        raise HTTPException(400, "Номер страницы должен быть не меньше 1.")
+    if not (material.get("file_name") or material["title"]).lower().endswith(".pdf"):
+        if mode == "visual":
+            raise HTTPException(400, "Визуальный просмотр доступен для PDF.")
+        result = await files.api_file_page(file_id, page, ctx.request, ctx.user)
+        if result["page"] != page:
+            raise HTTPException(400, "Такой страницы в материале нет.")
+        result.pop("image", None)
+        return result
+
+    if _pdf_slots.locked():
+        raise HTTPException(429, "Сейчас обрабатываются другие PDF. Попробуй чуть позже.")
+    async with _pdf_slots:
+        try:
+            async with asyncio.timeout(20):
+                source = await files.pdf_source(material)
+            details = await pdf_page.read(source, page, mode == "visual")
+        except pdf_page.PageError as e:
+            raise HTTPException(422, str(e)) from e
+        except (TimeoutError, OSError) as e:
+            raise HTTPException(503, "Не удалось получить страницу PDF.") from e
+
+    # За время загрузки или рендера могли отозвать разрешение либо скрыть материал.
+    token = ctx.request.headers["authorization"][7:]
+    await check_access(await store.grant(token=token), "files.read")
+    current = await visible_material(file_id, ctx.user)
+    if current["file_id"] != material["file_id"]:
+        raise HTTPException(409, "Оригинал лекции изменился. Запроси страницу заново.")
+    details.update(id=file_id, title=current["title"])
+    if mode == "visual":
+        jpeg = details.pop("jpeg")
+        return VisualPage(details, jpeg)
+    return details
 
 
 @tool("files.read")
@@ -280,7 +339,8 @@ async def operation_status(ctx, operation_id: UUID):
         staged = await ai_submission_pilot.get(ctx.user["id"], str(operation_id))
         if staged and staged["grant_id"] == ctx.grant["id"]:
             ai_pilot.require_permit(ctx.grant, staged["cmid"])
-            return {"state": staged["state"], "cmid": staged["cmid"], "operation_id": str(operation_id)}
+            return {"state": staged["state"], "cmid": staged["cmid"], "operation_id": str(operation_id),
+                    **({"detail": staged["detail"]} if staged["state"] == "rejected" else {})}
     row = await store.operation_status(ctx.user["id"], ctx.grant["client"], str(operation_id))
     if not row:
         raise HTTPException(404, "Операция не найдена")
@@ -305,7 +365,10 @@ async def prepare_upload(ctx, cmid: int, name: str, replace: bool = False):
         ai_pilot.check_name(name)
         if replace:
             raise HTTPException(403, "При пробной сдаче нельзя заменить прежние файлы")
-        ticket_fields = ["pilot_upload", gid, cmid, name, replace, key, ctx.request.state.ai_moodle_binding]
+        binding = ctx.request.state.ai_moodle_binding
+        _, cookie = await ai_pilot.personal_login(ctx.user["id"], binding)
+        await ai_pilot.check_upload_format(cookie, cmid, name)
+        ticket_fields = ["pilot_upload", gid, cmid, name, replace, key, binding]
     payload = json.dumps(ticket_fields).encode()
     ticket = cipher().encrypt(payload).decode()
     return {
@@ -397,7 +460,8 @@ async def call_tool(ctx, name, arguments):
     try:
         result = await fn(ctx, **values)
     except HTTPException as e:
-        state = "unknown" if e.status_code >= 500 else "rejected"
+        # В пилоте prepare_upload только читает правила и выдаёт ссылку.
+        state = "unknown" if e.status_code >= 500 and not restricted_upload else "rejected"
         await store.finish(*identity, state, json.dumps({"state": state, "operation_id": key}))
         raise
     state = result.get("state", "ok")
@@ -493,7 +557,11 @@ async def mcp(request: Request):
         except HTTPException as e:
             result = {"isError": True, "content": [{"type": "text", "text": str(e.detail)}]}
         else:
-            result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
+            metadata = data.metadata if isinstance(data, VisualPage) else data
+            content = [{"type": "text", "text": json.dumps(metadata, ensure_ascii=False)}]
+            if isinstance(data, VisualPage):
+                content.append({"type": "image", "mimeType": "image/jpeg", "data": data.jpeg})
+            result = {"content": content}
         logger.info(
             "MCP client=%s tool=%s outcome=%s elapsed_ms=%d",
             grant["client"],
