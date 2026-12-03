@@ -171,6 +171,7 @@ def test_consent_controls_fit_and_can_be_activated(stand, width, theme):
     client, open_page, account, issuer = stand
     page = open_page(width, theme)
     open_consent(page, issuer)
+    assert not page.get_by_role("button", name="Назад", exact=True).is_visible()
     controls = consent_controls(page)
     for control in controls:
         control.wait_for(state="visible")
@@ -293,7 +294,8 @@ def test_consent_retry_selective_grant_and_revoke(stand):
     remove_scope = page.get_by_role("button", name=re.compile(r"Отключить.*напоминани", re.IGNORECASE))
     remove_scope.focus()
     page.keyboard.press("Enter")
-    page.get_by_text("Выданные права: Расписание, дедлайны и баллы", exact=True).wait_for()
+    page.get_by_role("listitem").filter(has_text="Изменение личных целей и напоминаний").wait_for(state="detached")
+    page.get_by_role("listitem").filter(has_text="Расписание, дедлайны и баллы").wait_for()
     assert grants()[0]["scopes"] == "study.read"
     assert summary.evaluate("element => document.activeElement === element")
     capture(page, "oauth-keyboard-scope-revoked")
@@ -536,9 +538,15 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     entry.focus()
     entry.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
     capture(page, f"settings-{width}-{theme}-{"fresh" if fresh else "classic"}")
+    page.locator('[data-act="look"]:visible').click()
+    reference = page.locator(".backrow button:visible").last
+    icon_style = "el => [el.firstElementChild.textContent, getComputedStyle(el.firstElementChild).color]"
+    appearance_icon = reference.evaluate(icon_style)
+    reference.click()
+    reference.wait_for(state="hidden")
     entry.click()
     page.wait_for_url(origin + "/my-ai/")
-    page.get_by_role("heading", level=1, name="ИИ-помощники").wait_for()
+    page.get_by_role("heading", level=1, name="Подключение AI-агента").wait_for()
     card = page.locator('details[data-client="chatgpt"]')
     assert "Можно подключить" in card.locator(":scope > summary").inner_text()
     assert_ai_model_selection(page)
@@ -551,8 +559,12 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     assert_ai_model_selection(page)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, f"chatgpt-card-{width}-{theme}-{'fresh' if fresh else 'classic'}")
-    page.go_back()
-    page.get_by_role("tab", name="Ещё", exact=True).wait_for()
+    back = page.get_by_role("button", name="Назад", exact=True)
+    assert back.evaluate(icon_style) == appearance_icon
+    back.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_url(origin + "/app?tab=more")
+    entry.wait_for()
 
 
 def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
@@ -567,7 +579,7 @@ def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
     entry.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
     capture(page, "mini-app-entry-320-dark")
     entry.click()
-    dialog = page.get_by_role("dialog", name="ИИ-помощники")
+    dialog = page.get_by_role("dialog", name="Подключение AI-агента")
     chatgpt = dialog.locator('details[data-client="chatgpt"] > summary')
     assert_ai_model_selection(dialog)
     capture(page, "mini-app-selection-320-dark")
@@ -633,7 +645,7 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     assert_model_entry_fits_at_double_font(entry)
     entry.click()
 
-    panel = page.get_by_role("dialog", name="ИИ-помощники") if surface == "mini" else page.locator("#panel")
+    panel = page.get_by_role("dialog", name="Подключение AI-агента") if surface == "mini" else page.locator("#panel")
     claude = panel.locator('details[data-client="claude"]')
     claude.get_by_text("Можно подключить", exact=True).click()
     assert claude.locator("ol > li").count() == 3
@@ -716,7 +728,7 @@ def test_claude_manual_setup_on_direct_url(stand, monkeypatch, ready):
 
 
 @pytest.mark.parametrize(("state", "mini_app"), [("closed", False), ("not_ready", False), ("unknown", True)])
-def test_model_entry_is_neutral_without_confirmed_readiness(stand, monkeypatch, state, mini_app):
+def test_model_entry_keeps_its_label_without_confirmed_readiness(stand, monkeypatch, state, mini_app):
     page, origin = open_shell(stand, monkeypatch, 320, "light")
     if state == "closed":
         monkeypatch.delenv("PERSONAL_AI_REVIEWERS")
@@ -731,13 +743,12 @@ def test_model_entry_is_neutral_without_confirmed_readiness(stand, monkeypatch, 
     else:
         page.goto(origin + "/app")
 
-    with page.expect_response(lambda response: response.url.endswith("/my-ai")):
-        if mini_app:
-            page.locator("#more-btn").click()
-        else:
-            page.get_by_role("tab", name="Ещё", exact=True).click()
-    page.get_by_role("button", name="ИИ-помощники", exact=True).wait_for()
-    assert page.get_by_role("button", name="Подключить AI-агента", exact=True).count() == 0
+    if mini_app:
+        page.locator("#more-btn").click()
+    else:
+        page.get_by_role("tab", name="Ещё", exact=True).click()
+    page.get_by_role("button", name="Подключить AI-агента", exact=True).wait_for()
+    assert page.get_by_role("button", name="ИИ-помощники", exact=True).count() == 0
 
 
 @pytest.mark.parametrize("mini_app", [False, True])
@@ -752,9 +763,8 @@ def test_only_hidden_grant_opens_management_from_more(accounts_with_access, stan
         page.goto(origin + "/app")
         menu = page.get_by_role("tab", name="Ещё", exact=True)
 
-    with page.expect_response(lambda response: response.url.endswith("/my-ai")):
-        menu.click()
-    entry = page.get_by_role("button", name="ИИ-помощники", exact=True)
+    menu.click()
+    entry = page.get_by_role("button", name="Подключить AI-агента", exact=True)
     entry.click()
     issued = page.get_by_role("heading", name="Выданный доступ").locator("..")
     issued.locator('details[data-client="qwen"] > summary').click()
@@ -810,12 +820,18 @@ def test_claude_manual_setup_keeps_existing_grant_manageable(limited_model_acces
     configure_claude_only(monkeypatch)
     page.goto(issuer + "/app")
     page.get_by_role("tab", name="Ещё", exact=True).click()
-    page.get_by_role("button", name="ИИ-помощники", exact=True).click()
+    page.get_by_role("button", name="Подключить AI-агента", exact=True).click()
     claude = page.locator('details[data-client="claude"]')
     claude.get_by_text("Подключено", exact=True).click()
     assert claude.locator("a, code").count() == 0
+    items = claude.get_by_role("listitem")
+    assert set(items.all_text_contents()) == {"Расписание, дедлайны и баллы", "Изменение личных целей и напоминаний"}
+    assert items.evaluate_all("""els => els.every((el, i) =>
+        el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 &&
+        (!i || el.getBoundingClientRect().top >= els[i - 1].getBoundingClientRect().bottom))""")
     claude.get_by_role("button", name=re.compile("Отключить.*напоминани")).click()
-    claude.get_by_text("Выданные права: Расписание, дедлайны и баллы", exact=True).wait_for()
+    claude.get_by_role("listitem").filter(has_text="Изменение личных целей и напоминаний").wait_for(state="detached")
+    claude.get_by_role("listitem").filter(has_text="Расписание, дедлайны и баллы").wait_for()
     grants = client.get("/api/v1/my-ai", headers={"Authorization": f"Bearer {account}"}).json()["connections"]
     assert next(grant for grant in grants if grant["client"] == "claude")["scopes"] == "study.read"
     claude.get_by_role("button", name="Отозвать подключение").click()
@@ -845,7 +861,7 @@ def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand,
     read_deadline()
     page.goto(issuer + "/app")
     page.get_by_role("tab", name="Ещё", exact=True).click()
-    page.get_by_role("button", name="ИИ-помощники", exact=True).click()
+    page.get_by_role("button", name="Подключить AI-агента", exact=True).click()
     card = page.locator('details[data-client="chatgpt"] > summary')
     card.click()
     assert "Подключено" in card.inner_text()
@@ -859,3 +875,20 @@ def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand,
     page.get_by_role("button", name="Отмена", exact=True).click()
     assert callback_query(page, issuer)["error"] == ["access_denied"]
     read_deadline()
+
+def test_back_from_new_tab_returns_to_settings(stand):
+    _, open_page, _, origin = stand
+    source = open_page()
+    source.goto(origin + "/my-ai/")
+    with source.context.expect_page() as opened:
+        source.evaluate("""() => {
+          const link = document.createElement("a");
+          link.href = "/my-ai/";
+          link.target = "_blank";
+          document.body.append(link);
+          link.click();
+        }""")
+    page = opened.value
+    page.get_by_role("button", name="Назад", exact=True).click()
+    page.wait_for_url(origin + "/app?tab=more")
+    assert source.url == origin + "/my-ai/"

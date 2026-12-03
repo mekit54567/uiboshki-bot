@@ -259,7 +259,7 @@
       <button onclick="toggleMore(false); shareBot()"><span class="sq t-share"><svg class="ico" aria-hidden="true"><use href="#i-invite"/></svg></span><span class="lbl">Позвать</span></button>
       <button onclick="toggleMore(false); openPlus()"><span class="sq t-plus"><svg class="ico" aria-hidden="true"><use href="#i-medal"/></svg></span><span class="lbl">Капибара+</span></button>
     </div>
-    <button class="ghost" id="more-my-ai" onclick="openMyAi()">ИИ-помощники</button>
+    <button class="ghost" id="more-my-ai" onclick="openMyAi()">Подключить AI-агента</button>
     <!-- «Поддержать проект» — строкой под сеткой, не плиткой (Никита 18.10: без перегруза) -->
     <button class="more-donate" id="more-donate" onclick="toggleMore(false); openDonate()"><svg class="ico" aria-hidden="true"><use href="#i-heart"/></svg><span><b>Поддержать проект</b> · разово, сумма на выбор</span></button>
     <!-- роадмап — тем, кто поддержал проект (roadmap.py), остальным — как его открыть -->
@@ -370,12 +370,11 @@
 <script src="js/files.js"></script>
 <script src="js/search.js"></script>
 <script src="js/chat.js"></script>
-<script src="/app-html/js/my-ai-entry.js"></script>
 <script src="js/more.js"></script>
 <script src="js/privacy.js"></script>
 <script src="js/sdo.js"></script>
 <script src="js/main.js"></script>
 
-<dialog id="my-ai-dialog" aria-label="ИИ-помощники"><button class="my-ai-close" onclick="this.parentNode.close()">Закрыть</button><main class="my-ai" aria-live="polite"></main></dialog>
+<dialog id="my-ai-dialog" aria-label="Подключение AI-агента"><button class="my-ai-close" onclick="this.parentNode.close()">Закрыть</button><main class="my-ai" aria-live="polite"></main></dialog>
 <script src="/my-ai/manage.js"></script></body>
 </html>

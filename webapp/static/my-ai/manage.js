@@ -66,13 +66,14 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     Array.from(root.querySelectorAll("details[data-client][open]"), row => row.dataset.client)
   );
   root.replaceChildren();
-  const heading = add("h1", params ? "Подключение помощника" : "ИИ-помощники");
+  const heading = add("h1", params ? "Подключение помощника" : "Подключение ");
+  if (!params) add("span", "AI-агента", heading).className = "my-ai-title-word";
   heading.classList.add("ttl");
   if (!params) {
-    add("p", "Подключи своего помощника, чтобы спрашивать о расписании, дедлайнах и баллах. Ты выбираешь, что ему доступно.");
+    add("p", "Подключи свой ИИ, чтобы спрашивать о расписании, дедлайнах и баллах. Ты выбираешь, что ему доступно.").className = "bd mut my-ai-intro";
   }
   function showLogin() {
-    heading.textContent = params ? "Подключение помощника" : "ИИ-помощники";
+    if (params) heading.textContent = "Подключение помощника";
     root.replaceChildren(heading);
     add("p", "Вход устарел — войди снова.");
     const login = link("Войти в Капибару в соседней вкладке", "/app");
@@ -100,7 +101,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     const choices = [];
     let fieldset;
     if (data.eligible) {
-      add("p", "Выбери, что помощник сможет запрашивать или делать от твоего имени. Права можно отозвать в разделе «ИИ-помощники».");
+      add("p", "Выбери, что помощник сможет запрашивать или делать от твоего имени. Права можно отозвать в разделе «Подключение AI-агента».");
       fieldset = add("fieldset", "");
       fieldset.className = "my-ai-rights";
       add("legend", "Разрешения", fieldset);
@@ -218,7 +219,10 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     if (chatgpt && p.details && p.details !== "Подключение проходит проверку") add("p",p.details,row);
     if (grant) {
       const connectionPath = "/my-ai/" + encodeURIComponent(p.id);
-      add("p", "Выданные права: " + grant.scopes.split(" ").filter(Boolean).map(s => rights[s] || s).join(" · "), row);
+      add("strong", "Выданные права", row);
+      const list = add("ul", "", row);
+      list.className = "my-ai-granted";
+      for (const scope of grant.scopes.split(" ").filter(Boolean)) add("li", rights[scope] || scope, list);
       if (grant.last_used) add("p","Последнее обращение: "+new Date(grant.last_used*1000).toLocaleString("ru-RU"),row);
       for (const scope of grant.scopes.split(" ").filter(s=>s.endsWith(".write")))
         button("Отключить: " + (rights[scope] || scope), async()=>{
@@ -231,7 +235,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       if (grant) add("summary", "Как подключить ещё раз", guide);
       const steps = add("ol", "", guide);
       const first = add("li", "", steps);
-      link("Открыть плагины ChatGPT", "https://chatgpt.com/plugins", first);
+      link("Открыть плагины ChatGPT", "https://chatgpt.com/plugins", first).className = "my-ai-settings-link";
       add("p", "В браузере выбери «Добавить» → «Добавить пользовательский сервер MCP».", first);
       const second = add("li", "", steps);
       add("p", "Назови плагин «Капибара», вставь адрес ниже, выбери OAuth и создай плагин.", second);
