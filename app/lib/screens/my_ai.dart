@@ -11,17 +11,22 @@ import 'files.dart' show BackRow;
 class MyAiScreen extends StatefulWidget {
   static const title = 'ИИ-помощники';
 
-  static bool canStartChatGpt(dynamic overview) {
+  static bool canStartConnection(dynamic overview) {
     if (overview is! Map || overview['eligible'] != true) return false;
     final grants = overview['connections'];
     final clients = overview['clients'];
     if (grants is! List || grants.isNotEmpty || clients is! List) return false;
+    final mcpUrl = _address(overview['mcp_url']);
     return clients.whereType<Map>().any(
-      (client) =>
-          client['id'] == 'chatgpt' &&
-          (_address(client['url']) != null || client['manual'] == true && _address(overview['mcp_url']) != null),
+      (client) => switch (client['id']) {
+        'chatgpt' => _address(client['url']) != null || client['manual'] == true && mcpUrl != null,
+        'claude' => _claudeReady(client, mcpUrl),
+        _ => false,
+      },
     );
   }
+
+  static bool _claudeReady(Map? client, String? mcpUrl) => client?['manual_ready'] == true && mcpUrl != null;
 
   static String? _address(dynamic value) => value is String && value.trim().isNotEmpty ? value : null;
 
@@ -186,12 +191,13 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
 
   Widget _clientTile(BuildContext context, String id, Map? client, Map? grant, {bool eligible = false, String? mcpUrl}) {
     final s = AppStyle.of(context);
-    final allowsSetup = id == 'chatgpt';
-    final url = allowsSetup ? MyAiScreen._address(client?['url']) : null;
-    final address = allowsSetup && client?['manual'] == true ? mcpUrl : null;
-    final configured = address != null || url != null;
+    final isChatGpt = id == 'chatgpt';
+    final claudeSetup = id == 'claude' && eligible && grant == null && MyAiScreen._claudeReady(client, mcpUrl);
+    final url = isChatGpt ? MyAiScreen._address(client?['url']) : null;
+    final address = isChatGpt && client?['manual'] == true ? mcpUrl : null;
+    final configured = address != null || url != null || claudeSetup;
     final title = Text(client?['name'] ?? clientNames[id] ?? id, style: s.name(18));
-    if (!allowsSetup && grant == null) {
+    if (!isChatGpt && !claudeSetup && grant == null) {
       return Tile(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -199,7 +205,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
         ),
       );
     }
-    final status = allowsSetup && !eligible
+    final status = isChatGpt && !eligible
         ? 'Доступ пока закрыт'
         : grant != null
         ? 'Подключено'
@@ -220,7 +226,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
         collapsedIconColor: s.p.muted,
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (allowsSetup) ...[
+          if (isChatGpt) ...[
             if (!eligible)
               Text('Подключение ещё не открыто для этого аккаунта.', style: s.body(15))
             else if (!configured && grant == null)
@@ -228,7 +234,8 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
             if (client?['details'] case final String details when details != 'Подключение проходит проверку')
               Text(details, style: s.body(15)),
           ],
-          if (eligible && address != null && grant == null) ..._manualSetup(context, address, showHeading: true),
+          if (eligible && address != null && grant == null) ..._chatGptManualSetup(context, address, showHeading: true),
+          if (claudeSetup) ..._claudeManualSetup(context, mcpUrl!),
           if (eligible && url != null)
             TextButton(onPressed: () => _openLink(url), child: Text(grant != null ? 'Открыть ИИ' : 'Подключить')),
           if (grant != null) ...[
@@ -251,14 +258,50 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
               collapsedShape: const Border(),
               expandedCrossAxisAlignment: CrossAxisAlignment.start,
               title: Text('Как подключить ещё раз', style: s.body(15, weight: FontWeight.w600)),
-              children: _manualSetup(context, address, showHeading: false),
+              children: _chatGptManualSetup(context, address, showHeading: false),
             ),
         ],
       ),
     );
   }
 
-  List<Widget> _manualSetup(BuildContext context, String address, {required bool showHeading}) => [
+  Future<void> _copy(BuildContext context, String value, String message) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+    } catch (error) {
+      if (error is! PlatformException && error is! MissingPluginException) rethrow;
+      if (context.mounted) {
+        showToast(context, 'Не удалось скопировать. Выдели значение и скопируй вручную.', kind: ToastKind.error);
+      }
+      return;
+    }
+    if (context.mounted) showToast(context, message);
+  }
+
+  List<Widget> _claudeManualSetup(BuildContext context, String address) => [
+    const Text('1. Нажми + Add → Add custom connector. Назови его «Капибара».'),
+    TextButton(
+      onPressed: () => _openLink('https://claude.ai/plugins'),
+      child: const Text('Открыть настройки Claude'),
+    ),
+    const Text(
+      '2. Вставь адрес MCP. В OAuth client выбери Use your own OAuth client. '
+      'Введи Client ID, а Client Secret оставь пустым.',
+    ),
+    SelectableText(address, key: const PageStorageKey('my-ai-address:claude')),
+    TextButton(
+      onPressed: () => _copy(context, address, 'Адрес скопирован'),
+      child: const Text('Скопировать адрес'),
+    ),
+    const SelectableText('claude', key: PageStorageKey('my-ai-client-id:claude')),
+    TextButton(
+      onPressed: () => _copy(context, 'claude', 'Client ID скопирован'),
+      child: const Text('Скопировать Client ID'),
+    ),
+    const Text('3. Нажми Add, затем Connect. В Капибаре подтверди нужные права.'),
+  ];
+
+  List<Widget> _chatGptManualSetup(BuildContext context, String address, {required bool showHeading}) => [
     if (showHeading) ...[
       Text('Как подключить в веб-версии ChatGPT', style: AppStyle.of(context).name(16)),
       const SizedBox(height: Space.s),
@@ -274,10 +317,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     const Text('2. Скопируй адрес ниже. Назови плагин «Капибара», вставь адрес, выбери OAuth и создай плагин.'),
     SelectableText(address, key: const PageStorageKey('my-ai-address:chatgpt')),
     TextButton(
-      onPressed: () async {
-        await Clipboard.setData(ClipboardData(text: address));
-        if (context.mounted) showToast(context, 'Адрес скопирован');
-      },
+      onPressed: () => _copy(context, address, 'Адрес скопирован'),
       child: const Text('Скопировать адрес'),
     ),
     const Text('3. Когда ChatGPT попросит подключиться, войди в Капибару и выбери, что ему разрешить.'),

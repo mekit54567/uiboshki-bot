@@ -774,7 +774,7 @@ class _AiEntryOverviewState extends State<_AiEntryOverview> with WidgetsBindingO
     if (token == null) return false;
     try {
       final data = await api.get('/my-ai');
-      return api.token == token && MyAiScreen.canStartChatGpt(data);
+      return api.token == token && MyAiScreen.canStartConnection(data);
     } catch (_) {
       return false;
     }

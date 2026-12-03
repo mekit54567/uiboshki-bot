@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uiboshki/main.dart';
@@ -159,7 +160,7 @@ void main() {
         'account': 'Студент',
         'eligible': true,
         'clients': [
-          {'id': 'chatgpt', 'name': 'ChatGPT', 'manual': true},
+          {'id': 'claude', 'name': 'Claude', 'manual_ready': true},
         ],
         'mcp_url': 'https://example.test/mcp',
         'connections': <Map<String, String>>[],
@@ -193,6 +194,54 @@ void main() {
       await settle(t);
       expect(find.text(FitWords.glue('ИИ-помощники')), findsOneWidget);
       expect(find.text('Аккаунт: Студент'), findsOneWidget);
+
+      final messenger = t.binding.defaultBinaryMessenger;
+      final copied = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      final launched = <String>[];
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      messenger.setMockMethodCallHandler(launcher, (call) async {
+        if (call.method == 'launch') launched.add((call.arguments as Map)['url'] as String);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+
+      await t.tap(find.text('Claude').hitTestable());
+      await settle(t);
+      final steps = [for (var i = 1; i <= 3; i++) find.textContaining(RegExp('^$i[.] '))];
+      expect(t.getTopLeft(steps[0]).dy, lessThan(t.getTopLeft(steps[1]).dy));
+      expect(t.getTopLeft(steps[1]).dy, lessThan(t.getTopLeft(steps[2]).dy));
+      final settings = find.widgetWithText(TextButton, 'Открыть настройки Claude');
+      await t.ensureVisible(settings);
+      await settle(t);
+      await t.tap(settings.hitTestable());
+      await settle(t);
+      expect(launched, ['https://claude.ai/plugins']);
+      for (final (action, message) in [
+        ('Скопировать адрес', 'Адрес скопирован'),
+        ('Скопировать Client ID', 'Client ID скопирован'),
+      ]) {
+        final button = find.widgetWithText(TextButton, action);
+        await t.ensureVisible(button);
+        await settle(t);
+        await t.tap(button.hitTestable());
+        await settle(t);
+        expect(find.text(message), findsOneWidget);
+        expect(
+          find.ancestor(
+            of: find.text(message),
+            matching: find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.liveRegion == true),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(copied, ['https://example.test/mcp', 'claude']);
+      await t.scrollUntilVisible(find.byTooltip('Назад'), -240, scrollable: find.byType(Scrollable).first);
+      await settle(t);
 
       (overview['connections'] as List).add({'client': 'qwen', 'scopes': 'study.read'});
       await t.tap(find.byTooltip('Назад').hitTestable());

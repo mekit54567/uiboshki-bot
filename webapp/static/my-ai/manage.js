@@ -30,12 +30,16 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     };
     return btn;
   }
-  function copyAddress(address, parent) {
-    add("code", address, parent);
-    button("Скопировать адрес", async () => {
+  function copyValue(value, label, message, parent) {
+    add("code", value, parent).className = "my-ai-copy-value";
+    button(label, async () => {
       status.textContent = "";
-      await navigator.clipboard.writeText(address);
-      status.textContent = "Адрес скопирован.";
+      try {
+        await navigator.clipboard.writeText(value);
+        status.textContent = message;
+      } catch {
+        status.textContent = "Не удалось скопировать. Выдели значение и скопируй вручную.";
+      }
     }, parent);
     const status = add("span", "", parent);
     status.className = "my-ai-copy-status";
@@ -186,10 +190,12 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     const address = chatgpt && p.manual === true && data.mcp_url?.trim();
     const listing = chatgpt && p.url?.trim();
     const configured = address || listing;
-    const pending = p.id === "claude" && !grant;
+    const claudeAddress = p.id === "claude" && !grant && data.eligible === true &&
+      p.manual_ready === true && data.mcp_url?.trim();
+    const pending = p.id === "claude" && !grant && !claudeAddress;
     const status = pending ? "Проверяем подключение"
       : chatgpt && !data.eligible ? "Доступ пока закрыт"
-      : grant ? "Подключено" : configured ? "Можно подключить" : "Подключение готовится";
+      : grant ? "Подключено" : configured || claudeAddress ? "Можно подключить" : "Подключение готовится";
 
     const card = add(pending ? "div" : "details", "", parent);
     card.classList.add("my-ai-client");
@@ -229,9 +235,21 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       add("p", "В браузере выбери «Добавить» → «Добавить пользовательский сервер MCP».", first);
       const second = add("li", "", steps);
       add("p", "Назови плагин «Капибара», вставь адрес ниже, выбери OAuth и создай плагин.", second);
-      copyAddress(address, second);
+      copyValue(address, "Скопировать адрес", "Адрес скопирован.", second);
       add("li", "Когда ChatGPT попросит подключиться, войди в Капибару и выбери, что ему разрешить.", steps);
       link("Справка OpenAI", "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt", guide);
+    }
+    if (claudeAddress) {
+      const steps = add("ol", "", row);
+      const first = add("li", "", steps);
+      link("Открыть настройки Claude", "https://claude.ai/plugins", first).className = "my-ai-settings-link";
+      add("p", "Нажми + Add → Add custom connector. Назови его «Капибара».", first);
+      const second = add("li", "", steps);
+      add("p", "Вставь адрес MCP. В OAuth client выбери Use your own OAuth client.", second);
+      copyValue(claudeAddress, "Скопировать адрес", "Адрес скопирован.", second);
+      add("p", "Введи Client ID, а Client Secret оставь пустым.", second);
+      copyValue("claude", "Скопировать Client ID", "Client ID скопирован.", second);
+      add("li", "Нажми Add, затем Connect. В Капибаре подтверди нужные права.", steps);
     }
     if (data.eligible && listing) link(grant ? "Открыть ИИ" : "Подключить", listing, row);
   }

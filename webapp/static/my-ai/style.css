@@ -122,3 +122,21 @@ summary.my-ai-client-heading { cursor: pointer; list-style: none; }
 .my-ai-copy-status { display: block; color: var(--muted, var(--hint)); }
 .my-ai-client details > summary { padding: .625rem 0; cursor: pointer; }
 .my-ai-model-note { color: var(--muted, var(--hint)); }
+.my-ai-copy-value { user-select: text; }
+.my-ai-client[data-client="claude"] .my-ai-copy-status { color: var(--text); }
+.my-ai-client a.my-ai-settings-link {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 44px;
+  max-width: 100%;
+  padding: .375rem .75rem;
+  border: 1px solid currentColor;
+  border-radius: var(--r-btn, var(--radius));
+  text-decoration: none;
+}
+@media (max-width: 360px) {
+  #my-ai-dialog { padding-inline: .5rem; }
+  .my-ai-client[data-client="claude"] .my-ai-client-body { padding-inline: .5rem; }
+  .my-ai-client[data-client="claude"] li :is(a, button) { padding-inline: .25rem; }
+}

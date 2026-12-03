@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+from io import BytesIO
 from threading import Thread
 from time import monotonic, sleep
 from itertools import pairwise
@@ -21,6 +22,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 import pytest
 import uvicorn
+from PIL import Image, ImageColor
 from starlette.responses import PlainTextResponse
 
 from database import ai_connections
@@ -580,6 +582,139 @@ def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
     assert_ai_model_selection(dialog)
 
 
+def configure_claude_only(monkeypatch, ready=True):
+    monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({
+        "claude": {
+            "manual": True,
+            "manual_ready": ready,
+            "redirects": ["https://claude.ai/api/mcp/auth_callback"],
+        },
+    }))
+
+
+def feedback_contrast(status):
+    # Классическая карточка полупрозрачна: берём итоговый фон с реального рендера.
+    with Image.open(BytesIO(status.screenshot())) as image:
+        background = max(image.convert("RGB").getcolors(image.width * image.height))[1]
+    foreground = ImageColor.getrgb(status.evaluate("el => getComputedStyle(el).color"))
+
+    def luminance(rgb):
+        channels = [v / 255 for v in rgb]
+        r, g, b = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in channels]
+        return .2126 * r + .7152 * g + .0722 * b
+
+    low, high = sorted((luminance(background), luminance(foreground)))
+    return (high + .05) / (low + .05)
+
+
+@pytest.mark.parametrize(("surface", "theme"), [
+    ("fresh", "light"), ("classic", "dark"), ("mini", "light"), ("mini", "dark"),
+])
+def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
+    page, origin = open_shell(stand, monkeypatch, 320, theme, fresh=surface != "classic")
+    configure_claude_only(monkeypatch)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+    if surface == "mini":
+        telegram_init = _make_init_data(user={"id": 222, "first_name": "Тест"})
+        palette = {"bg_color": "#ffffff", "text_color": "#17212b"} if theme == "light" else {
+            "bg_color": "#17212b", "text_color": "#ffffff",
+        }
+        telegram = {"colorScheme": theme, "themeParams": palette}
+        page.add_init_script(TG_STUB % json.dumps(telegram_init) +
+                             "\nObject.assign(window.Telegram.WebApp, " + json.dumps(telegram) + ");")
+        page.goto(origin + "/")
+        assert page.locator("html").get_attribute("data-theme") == theme
+        page.locator("#more-btn").click()
+    else:
+        page.goto(origin + "/app")
+        page.get_by_role("tab", name="Ещё", exact=True).click()
+    entry = page.get_by_role("button", name="Подключить AI-агента", exact=True)
+    entry.wait_for()
+    assert_model_entry_fits_at_double_font(entry)
+    entry.click()
+
+    panel = page.get_by_role("dialog", name="ИИ-помощники") if surface == "mini" else page.locator("#panel")
+    claude = panel.locator('details[data-client="claude"]')
+    claude.get_by_text("Можно подключить", exact=True).click()
+    assert claude.locator("ol > li").count() == 3
+    settings = claude.get_by_role("link", name="Открыть настройки Claude", exact=True)
+    assert settings.get_attribute("href") == "https://claude.ai/plugins"
+    assert "Use your own OAuth client" in claude.inner_text()
+    assert "Client Secret оставь пустым" in claude.inner_text()
+    assert claude.locator("code").all_text_contents() == [origin + "/mcp", "claude"]
+    assert panel.get_by_role("link", name="Открыть плагины ChatGPT").count() == 0
+
+    panel.evaluate("""root => {
+      const text = [...root.querySelectorAll('li, p, code, button, a')];
+      const sizes = text.map(el => parseFloat(getComputedStyle(el).fontSize));
+      text.forEach((el, index) => { el.style.fontSize = sizes[index] * 2 + 'px'; });
+    }""")
+    assert panel.evaluate("root => root.scrollWidth <= root.clientWidth + 1")
+    settings.scroll_into_view_if_needed()
+    assert settings.bounding_box()["height"] >= 44
+    controls = claude.locator("li a, li button")
+    assert controls.evaluate_all("""controls => controls.length === 3 && controls.every(control => {
+      const text = control.firstChild;
+      return [...text.textContent.matchAll(/[^ ]+/g)].every(word => {
+        const range = new Range();
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        return range.getClientRects().length === 1;
+      });
+    })""")
+    capture(page, f"claude-open-settings-320-{surface}-{theme}-200")
+    settings_url = "https://claude.ai/plugins"
+    page.context.route(settings_url, lambda route: route.fulfill(status=200, body="Claude settings fixture"))
+    with page.context.expect_page() as opened:
+        settings.click()
+    popup = opened.value
+    popup.wait_for_url(settings_url)
+    assert popup.locator("body").inner_text() == "Claude settings fixture"
+    popup.close()
+    page.bring_to_front()
+    for label, value, feedback in (
+        ("Скопировать адрес", origin + "/mcp", "Адрес скопирован."),
+        ("Скопировать Client ID", "claude", "Client ID скопирован."),
+    ):
+        claude.get_by_role("button", name=label, exact=True).click()
+        status = claude.get_by_role("status").filter(has_text=feedback)
+        status.wait_for()
+        assert page.evaluate("navigator.clipboard.readText()") == value
+        assert feedback_contrast(status) >= 4.5
+    capture(page, f"claude-manual-320-{surface}-{theme}-200")
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_claude_manual_setup_on_direct_url(stand, monkeypatch, ready):
+    _, open_page, _, origin = stand
+    configure_claude_only(monkeypatch, ready)
+    page = open_page(320)
+    page.goto(origin + "/my-ai/")
+    claude = page.locator('[data-client="claude"]')
+    if not ready:
+        claude.get_by_text("Проверяем подключение", exact=True).wait_for()
+        assert claude.locator("summary, a, button, code").count() == 0
+        capture(page, "claude-default-320")
+        return
+
+    claude.get_by_text("Можно подключить", exact=True).click()
+    page.evaluate("""() => {
+      navigator.clipboard.writeText = async () => { throw new Error("clipboard blocked"); };
+    }""")
+    claude.get_by_role("button", name="Скопировать Client ID").click()
+    claude.get_by_text("Не удалось скопировать. Выдели значение и скопируй вручную.", exact=True).wait_for()
+    client_id = claude.get_by_text("claude", exact=True).and_(claude.locator("code"))
+    assert client_id.evaluate("el => getComputedStyle(el).userSelect") == "text"
+    assert client_id.evaluate("""el => {
+      const range = new Range();
+      range.selectNodeContents(el);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return getSelection().toString();
+    }""") == "claude"
+    capture(page, "claude-manual-copy-fallback-320")
+
+
 @pytest.mark.parametrize(("state", "mini_app"), [("closed", False), ("not_ready", False), ("unknown", True)])
 def test_model_entry_is_neutral_without_confirmed_readiness(stand, monkeypatch, state, mini_app):
     page, origin = open_shell(stand, monkeypatch, 320, "light")
@@ -667,6 +802,25 @@ def test_ai_management_keeps_grants_for_nonpublic_models(limited_model_access, s
     claude.get_by_role("button", name="Отозвать подключение").click()
     claude.get_by_text("Проверяем подключение", exact=True).wait_for()
     assert claude.locator("button, a, code").count() == 0
+
+
+def test_claude_manual_setup_keeps_existing_grant_manageable(limited_model_access, stand, monkeypatch):
+    client, _, account, issuer = stand
+    page, _ = open_shell(stand, monkeypatch, 320, "dark")
+    configure_claude_only(monkeypatch)
+    page.goto(issuer + "/app")
+    page.get_by_role("tab", name="Ещё", exact=True).click()
+    page.get_by_role("button", name="ИИ-помощники", exact=True).click()
+    claude = page.locator('details[data-client="claude"]')
+    claude.get_by_text("Подключено", exact=True).click()
+    assert claude.locator("a, code").count() == 0
+    claude.get_by_role("button", name=re.compile("Отключить.*напоминани")).click()
+    claude.get_by_text("Выданные права: Расписание, дедлайны и баллы", exact=True).wait_for()
+    grants = client.get("/api/v1/my-ai", headers={"Authorization": f"Bearer {account}"}).json()["connections"]
+    assert next(grant for grant in grants if grant["client"] == "claude")["scopes"] == "study.read"
+    claude.get_by_role("button", name="Отозвать подключение").click()
+    claude.get_by_text("Можно подключить", exact=True).wait_for()
+    claude.get_by_role("link", name="Открыть настройки Claude").wait_for()
 
 
 @pytest.fixture

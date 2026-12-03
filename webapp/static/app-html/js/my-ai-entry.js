@@ -10,7 +10,9 @@ function makeMyAiEntryRefresh(readOverview, setLabel) {
     if (request !== latest || data?.eligible !== true || !Array.isArray(data.connections) || data.connections.length) return;
     if (!Array.isArray(data.clients)) return;
     const chatgpt = data.clients.find(client => client.id === "chatgpt");
-    if (chatgpt?.url?.trim() || (chatgpt?.manual === true && data.mcp_url?.trim())) {
+    const claude = data.clients.find(client => client.id === "claude");
+    const mcpUrl = data.mcp_url?.trim();
+    if (chatgpt?.url?.trim() || (mcpUrl && (chatgpt?.manual === true || claude?.manual_ready === true))) {
       setLabel("Подключить AI-агента");
     }
   };

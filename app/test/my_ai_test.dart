@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -19,7 +20,7 @@ Widget screen(Api api, {Palette palette = Palette.depth}) => AppStyle(
 );
 
 void main() {
-  test('действие в меню требует доступного ChatGPT и отсутствия любых привязок', () {
+  test('действие в меню требует доступного провайдера и отсутствия любых привязок', () {
     final overview = <String, Object?>{
       'eligible': true,
       'connections': [],
@@ -28,15 +29,29 @@ void main() {
         {'id': 'claude', 'url': 'https://example.test/claude'},
       ],
     };
-    expect(MyAiScreen.canStartChatGpt(null), isFalse);
-    expect(MyAiScreen.canStartChatGpt(overview), isFalse);
+    expect(MyAiScreen.canStartConnection(null), isFalse);
+    expect(MyAiScreen.canStartConnection(overview), isFalse);
     overview['mcp_url'] = 'https://example.test/mcp';
-    expect(MyAiScreen.canStartChatGpt(overview), isTrue);
+    expect(MyAiScreen.canStartConnection(overview), isTrue);
     overview['eligible'] = false;
-    expect(MyAiScreen.canStartChatGpt(overview), isFalse);
+    expect(MyAiScreen.canStartConnection(overview), isFalse);
     overview['eligible'] = true;
     overview['connections'] = [{'client': 'legacy-client'}];
-    expect(MyAiScreen.canStartChatGpt(overview), isFalse);
+    expect(MyAiScreen.canStartConnection(overview), isFalse);
+    overview['connections'] = [];
+    final claude = <String, Object?>{'id': 'claude', 'manual_ready': true};
+    overview['clients'] = [claude];
+    expect(MyAiScreen.canStartConnection(overview), isTrue);
+    overview['eligible'] = false;
+    expect(MyAiScreen.canStartConnection(overview), isFalse);
+    overview['eligible'] = true;
+    claude['manual_ready'] = false;
+    expect(MyAiScreen.canStartConnection(overview), isFalse);
+    claude['manual_ready'] = 'true';
+    expect(MyAiScreen.canStartConnection(overview), isFalse);
+    claude['manual_ready'] = true;
+    overview['mcp_url'] = ' ';
+    expect(MyAiScreen.canStartConnection(overview), isFalse);
   });
 
   testWidgets('заголовок из брендбука остаётся при 404, повтор загружает подключения', (t) async {
@@ -132,7 +147,7 @@ void main() {
           'eligible': true,
           'mcp_url': 'https://example.test/mcp',
           'clients': [
-            {'id': 'claude', 'name': 'Claude', 'manual': true, 'url': 'https://example.test/connect'},
+            {'id': 'claude', 'name': 'Claude', 'manual_ready': true, 'url': 'https://example.test/connect'},
           ],
           'connections': [
             {'client': 'claude', 'scopes': 'study.read'},
@@ -185,7 +200,7 @@ void main() {
             'mcp_url': 'https://example.test/mcp',
             'clients': [
               {'id': 'chatgpt', 'name': 'ChatGPT', 'manual': true},
-              {'id': 'claude', 'name': 'Claude', 'manual': false},
+              {'id': 'claude', 'name': 'Claude', 'manual_ready': false},
             ],
             'connections': [],
             'history': [],
@@ -229,6 +244,106 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  for (final palette in [Palette.paper, Palette.night]) {
+    testWidgets('ручное подключение Claude при 320 и 200%, тёмная: ${palette.dark}', (t) async {
+      await loadFonts();
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 568);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.view.reset);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final api = fakeApi(
+        overrides: {
+          'GET /api/my-ai': {
+            'account': 'Тестовый студент',
+            'eligible': true,
+            'mcp_url': 'https://example.test/mcp',
+            'clients': [
+              {'id': 'claude', 'name': 'Claude', 'manual_ready': true, 'url': 'https://example.test/connect'},
+            ],
+            'connections': [],
+            'history': [],
+          },
+        },
+      );
+      await t.pumpWidget(screen(api, palette: palette));
+      await settle(t);
+      final claude = find.text('Claude');
+      await t.scrollUntilVisible(claude, 180, scrollable: find.byType(Scrollable).first);
+      await settle(t);
+      await t.tap(claude.hitTestable());
+      await settle(t);
+      for (final label in ['Открыть настройки Claude', 'Скопировать адрес', 'Скопировать Client ID']) {
+        final button = find.widgetWithText(TextButton, label);
+        await t.ensureVisible(button);
+        await settle(t);
+        expect(button.hitTestable(), findsOneWidget);
+        expect(t.getSize(button).height, greaterThanOrEqualTo(48));
+        expect(t.getTopRight(button).dx, lessThanOrEqualTo(320));
+      }
+      expect(find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'claude'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'https://example.test/mcp'),
+        findsOneWidget,
+      );
+      expect(find.text('Подключить'), findsNothing);
+      expect(find.text('Открыть ИИ'), findsNothing);
+    });
+  }
+
+  testWidgets('отказ буфера обмена оставляет Client ID доступным для ручного копирования', (t) async {
+    phone(t);
+    final clipboardWrites = <String>[];
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboardWrites.add((call.arguments as Map)['text'] as String);
+        throw PlatformException(code: 'permission-denied');
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    final api = fakeApi(
+      overrides: {
+        'GET /api/my-ai': {
+          'account': 'Студент',
+          'eligible': true,
+          'mcp_url': 'https://example.test/mcp',
+          'clients': [
+            {'id': 'claude', 'name': 'Claude', 'manual_ready': true},
+          ],
+          'connections': [],
+          'history': [],
+        },
+      },
+    );
+    await t.pumpWidget(screen(api));
+    await settle(t);
+    await t.tap(find.text('Claude').hitTestable());
+    await settle(t);
+
+    final copy = find.widgetWithText(TextButton, 'Скопировать Client ID');
+    await t.ensureVisible(copy);
+    await settle(t);
+    await t.tap(copy.hitTestable());
+    await settle(t);
+
+    expect(clipboardWrites, ['claude']);
+    final message = find.text('Не удалось скопировать. Выдели значение и скопируй вручную.');
+    expect(message, findsOneWidget);
+    expect(
+      find.ancestor(
+        of: message,
+        matching: find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.liveRegion == true),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Client ID скопирован'), findsNothing);
+    expect(find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'claude'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('повторное подключение ChatGPT свёрнуто под разрешениями', (t) async {
     phone(t);

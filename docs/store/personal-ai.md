@@ -64,6 +64,27 @@ callback. Добавить в `PERSONAL_AI_CLIENTS` только после по
 управлении коннектором и проверить авторизацию на тестовом аккаунте.
 [Требования OpenAI к адресу возврата](https://developers.openai.com/plugins/build/auth#protect-callbacks-with-issuer-identification)
 
+### Ручное подключение Claude
+
+Для Claude Free в браузере проверен ручной OAuth с публичным Client ID `claude`
+и пустым Client Secret. На тестовом стенде #421 (`e6798e8`) Claude прочитал
+тестовое задание через `find_deadlines`. После отзыва доступа данные больше
+не возвращались. Автоматическая регистрация в этом прогоне завершилась ошибкой.
+
+Инструкция по умолчанию скрыта. Для её показа тестерам у существующей записи
+`claude` в `PERSONAL_AI_CLIENTS` должны одновременно быть `manual: true`,
+`manual_ready: true`, точный адрес возврата из примера и пустой либо
+отсутствующий `secret`. Пример записи:
+
+```json
+{"claude":{"manual":true,"manual_ready":true,"redirects":["https://claude.ai/api/mcp/auth_callback"]}}
+```
+
+Сохрани настройки остальных клиентов и действующие правила доступа. Снять
+`manual_ready` достаточно, чтобы скрыть инструкцию. Существующие привязки
+по-прежнему можно использовать, посмотреть и отозвать.
+[Инструкция Claude для пользовательских коннекторов](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+
 ## Проверки для каталогов и магазинов
 
 Заполнить результат отдельно для ChatGPT (публичное приложение), Claude
