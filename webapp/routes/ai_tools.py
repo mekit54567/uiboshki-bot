@@ -1,5 +1,6 @@
 """Инструменты MCP поверх тех же учебных операций, что и у мобильных клиентов."""
 
+import asyncio
 import base64
 import hashlib
 import inspect
@@ -15,13 +16,14 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, create_model
 
 from database import ai_connections as store, ai_submission_pilot
 from database.groups import enter
 from kapibara.core import ratelimit
 from kapibara.features.ai import submission_pilot as pilot
 from kapibara.features.groups.optional_subjects import apply_for
+from kapibara.features.lectures import pdf_page
 from kapibara.features.sdo.submit import MAX_BYTES
 from webapp import deps
 from webapp.routes import ai_pilot, deadlines, files, schedule, sdo
@@ -163,13 +165,55 @@ async def course_materials(ctx, subject: str = "", query: str = ""):
     ]
 
 
+@dataclass
+class VisualPage:
+    metadata: dict
+    jpeg: str
+
+
+_pdf_slots = asyncio.Semaphore(2)
+
+
 @tool("files.read")
-async def lecture_page(ctx, file_id: int, page: int = 1):
-    """Текст страницы лекции. При ответе укажи название лекции и страницу."""
-    await visible_material(file_id, ctx.user)
-    result = await files.api_file_page(file_id, page, ctx.request, ctx.user)
-    result.pop("image", None)
-    return result
+async def lecture_page(ctx, file_id: int, page: StrictInt = 1, mode: Literal["text", "visual"] = "text"):
+    """Для PDF — точная физическая страница с 1 и её текстовый слой. Для формул и сканов явно запроси
+    mode=visual: получишь изображение этой страницы PDF. Для других материалов — текст из индекса.
+    При ответе укажи название и страницу."""
+    material = await visible_material(file_id, ctx.user)
+    if page < 1:
+        raise HTTPException(400, "Номер страницы должен быть не меньше 1.")
+    if not (material.get("file_name") or material["title"]).lower().endswith(".pdf"):
+        if mode == "visual":
+            raise HTTPException(400, "Визуальный просмотр доступен для PDF.")
+        result = await files.api_file_page(file_id, page, ctx.request, ctx.user)
+        if result["page"] != page:
+            raise HTTPException(400, "Такой страницы в материале нет.")
+        result.pop("image", None)
+        return result
+
+    if _pdf_slots.locked():
+        raise HTTPException(429, "Сейчас обрабатываются другие PDF. Попробуй чуть позже.")
+    async with _pdf_slots:
+        try:
+            async with asyncio.timeout(20):
+                source = await files.pdf_source(material)
+            details = await pdf_page.read(source, page, mode == "visual")
+        except pdf_page.PageError as e:
+            raise HTTPException(422, str(e)) from e
+        except (TimeoutError, OSError) as e:
+            raise HTTPException(503, "Не удалось получить страницу PDF.") from e
+
+    # За время загрузки или рендера могли отозвать разрешение либо скрыть материал.
+    token = ctx.request.headers["authorization"][7:]
+    await check_access(await store.grant(token=token), "files.read")
+    current = await visible_material(file_id, ctx.user)
+    if current["file_id"] != material["file_id"]:
+        raise HTTPException(409, "Оригинал лекции изменился. Запроси страницу заново.")
+    details.update(id=file_id, title=current["title"])
+    if mode == "visual":
+        jpeg = details.pop("jpeg")
+        return VisualPage(details, jpeg)
+    return details
 
 
 @tool("files.read")
@@ -493,7 +537,11 @@ async def mcp(request: Request):
         except HTTPException as e:
             result = {"isError": True, "content": [{"type": "text", "text": str(e.detail)}]}
         else:
-            result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
+            metadata = data.metadata if isinstance(data, VisualPage) else data
+            content = [{"type": "text", "text": json.dumps(metadata, ensure_ascii=False)}]
+            if isinstance(data, VisualPage):
+                content.append({"type": "image", "mimeType": "image/jpeg", "data": data.jpeg})
+            result = {"content": content}
         logger.info(
             "MCP client=%s tool=%s outcome=%s elapsed_ms=%d",
             grant["client"],
