@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uiboshki/main.dart';
@@ -146,15 +148,29 @@ void main() {
   });
 
   for (final fresh in [false, true]) {
-    testWidgets('«Ещё»: ИИ-помощники открываются, новый вид: $fresh', (t) async {
+    testWidgets('«Ещё»: AI-агент доступен на узком экране, новый вид: $fresh', (t) async {
       SharedPreferences.setMockInitialValues({'uib_toured': true, 'uib_look_fresh': fresh});
-      phone(t);
+      await loadFonts();
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 568);
+      addTearDown(t.view.reset);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
       final requests = <String>[];
+      final overview = {
+        'account': 'Студент',
+        'eligible': true,
+        'clients': [
+          {'id': 'claude', 'name': 'Claude', 'manual_ready': true},
+        ],
+        'mcp_url': 'https://example.test/mcp',
+        'connections': <Map<String, String>>[],
+        'history': [],
+      };
       final api = fakeApi(
         requests: requests,
         overrides: {
           'GET /api/meta': {'features': {'design2': true, 'design3': 'opt'}},
-          'GET /api/my-ai': {'account': 'Студент', 'eligible': true, 'clients': [], 'connections': [], 'history': []},
+          'GET /api/my-ai': overview,
         },
       );
       await t.pumpWidget(UiboApp(api: api, design2: true, look: Look(fresh: fresh)));
@@ -163,21 +179,94 @@ void main() {
       await settle(t);
       expect(find.byKey(const ValueKey('more:fresh')), fresh ? findsOneWidget : findsNothing);
       final entry = find.byKey(const Key('more:my-ai'));
-      await t.scrollUntilVisible(entry, 260, scrollable: find.byType(Scrollable).first);
-      expect(find.descendant(of: entry, matching: find.text('ИИ-помощники')), findsOneWidget);
-      final security = find.byKey(const Key('more:security'));
-      if (fresh) {
-        expect(t.getTopLeft(entry).dy, lessThan(t.getTopLeft(security).dy));
-      } else {
-        expect(t.getTopLeft(entry).dy, t.getTopLeft(security).dy);
-        expect(t.getTopLeft(entry).dx, lessThan(t.getTopLeft(security).dx));
-      }
-      await t.tap(entry);
+      await t.scrollUntilVisible(entry, 230, scrollable: find.byType(Scrollable).first);
       await settle(t);
+      final label = find.descendant(of: entry, matching: find.text('Подключить AI-агента'));
+      expect(label.hitTestable(), findsOneWidget);
+      final entryWidget = t.widget(entry);
+      final entryWidth = t.getSize(entry).width;
+      final appearance = find.byKey(const Key('more:theme'));
+      final security = find.byKey(const Key('more:security'));
+      expect(t.getTopLeft(appearance).dy, lessThan(t.getTopLeft(entry).dy));
+      expect(t.getTopLeft(entry).dy, lessThan(t.getTopLeft(security).dy));
 
+      await t.tap(entry.hitTestable());
+      await settle(t);
       expect(find.text(FitWords.glue('ИИ-помощники')), findsOneWidget);
       expect(find.text('Аккаунт: Студент'), findsOneWidget);
-      expect(requests, contains('GET /api/my-ai'));
+
+      final messenger = t.binding.defaultBinaryMessenger;
+      final copied = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      final launched = <String>[];
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      messenger.setMockMethodCallHandler(launcher, (call) async {
+        if (call.method == 'launch') launched.add((call.arguments as Map)['url'] as String);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+
+      await t.tap(find.text('Claude').hitTestable());
+      await settle(t);
+      final steps = [for (var i = 1; i <= 3; i++) find.textContaining(RegExp('^$i[.] '))];
+      expect(t.getTopLeft(steps[0]).dy, lessThan(t.getTopLeft(steps[1]).dy));
+      expect(t.getTopLeft(steps[1]).dy, lessThan(t.getTopLeft(steps[2]).dy));
+      final settings = find.widgetWithText(TextButton, 'Открыть настройки Claude');
+      await t.ensureVisible(settings);
+      await settle(t);
+      await t.tap(settings.hitTestable());
+      await settle(t);
+      expect(launched, ['https://claude.ai/plugins']);
+      for (final (action, message) in [
+        ('Скопировать адрес', 'Адрес скопирован'),
+        ('Скопировать Client ID', 'Client ID скопирован'),
+      ]) {
+        final button = find.widgetWithText(TextButton, action);
+        await t.ensureVisible(button);
+        await settle(t);
+        await t.tap(button.hitTestable());
+        await settle(t);
+        expect(find.text(message), findsOneWidget);
+        expect(
+          find.ancestor(
+            of: find.text(message),
+            matching: find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.liveRegion == true),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(copied, ['https://example.test/mcp', 'claude']);
+      await t.scrollUntilVisible(find.byTooltip('Назад'), -240, scrollable: find.byType(Scrollable).first);
+      await settle(t);
+
+      (overview['connections'] as List).add({'client': 'qwen', 'scopes': 'study.read'});
+      await t.tap(find.byTooltip('Назад').hitTestable());
+      await settle(t);
+      await t.scrollUntilVisible(entry, 200, scrollable: find.byType(Scrollable).first);
+      await settle(t);
+      expect(find.descendant(of: entry, matching: find.text('ИИ-помощники')), findsOneWidget);
+      expect(label, findsNothing);
+      expect(requests.where((request) => request == 'GET /api/my-ai'), hasLength(3));
+
+      // Проверяем ту же плитку отдельно от нижней панели и ачивок оболочки.
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      await t.pumpWidget(_wrap(Scaffold(body: Center(child: SizedBox(width: entryWidth, child: entryWidget)))));
+      expect(t.getSize(entry).width, entryWidth);
+      await settle(t);
+      expect(label.hitTestable(), findsOneWidget);
+      final paragraph = t.renderObject<RenderParagraph>(label);
+      expect(paragraph.didExceedMaxLines, isFalse);
+      final firstWord = paragraph.getBoxesForSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 'Подключить'.length),
+      );
+      expect(firstWord.map((box) => box.top).toSet(), hasLength(1));
+      expect(t.widget<Text>(label).style?.fontSize, 15);
+      expect(t.getTopLeft(label).dx, greaterThanOrEqualTo(0));
+      expect(t.getTopRight(label).dx, lessThanOrEqualTo(320));
     });
   }
 

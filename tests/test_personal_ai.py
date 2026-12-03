@@ -22,6 +22,7 @@ from webapp.routes import ai_connect, ai_tools
 from webapp.server import app
 
 CALLBACK = "https://provider.example/oauth/done"
+CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
 
 async def test_iphone_management_without_provider_configuration(db, monkeypatch):
@@ -38,9 +39,64 @@ async def test_iphone_management_without_provider_configuration(db, monkeypatch)
         data = r.json()
         assert data["account"] == "Студент" and not data["eligible"]
         assert {p["id"] for p in data["clients"]} == set(ai_connect.NAMES)
+        assert next(c for c in data["clients"] if c["id"] == "claude")["manual_ready"] is False
         assert data["connections"] == [] and data["history"] == []
         assert data["mcp_url"] == "https://www.uiboshki.ru/mcp"
         assert c.get("/.well-known/oauth-protected-resource/mcp").json()["resource"] == data["mcp_url"]
+
+
+@pytest.mark.parametrize("override", [
+    {"manual_ready": False}, {"manual_ready": "true"}, {"manual": "true"},
+    {"redirects": []}, {"redirects": [CLAUDE_CALLBACK + "/"]},
+    {"redirects": CLAUDE_CALLBACK}, {"secret": "fixture-only"},
+])
+def test_claude_guide_requires_opt_in_and_public_client(override):
+    cfg = {"manual": True, "manual_ready": True, "redirects": [CLAUDE_CALLBACK]}
+    assert not ai_connect._claude_manual_ready(cfg | override)
+
+
+async def test_claude_manual_connection_survives_hiding_guide_until_revoked(db, monkeypatch):
+    cfg = {"manual": True, "redirects": [CLAUDE_CALLBACK], "listing": "https://example.test/listing"}
+    monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222")
+    monkeypatch.setattr(ai_connect.deps, "WEBAPP_URL", "https://fixture.example/app")
+    await db.upsert_user(222, "student", "Студент")
+    await privacy.give(222, "pd", "test")
+    await db.add_deadline("Учебный пример", "Практика", "2099-03-15", None, 222)
+    headers = {"Authorization": "Bearer " + await create_session(222, "browser")}
+    verifier = "a" * 64
+    params = {
+        "client_id": "claude", "redirect_uri": CLAUDE_CALLBACK, "response_type": "code",
+        "scope": "study.read", "code_challenge_method": "S256",
+        "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("="),
+    }
+    with TestClient(app) as c:
+        def overview():
+            monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({"claude": cfg}))
+            return c.get("/api/v1/my-ai", headers=headers).json()
+
+        def guide(data):
+            return next(client for client in data["clients"] if client["id"] == "claude")["manual_ready"]
+
+        assert guide(overview()) is False
+        cfg["manual_ready"] = True
+        data = overview()
+        assert guide(data) is True and data["mcp_url"] == "https://fixture.example/mcp"
+        assert c.get("/ai/authorize", params=params, follow_redirects=False).status_code == 307
+        accepted = c.post("/api/v1/my-ai/consent", json={"params": params, "scopes": ["study.read"]}, headers=headers)
+        dest = urlsplit(accepted.json()["redirect"])
+        assert dest._replace(query="").geturl() == CLAUDE_CALLBACK
+        tokens = c.post("/ai/token", data={
+            "grant_type": "authorization_code", "client_id": "claude", "redirect_uri": CLAUDE_CALLBACK,
+            "code": parse_qs(dest.query)["code"][0], "code_verifier": verifier,
+        }).json()
+        assert tokens["scope"] == "study.read"
+        cfg["manual_ready"] = False
+        data = overview()
+        assert guide(data) is False and data["connections"][0]["client"] == "claude"
+        assert call(c, tokens, "find_deadlines", query="Практика")[0]["due_date"] == "2099-03-15"
+        assert c.delete("/api/v1/my-ai/claude", headers=headers).is_success
+        assert rpc(c, tokens, "tools/call", {"name": "find_deadlines", "arguments": {}}).status_code == 401
+        assert overview()["connections"] == []
 
 
 async def test_chatgpt_discovers_issuer_and_uses_registered_stable_callback(db, monkeypatch):

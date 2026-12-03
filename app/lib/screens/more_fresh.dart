@@ -54,7 +54,9 @@ class _FreshMore extends StatefulWidget {
 
   /// Ответ /me: пришёл новый (потянул экран вниз) — остальное тоже заново.
   final Map<String, dynamic> me;
-  const _FreshMore({required this.screen, required this.me});
+  final bool canConnectAi;
+  final VoidCallback openAi;
+  const _FreshMore({required this.screen, required this.me, required this.canConnectAi, required this.openAi});
 
   @override
   State<_FreshMore> createState() => _FreshMoreState();
@@ -408,8 +410,9 @@ class _FreshMoreState extends State<_FreshMore> {
             _FreshRow(
               key: const Key('more:my-ai'),
               icon: Icons.link,
-              title: MyAiScreen.title,
-              onTap: () => _push(MyAiScreen(api: _api)),
+              title: widget.canConnectAi ? _AiEntryOverview.connectTitle : MyAiScreen.title,
+              compactHorizontal: widget.canConnectAi,
+              onTap: widget.openAi,
             ),
             _FreshRow(
               key: const Key('more:security'),
@@ -490,6 +493,7 @@ class _FreshRow extends StatelessWidget {
   final String title;
   final String? sub;
   final Color? subColor;
+  final bool compactHorizontal;
 
   /// null — строка не нажимается (запрос уже отправлен).
   final VoidCallback? onTap;
@@ -502,6 +506,7 @@ class _FreshRow extends StatelessWidget {
     required this.title,
     this.sub,
     this.subColor,
+    this.compactHorizontal = false,
     required this.onTap,
     this.danger = false,
   });
@@ -511,6 +516,7 @@ class _FreshRow extends StatelessWidget {
     final s = AppStyle.of(context);
     final p = s.p;
     final tone = danger ? p.danger : p.accent;
+    final compact = compactHorizontal && MediaQuery.sizeOf(context).width <= 360;
     return InkWell(
       onTap: onTap == null
           ? null
@@ -521,7 +527,9 @@ class _FreshRow extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 60),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(Space.l, Space.m, Space.m, Space.m),
+          padding: EdgeInsets.fromLTRB(
+            compact ? Space.s : Space.l, Space.m, compact ? Space.s : Space.m, Space.m,
+          ),
           child: Row(
             children: [
               Container(
@@ -533,7 +541,7 @@ class _FreshRow extends StatelessWidget {
                 ),
                 child: Icon(icon, size: 20, color: tone),
               ),
-              const SizedBox(width: Space.m),
+              SizedBox(width: compact ? Space.xs : Space.m),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

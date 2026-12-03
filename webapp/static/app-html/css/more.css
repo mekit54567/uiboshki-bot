@@ -28,6 +28,12 @@
 .mr-set.wide { flex-direction: row; align-items: center; gap: var(--m); }
 .mr-st { --sz: 15px; white-space: nowrap; }
 .mr-set .mr-st { white-space: normal; }
+.mr-pair:has([data-act="myAI"]) { flex-wrap: wrap; }
+.mr-pair:has([data-act="myAI"]) > button { min-width: min-content; max-width: 100%; }
+[data-act="myAI"] .mf-t { overflow-wrap: anywhere; }
+@media (max-width: 360px) {
+  .mf-row[data-act="myAI"] { padding-inline: var(--l) var(--s); gap: var(--xs); }
+}
 .mr-mrow { display: flex; align-items: center; gap: var(--m); padding: var(--m) var(--l); width: 100%; text-align: left; }
 button.mr-mrow:active { background: color-mix(in srgb, var(--text) 5%, transparent); }
 .mr-choice { flex: 1; padding: var(--m) 0; border-radius: var(--r-chip); background: var(--line); color: var(--text);

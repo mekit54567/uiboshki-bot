@@ -34,6 +34,17 @@ def clients():
     return json.loads(os.getenv("PERSONAL_AI_CLIENTS") or "{}")
 
 
+def _claude_manual_ready(cfg):
+    redirects = cfg.get("redirects")
+    return (
+        cfg.get("manual_ready") is True
+        and cfg.get("manual") is True
+        and cfg.get("secret", "") == ""
+        and isinstance(redirects, list)
+        and "https://claude.ai/api/mcp/auth_callback" in redirects
+    )
+
+
 def promo_start():
     return int(os.getenv("PERSONAL_AI_LAUNCH_AT") or 0)
 
@@ -218,6 +229,7 @@ async def manage(user: dict = CurrentUser):
                 "id": k,
                 "name": v,
                 "manual": config.get(k, {}).get("manual", False),
+                **({"manual_ready": _claude_manual_ready(config.get(k, {}))} if k == "claude" else {}),
                 "url": config.get(k, {}).get("listing"),
                 "details": config.get(k, {}).get("details", "Подключение проходит проверку"),
             }

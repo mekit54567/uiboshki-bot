@@ -69,14 +69,16 @@ class MoreScreen extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _AiEntryOverview(api: api, builder: _build);
+
+  Widget _build(BuildContext context, bool canConnectAi, VoidCallback openAi) {
     final s = AppStyle.of(context);
     final p = s.p;
     if (s.fresh) {
       return Loader<Map<String, dynamic>>(
         load: () async => Map<String, dynamic>.from(await api.get('/me')),
         onUnauthorized: onUnauthorized,
-        builder: (context, me, _) => _FreshMore(screen: this, me: me),
+        builder: (context, me, _) => _FreshMore(screen: this, me: me, canConnectAi: canConnectAi, openAi: openAi),
       );
     }
     return Loader<Map<String, dynamic>>(
@@ -128,10 +130,9 @@ class MoreScreen extends StatelessWidget {
                     _TileItem(
                       key: const Key('more:my-ai'),
                       icon: Icons.link,
-                      title: MyAiScreen.title,
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => MyAiScreen(api: api)),
-                      ),
+                      title: canConnectAi ? _AiEntryOverview.connectTitle : MyAiScreen.title,
+                      onTap: openAi,
+                      fullWidth: canConnectAi,
                     ),
                     _TileItem(
                       key: const Key('more:security'),
@@ -722,15 +723,95 @@ class _IconBox extends StatelessWidget {
   }
 }
 
+class _AiEntryOverview extends StatefulWidget {
+  static const connectTitle = 'Подключить AI-агента';
+
+  final Api api;
+  final Widget Function(BuildContext, bool, VoidCallback) builder;
+  const _AiEntryOverview({required this.api, required this.builder});
+
+  @override
+  State<_AiEntryOverview> createState() => _AiEntryOverviewState();
+}
+
+class _AiEntryOverviewState extends State<_AiEntryOverview> with WidgetsBindingObserver {
+  late String? _token = widget.api.token;
+  late Future<bool> _canConnect = _load();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didUpdateWidget(_AiEntryOverview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.api, widget.api) || _token != widget.api.token) _refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  void _refresh() {
+    setState(() {
+      _token = widget.api.token;
+      _canConnect = _load();
+    });
+  }
+
+  Future<bool> _load() async {
+    final api = widget.api;
+    final token = api.token;
+    if (token == null) return false;
+    try {
+      final data = await api.get('/my-ai');
+      return api.token == token && MyAiScreen.canStartConnection(data);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _open() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => MyAiScreen(api: widget.api)));
+    if (mounted) _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<bool>(
+    future: _canConnect,
+    builder: (context, snap) => widget.builder(
+      context,
+      _token == widget.api.token && snap.connectionState == ConnectionState.done && snap.data == true,
+      _open,
+    ),
+  );
+}
+
 class _TileItem {
   final Key key;
   final IconData icon;
   final String title;
   final VoidCallback? onTap;
-  const _TileItem({required this.key, required this.icon, required this.title, required this.onTap});
+  final bool fullWidth;
+  const _TileItem({
+    required this.key,
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.fullWidth = false,
+  });
 }
 
-/// Настройки плитками по две; нечётная последняя — во всю ширину строкой.
+/// Настройки плитками по две; длинное действие и непарные плитки идут строкой.
 class _TileGrid extends StatelessWidget {
   final List<_TileItem> items;
   const _TileGrid({required this.items});
@@ -743,7 +824,7 @@ class _TileGrid extends StatelessWidget {
   TextStyle _fit(BuildContext context, TextStyle style, double width) {
     final scaler = MediaQuery.textScalerOf(context);
     var widest = 0.0;
-    for (final it in items) {
+    for (final it in items.where((item) => !item.fullWidth)) {
       for (final w in it.title.split(' ')) {
         final tp = TextPainter(
           text: TextSpan(text: w, style: style),
@@ -763,27 +844,31 @@ class _TileGrid extends StatelessWidget {
       // Text добавляет к стилю тему (интервал букв) — меряем тем же, что рисуем
       final base = DefaultTextStyle.of(context).style.merge(AppStyle.of(context).body(15, weight: FontWeight.w600));
       final style = _fit(context, base, (box.maxWidth - _gap) / 2 - 2 * Space.m - 2);
+      final rows = <List<_TileItem>>[];
+      for (final item in items) {
+        if (!item.fullWidth && rows.isNotEmpty && rows.last.length == 1 && !rows.last.first.fullWidth) {
+          rows.last.add(item);
+        } else {
+          rows.add([item]);
+        }
+      }
       return Column(
         children: [
-          for (var i = 0; i < items.length; i += 2)
+          for (final (index, row) in rows.indexed)
             Padding(
-              padding: EdgeInsets.only(top: i == 0 ? 0 : _gap),
-              child: i + 1 < items.length
+              padding: EdgeInsets.only(top: index == 0 ? 0 : _gap),
+              child: row.length == 2
                   ? IntrinsicHeight(
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(
-                            child: _SettingTile(item: items[i], style: style),
-                          ),
+                          Expanded(child: _SettingTile(item: row.first, style: style)),
                           const SizedBox(width: _gap),
-                          Expanded(
-                            child: _SettingTile(item: items[i + 1], style: style),
-                          ),
+                          Expanded(child: _SettingTile(item: row.last, style: style)),
                         ],
                       ),
                     )
-                  : _SettingTile(item: items[i], style: style, wide: true),
+                  : _SettingTile(item: row.first, style: row.first.fullWidth ? base : style, wide: true),
             ),
         ],
       );
