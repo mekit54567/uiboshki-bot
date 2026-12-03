@@ -153,3 +153,7 @@ summary.my-ai-client-heading { cursor: pointer; list-style: none; }
   padding-inline: max(0px, calc(env(safe-area-inset-left) - var(--m)))
     max(0px, calc(env(safe-area-inset-right) - var(--m)));
 }
+
+.my-ai-title-word { white-space: nowrap; }
+.my-ai h1:has(.my-ai-title-word) { overflow-wrap: anywhere; }
+.my-ai-title-word { font-size: min(1em, 20vw); }

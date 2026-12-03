@@ -66,13 +66,14 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     Array.from(root.querySelectorAll("details[data-client][open]"), row => row.dataset.client)
   );
   root.replaceChildren();
-  const heading = add("h1", params ? "Подключение помощника" : "Подключение AI-агента");
+  const heading = add("h1", params ? "Подключение помощника" : "Подключение ");
+  if (!params) add("span", "AI-агента", heading).className = "my-ai-title-word";
   heading.classList.add("ttl");
   if (!params) {
     add("p", "Подключи свой ИИ, чтобы спрашивать о расписании, дедлайнах и баллах. Ты выбираешь, что ему доступно.").className = "bd mut my-ai-intro";
   }
   function showLogin() {
-    heading.textContent = params ? "Подключение помощника" : "Подключение AI-агента";
+    if (params) heading.textContent = "Подключение помощника";
     root.replaceChildren(heading);
     add("p", "Вход устарел — войди снова.");
     const login = link("Войти в Капибару в соседней вкладке", "/app");
