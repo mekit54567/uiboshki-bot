@@ -532,16 +532,17 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
       const i = actions.indexOf('myAI');
       return actions[i - 1] === 'look' && actions[i + 1] === 'security';
     }""")
-    page.locator('[data-act="look"]:visible').click()
-    reference = page.locator(".backrow button:visible").last
-    icon_style = "el => [el.firstElementChild.textContent, getComputedStyle(el.firstElementChild).color]"
-    appearance_icon = reference.evaluate(icon_style)
-    reference.click()
     if width == 320:
         assert_model_entry_fits_at_double_font(entry)
     entry.focus()
     entry.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
     capture(page, f"settings-{width}-{theme}-{"fresh" if fresh else "classic"}")
+    page.locator('[data-act="look"]:visible').click()
+    reference = page.locator(".backrow button:visible").last
+    icon_style = "el => [el.firstElementChild.textContent, getComputedStyle(el.firstElementChild).color]"
+    appearance_icon = reference.evaluate(icon_style)
+    reference.click()
+    reference.wait_for(state="hidden")
     entry.click()
     page.wait_for_url(origin + "/my-ai/")
     page.get_by_role("heading", level=1, name="Подключение AI-агента").wait_for()
