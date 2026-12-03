@@ -176,36 +176,51 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     cancel.onclick = () => finish([], cancel);
     return;
   }
-  for (const p of data.clients) {
-    const grant = data.connections.find(g=>g.client === p.id);
-    const address = p.manual && data.mcp_url;
-    const configured = address || p.url;
-    const status = !data.eligible ? "Доступ пока закрыт"
+  const publicClients = [{ id: "chatgpt", name: "ChatGPT" }, { id: "claude", name: "Claude" }];
+  const byClient = new Map(data.clients.map(client => [client.id, client]));
+  const byGrant = new Map(data.connections.map(grant => [grant.client, grant]));
+  let focusTarget = heading;
+
+  function renderClient(p, grant, parent = root) {
+    const chatgpt = p.id === "chatgpt";
+    const address = chatgpt && p.manual === true && data.mcp_url?.trim();
+    const listing = chatgpt && p.url?.trim();
+    const configured = address || listing;
+    const pending = p.id === "claude" && !grant;
+    const status = pending ? "Проверяем подключение"
+      : chatgpt && !data.eligible ? "Доступ пока закрыт"
       : grant ? "Подключено" : configured ? "Можно подключить" : "Подключение готовится";
 
-    const card = add("details", "");
+    const card = add(pending ? "div" : "details", "", parent);
     card.classList.add("my-ai-client");
     card.dataset.client = p.id;
-    card.open = expanded.has(p.id);
-    const summary = add("summary","",card);
+    const summary = add(pending ? "div" : "summary", "", card);
+    summary.className = "my-ai-client-heading";
     add("strong",p.name,summary);
     add("small"," " + status,summary);
-    if (p.id === focusClient) summary.focus();
+    if (p.id === focusClient) {
+      if (pending) summary.tabIndex = -1;
+      focusTarget = summary;
+    }
+    if (pending) return;
+    card.open = expanded.has(p.id);
 
-    const row = add("div","",card);
-    if (!data.eligible) add("p","Подключение ещё не открыто для этого аккаунта.",row);
-    else if (!configured && !grant) add("p","Настройка этого сервиса ещё не завершена.",row);
-    if (p.details && p.details !== "Подключение проходит проверку") add("p",p.details,row);
+    const row = add("div", "", card);
+    row.className = "my-ai-client-body";
+    if (chatgpt && !data.eligible) add("p","Подключение ещё не открыто для этого аккаунта.",row);
+    else if (chatgpt && !configured && !grant) add("p","Настройка этого сервиса ещё не завершена.",row);
+    if (chatgpt && p.details && p.details !== "Подключение проходит проверку") add("p",p.details,row);
     if (grant) {
-      add("p", "Выданные права: " + grant.scopes.split(" ").map(s => rights[s]).filter(Boolean).join(" · "), row);
+      const connectionPath = "/my-ai/" + encodeURIComponent(p.id);
+      add("p", "Выданные права: " + grant.scopes.split(" ").filter(Boolean).map(s => rights[s] || s).join(" · "), row);
       if (grant.last_used) add("p","Последнее обращение: "+new Date(grant.last_used*1000).toLocaleString("ru-RU"),row);
       for (const scope of grant.scopes.split(" ").filter(s=>s.endsWith(".write")))
-        button("Отключить: "+rights[scope],async()=>{
-          await api("/my-ai/"+p.id+"?remove_scope="+scope,"DELETE"); await reload(p.id);
+        button("Отключить: " + (rights[scope] || scope), async()=>{
+          await api(connectionPath + "?remove_scope=" + scope, "DELETE"); await reload(p.id);
         },row);
-      button("Отозвать подключение",async()=>{await api("/my-ai/"+p.id,"DELETE"); await reload(p.id);},row);
+      button("Отозвать подключение",async()=>{await api(connectionPath, "DELETE"); await reload(p.id);},row);
     }
-    if (data.eligible && address && p.id === "chatgpt") {
+    if (data.eligible && address) {
       const guide = grant ? add("details", "", row) : row;
       if (grant) add("summary", "Как подключить ещё раз", guide);
       const steps = add("ol", "", guide);
@@ -217,11 +232,25 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       copyAddress(address, second);
       add("li", "Когда ChatGPT попросит подключиться, войди в Капибару и выбери, что ему разрешить.", steps);
       link("Справка OpenAI", "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt", guide);
-    } else if (data.eligible && address) {
-      add("p", "Укажи этот адрес в настройках удалённого MCP. Если помощник запрашивает Client ID, введи " + p.id + ".", row);
-      copyAddress(address, row);
     }
-    if (data.eligible && p.url) link(grant ? "Открыть ИИ" : "Подключить",p.url,row);
+    if (data.eligible && listing) link(grant ? "Открыть ИИ" : "Подключить", listing, row);
+  }
+
+  for (const client of publicClients) {
+    renderClient(byClient.get(client.id) || client, byGrant.get(client.id));
+  }
+  add("p", "Тестируем доступ к другим моделям").className = "my-ai-model-note";
+  const legacyGrants = data.connections.filter(grant => !publicClients.some(client => client.id === grant.client));
+  if (legacyGrants.length) {
+    const issued = add("section", "");
+    add("h2", "Выданный доступ", issued);
+    for (const grant of legacyGrants) {
+      renderClient(byClient.get(grant.client) || { id: grant.client, name: grant.client }, grant, issued);
+    }
+  }
+  if (focusClient) {
+    if (focusTarget === heading) heading.tabIndex = -1;
+    focusTarget.focus();
   }
   if (data.history.length) add("h2","Последние действия");
   for (const item of data.history)

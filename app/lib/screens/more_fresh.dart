@@ -54,7 +54,9 @@ class _FreshMore extends StatefulWidget {
 
   /// Ответ /me: пришёл новый (потянул экран вниз) — остальное тоже заново.
   final Map<String, dynamic> me;
-  const _FreshMore({required this.screen, required this.me});
+  final bool canConnectAi;
+  final VoidCallback openAi;
+  const _FreshMore({required this.screen, required this.me, required this.canConnectAi, required this.openAi});
 
   @override
   State<_FreshMore> createState() => _FreshMoreState();
@@ -408,8 +410,8 @@ class _FreshMoreState extends State<_FreshMore> {
             _FreshRow(
               key: const Key('more:my-ai'),
               icon: Icons.link,
-              title: MyAiScreen.title,
-              onTap: () => _push(MyAiScreen(api: _api)),
+              title: widget.canConnectAi ? _AiEntryOverview.connectTitle : MyAiScreen.title,
+              onTap: widget.openAi,
             ),
             _FreshRow(
               key: const Key('more:security'),

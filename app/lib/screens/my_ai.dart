@@ -11,6 +11,20 @@ import 'files.dart' show BackRow;
 class MyAiScreen extends StatefulWidget {
   static const title = 'ИИ-помощники';
 
+  static bool canStartChatGpt(dynamic overview) {
+    if (overview is! Map || overview['eligible'] != true) return false;
+    final grants = overview['connections'];
+    final clients = overview['clients'];
+    if (grants is! List || grants.isNotEmpty || clients is! List) return false;
+    return clients.whereType<Map>().any(
+      (client) =>
+          client['id'] == 'chatgpt' &&
+          (_address(client['url']) != null || client['manual'] == true && _address(overview['mcp_url']) != null),
+    );
+  }
+
+  static String? _address(dynamic value) => value is String && value.trim().isNotEmpty ? value : null;
+
   final Api api;
   const MyAiScreen({super.key, required this.api});
 
@@ -21,6 +35,14 @@ class MyAiScreen extends StatefulWidget {
 class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   late Future<dynamic> _data;
   String? _busy;
+  static const selectableClients = ['chatgpt', 'claude'];
+  static const clientNames = {
+    'chatgpt': 'ChatGPT',
+    'claude': 'Claude',
+    'gemini': 'Gemini',
+    'qwen': 'Qwen',
+    'kimi': 'Kimi',
+  };
   static const rights = {
     'study.read': 'Учебные данные',
     'files.read': 'Файлы и лекции',
@@ -111,7 +133,11 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
 
   Widget _connections(BuildContext context, Map data) {
     final s = AppStyle.of(context);
-    final grants = {for (final g in data['connections']) g['client']: g};
+    final clients = {for (final client in data['clients'] as List) client['id'] as String: client as Map};
+    final grants = {for (final grant in data['connections'] as List) grant['client'] as String: grant as Map};
+    final otherGrants = grants.keys.where((id) => !selectableClients.contains(id)).toList();
+    final eligible = data['eligible'] == true;
+    final mcpUrl = MyAiScreen._address(data['mcp_url']);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Space.l),
       child: Column(
@@ -124,12 +150,21 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
           ),
           const SizedBox(height: Space.m),
           Text('Аккаунт: ${data['account']}', style: s.body(15, color: s.p.muted)),
-          if (data['eligible'] != true) const Text('Подключение сейчас недоступно.'),
+          if (!eligible) const Text('Подключение сейчас недоступно.'),
           if (data['promo_end'] != null && data['promo_end'] * 1000 > DateTime.now().millisecondsSinceEpoch)
             Text('Общий период доступа до ${date(data['promo_end'])}'),
-          for (final p in data['clients']) ...[
+          for (final id in selectableClients) ...[
             const SizedBox(height: Space.m),
-            _clientTile(context, p, grants[p['id']], eligible: data['eligible'] == true, mcpUrl: data['mcp_url']),
+            _clientTile(context, id, clients[id], grants[id], eligible: eligible, mcpUrl: mcpUrl),
+          ],
+          const SizedBox(height: Space.m),
+          Text('Тестируем доступ к другим моделям', style: s.body(15, color: s.p.muted)),
+          if (otherGrants.isNotEmpty) ...[
+            const Section('Выданный доступ'),
+            for (final id in otherGrants) ...[
+              _clientTile(context, id, clients[id], grants[id]),
+              const SizedBox(height: Space.m),
+            ],
           ],
           if ((data['history'] as List).isNotEmpty) const Section('Последние действия'),
           for (final h in data['history'])
@@ -149,14 +184,22 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     }
   }
 
-  Widget _clientTile(BuildContext context, Map client, Map? grant, {required bool eligible, String? mcpUrl}) {
+  Widget _clientTile(BuildContext context, String id, Map? client, Map? grant, {bool eligible = false, String? mcpUrl}) {
     final s = AppStyle.of(context);
-    final id = client['id'] as String;
-    final url = client['url'] as String?;
-    final address = client['manual'] == true ? mcpUrl : null;
+    final allowsSetup = id == 'chatgpt';
+    final url = allowsSetup ? MyAiScreen._address(client?['url']) : null;
+    final address = allowsSetup && client?['manual'] == true ? mcpUrl : null;
     final configured = address != null || url != null;
-    final reconnect = id == 'chatgpt' && grant != null;
-    final status = !eligible
+    final title = Text(client?['name'] ?? clientNames[id] ?? id, style: s.name(18));
+    if (!allowsSetup && grant == null) {
+      return Tile(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [title, Text('Проверяем подключение', style: s.body(15, color: s.p.muted))],
+        ),
+      );
+    }
+    final status = allowsSetup && !eligible
         ? 'Доступ пока закрыт'
         : grant != null
         ? 'Подключено'
@@ -171,19 +214,21 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
         childrenPadding: const EdgeInsets.fromLTRB(Space.l, 0, Space.l, Space.l),
         shape: const Border(),
         collapsedShape: const Border(),
-        title: Text(client['name'], style: s.name(18)),
+        title: title,
         subtitle: Text(status, style: s.body(15, color: s.p.muted)),
         iconColor: s.p.muted,
         collapsedIconColor: s.p.muted,
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (!eligible)
-            Text('Подключение ещё не открыто для этого аккаунта.', style: s.body(15))
-          else if (!configured && grant == null)
-            Text('Настройка этого сервиса ещё не завершена.', style: s.body(15)),
-          if (client['details'] case final String details when details != 'Подключение проходит проверку')
-            Text(details, style: s.body(15)),
-          if (eligible && address != null && !reconnect) ..._manualSetup(context, id, address, showHeading: true),
+          if (allowsSetup) ...[
+            if (!eligible)
+              Text('Подключение ещё не открыто для этого аккаунта.', style: s.body(15))
+            else if (!configured && grant == null)
+              Text('Настройка этого сервиса ещё не завершена.', style: s.body(15)),
+            if (client?['details'] case final String details when details != 'Подключение проходит проверку')
+              Text(details, style: s.body(15)),
+          ],
+          if (eligible && address != null && grant == null) ..._manualSetup(context, address, showHeading: true),
           if (eligible && url != null)
             TextButton(onPressed: () => _openLink(url), child: Text(grant != null ? 'Открыть ИИ' : 'Подключить')),
           if (grant != null) ...[
@@ -198,7 +243,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
                 Text(rights[scope] ?? scope),
             TextButton(onPressed: _busy == null ? () => _revoke(id) : null, child: const Text('Отозвать подключение')),
           ],
-          if (eligible && address != null && reconnect)
+          if (eligible && address != null && grant != null)
             ExpansionTile(
               key: const PageStorageKey('my-ai:chatgpt-reconnect'),
               tilePadding: EdgeInsets.zero,
@@ -206,33 +251,28 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
               collapsedShape: const Border(),
               expandedCrossAxisAlignment: CrossAxisAlignment.start,
               title: Text('Как подключить ещё раз', style: s.body(15, weight: FontWeight.w600)),
-              children: _manualSetup(context, id, address, showHeading: false),
+              children: _manualSetup(context, address, showHeading: false),
             ),
         ],
       ),
     );
   }
 
-  List<Widget> _manualSetup(BuildContext context, String id, String address, {required bool showHeading}) => [
-    if (id == 'chatgpt') ...[
-      if (showHeading) ...[
-        Text('Как подключить в веб-версии ChatGPT', style: AppStyle.of(context).name(16)),
-        const SizedBox(height: Space.s),
-      ],
-      const Text(
-        '1. Открой плагины ChatGPT в браузере. Нажми «Добавить» и выбери '
-        '«Добавить пользовательский сервер MCP».',
-      ),
-      TextButton(
-        onPressed: () => _openLink('https://chatgpt.com/plugins'),
-        child: const Text('Открыть плагины ChatGPT'),
-      ),
-      const Text('2. Скопируй адрес ниже. Назови плагин «Капибара», вставь адрес, выбери OAuth и создай плагин.'),
-    ] else ...[
-      const Text('В настройках удалённого MCP укажи адрес сервера.'),
-      Text('Если сервис запрашивает Client ID, введи $id.'),
+  List<Widget> _manualSetup(BuildContext context, String address, {required bool showHeading}) => [
+    if (showHeading) ...[
+      Text('Как подключить в веб-версии ChatGPT', style: AppStyle.of(context).name(16)),
+      const SizedBox(height: Space.s),
     ],
-    SelectableText(address, key: PageStorageKey('my-ai-address:$id')),
+    const Text(
+      '1. Открой плагины ChatGPT в браузере. Нажми «Добавить» и выбери '
+      '«Добавить пользовательский сервер MCP».',
+    ),
+    TextButton(
+      onPressed: () => _openLink('https://chatgpt.com/plugins'),
+      child: const Text('Открыть плагины ChatGPT'),
+    ),
+    const Text('2. Скопируй адрес ниже. Назови плагин «Капибара», вставь адрес, выбери OAuth и создай плагин.'),
+    SelectableText(address, key: const PageStorageKey('my-ai-address:chatgpt')),
     TextButton(
       onPressed: () async {
         await Clipboard.setData(ClipboardData(text: address));
@@ -240,13 +280,11 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
       },
       child: const Text('Скопировать адрес'),
     ),
-    if (id == 'chatgpt') ...[
-      const Text('3. Когда ChatGPT попросит подключиться, войди в Капибару и выбери, что ему разрешить.'),
-      TextButton(
-        onPressed: () =>
-            _openLink('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'),
-        child: const Text('Справка OpenAI'),
-      ),
-    ],
+    const Text('3. Когда ChatGPT попросит подключиться, войди в Капибару и выбери, что ему разрешить.'),
+    TextButton(
+      onPressed: () =>
+          _openLink('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'),
+      child: const Text('Справка OpenAI'),
+    ),
   ];
 }

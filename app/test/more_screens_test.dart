@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uiboshki/main.dart';
@@ -146,15 +147,29 @@ void main() {
   });
 
   for (final fresh in [false, true]) {
-    testWidgets('«Ещё»: ИИ-помощники открываются, новый вид: $fresh', (t) async {
+    testWidgets('«Ещё»: AI-агент доступен на узком экране, новый вид: $fresh', (t) async {
       SharedPreferences.setMockInitialValues({'uib_toured': true, 'uib_look_fresh': fresh});
-      phone(t);
+      await loadFonts();
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 568);
+      addTearDown(t.view.reset);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
       final requests = <String>[];
+      final overview = {
+        'account': 'Студент',
+        'eligible': true,
+        'clients': [
+          {'id': 'chatgpt', 'name': 'ChatGPT', 'manual': true},
+        ],
+        'mcp_url': 'https://example.test/mcp',
+        'connections': <Map<String, String>>[],
+        'history': [],
+      };
       final api = fakeApi(
         requests: requests,
         overrides: {
           'GET /api/meta': {'features': {'design2': true, 'design3': 'opt'}},
-          'GET /api/my-ai': {'account': 'Студент', 'eligible': true, 'clients': [], 'connections': [], 'history': []},
+          'GET /api/my-ai': overview,
         },
       );
       await t.pumpWidget(UiboApp(api: api, design2: true, look: Look(fresh: fresh)));
@@ -163,21 +178,40 @@ void main() {
       await settle(t);
       expect(find.byKey(const ValueKey('more:fresh')), fresh ? findsOneWidget : findsNothing);
       final entry = find.byKey(const Key('more:my-ai'));
-      await t.scrollUntilVisible(entry, 260, scrollable: find.byType(Scrollable).first);
-      expect(find.descendant(of: entry, matching: find.text('ИИ-помощники')), findsOneWidget);
-      final security = find.byKey(const Key('more:security'));
-      if (fresh) {
-        expect(t.getTopLeft(entry).dy, lessThan(t.getTopLeft(security).dy));
-      } else {
-        expect(t.getTopLeft(entry).dy, t.getTopLeft(security).dy);
-        expect(t.getTopLeft(entry).dx, lessThan(t.getTopLeft(security).dx));
-      }
-      await t.tap(entry);
+      await t.scrollUntilVisible(entry, 230, scrollable: find.byType(Scrollable).first);
       await settle(t);
+      final label = find.descendant(of: entry, matching: find.text('Подключить AI-агента'));
+      expect(label.hitTestable(), findsOneWidget);
+      final entryWidget = t.widget(entry);
+      final appearance = find.byKey(const Key('more:theme'));
+      final security = find.byKey(const Key('more:security'));
+      expect(t.getTopLeft(appearance).dy, lessThan(t.getTopLeft(entry).dy));
+      expect(t.getTopLeft(entry).dy, lessThan(t.getTopLeft(security).dy));
 
+      await t.tap(entry.hitTestable());
+      await settle(t);
       expect(find.text(FitWords.glue('ИИ-помощники')), findsOneWidget);
       expect(find.text('Аккаунт: Студент'), findsOneWidget);
-      expect(requests, contains('GET /api/my-ai'));
+
+      (overview['connections'] as List).add({'client': 'qwen', 'scopes': 'study.read'});
+      await t.tap(find.byTooltip('Назад').hitTestable());
+      await settle(t);
+      await t.scrollUntilVisible(entry, 200, scrollable: find.byType(Scrollable).first);
+      await settle(t);
+      expect(find.descendant(of: entry, matching: find.text('ИИ-помощники')), findsOneWidget);
+      expect(label, findsNothing);
+      expect(requests.where((request) => request == 'GET /api/my-ai'), hasLength(3));
+
+      // Проверяем ту же плитку отдельно от нижней панели и ачивок оболочки.
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      await t.pumpWidget(_wrap(Scaffold(body: Center(child: entryWidget))));
+      await settle(t);
+      expect(label.hitTestable(), findsOneWidget);
+      final paragraph = t.renderObject<RenderParagraph>(label);
+      expect(paragraph.didExceedMaxLines, isFalse);
+      expect(t.widget<Text>(label).style?.fontSize, 15);
+      expect(t.getTopLeft(label).dx, greaterThanOrEqualTo(0));
+      expect(t.getTopRight(label).dx, lessThanOrEqualTo(320));
     });
   }
 

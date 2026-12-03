@@ -3,12 +3,18 @@
 
 // ── Меню «Ещё» ────────────────────────────────────────────────────────────
 
+const refreshMyAiEntry = makeMyAiEntryRefresh(
+  () => api("/api/v1/my-ai", { timeout: 8000 }),
+  label => { document.getElementById("more-my-ai").textContent = label; }
+);
+
 function toggleMore(show) {
   const menu = document.getElementById("more-menu");
   const open = show === undefined ? !menu.classList.contains("open") : show;
   menu.classList.toggle("open", open);
   document.getElementById("more-btn").classList.toggle("open", open);
   if (open) {
+    refreshMyAiEntry();
     // каскад плиток при открытии (дизайн-ревью, п. 18): номер плитки — задержка в app.css
     menu.querySelectorAll(".more-grid button").forEach((b, i) => b.style.setProperty("--i", i));
     syncNavHeight(); haptic(); loadSdoStatus();

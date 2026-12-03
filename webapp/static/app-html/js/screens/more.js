@@ -223,7 +223,12 @@ function mrAchTotal() { return Array.isArray(window.ACHIEVEMENTS) ? window.ACHIE
 Screens.more = {
   mount(body, screen) {
     const st = { me: null, error: null, points: null, pointsFailed: false, pointsBusy: false, rating: undefined,
-      links: {}, plus: false, donate: false, optPending: [], optAnswers: {}, adminNote: null, notify: null };
+      links: {}, plus: false, donate: false, optPending: [], optAnswers: {}, adminNote: null, notify: null, aiLabel: "ИИ-помощники" };
+    const refreshAiEntry = makeMyAiEntryRefresh(() => Api._req("GET", "/my-ai"), label => {
+      st.aiLabel = label;
+      const title = body.querySelector('[data-act="myAI"] :is(.mr-st, .mf-t)');
+      if (title) title.textContent = label;
+    });
 
     // ── баллы: грузятся сами по себе, СДО не отвечает — остальной экран работает ──
     const fetchPoints = async () => {
@@ -321,7 +326,7 @@ Screens.more = {
       ${icon("chevron_right", "", "color:var(--muted)")}</button></div>`;
     const tiles = () => {
       const items = [["notify", "notifications_none", "", "Уведомления"], ["look", "palette", "o", Theme.design2 ? "Оформление" : "Тема и шрифт"],
-        ["myAI", "chat", "o", "ИИ-помощники"], ["security", "shield", "o", "Безопасность"], ["calendar", "event_available", "o", "Календарь"], ["group", "swap_horiz", "", "Группа"]];
+        ["myAI", "chat", "o", st.aiLabel], ["security", "shield", "o", "Безопасность"], ["calendar", "event_available", "o", "Календарь"], ["group", "swap_horiz", "", "Группа"]];
       if (mrNewsLinks(st.links).length) items.push(["links", "forum", "o", "Новости и связь"]);
       if (st.plus) items.push(["plus", "workspace_premium", "o", "Капибара+"]);
       let out = "";
@@ -418,7 +423,7 @@ Screens.more = {
         <div class="hx">${mrFList([
           mrFRow("notify", "notifications_none", "", "Уведомления", st.notify ? mrFreshNotifySummary(st.notify) : "", { key: "more:notify" }),
           mrFRow("look", "palette", "o", "Оформление", mrLookSummary(), { key: "more:theme" }),
-          mrFRow("myAI", "chat", "o", "ИИ-помощники", "", { key: "more:my-ai" }),
+          mrFRow("myAI", "chat", "o", st.aiLabel, "", { key: "more:my-ai" }),
           mrFRow("security", "shield", "o", "Безопасность и мои данные", "", { key: "more:security" }),
         ])}</div>
         ${section("Ещё")}
@@ -603,10 +608,16 @@ Screens.more = {
     loadRating();
     loadOptional();
     loadExtras();
+    refreshAiEntry();
     if (Theme.fresh) loadNotify();
     // вернулся из «Уведомлений» или с другой вкладки — строка под ними свежая
-    screen.mrDraw = () => { if (st.me) draw(); if (Theme.fresh) loadNotify(); };
-    pullRefresh(screen, () => Promise.all([load(), loadRating(), loadOptional(), loadExtras(), Theme.fresh ? loadNotify() : null]));
+    screen.mrDraw = () => { if (st.me) draw(); refreshAiEntry(); if (Theme.fresh) loadNotify(); };
+    pullRefresh(screen, () => Promise.all([load(), loadRating(), loadOptional(), loadExtras(), refreshAiEntry(), Theme.fresh ? loadNotify() : null]));
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && screen.style.display !== "none") refreshAiEntry();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   },
   // ачивки могли открыться на других вкладках — строка ачивок свежая
   onShow(body, screen) { if (screen.mrDraw) screen.mrDraw(); },

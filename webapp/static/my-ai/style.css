@@ -93,17 +93,16 @@ html.my-ai-doc, .my-ai-page { height: auto; min-height: 100%; overflow: auto; }
   border-radius: var(--r-tile, var(--radius));
   background: var(--card, var(--bg-card));
 }
-.my-ai-client > summary {
+.my-ai-client-heading {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: .25rem .5rem;
   padding: 1rem;
-  cursor: pointer;
-  list-style: none;
 }
+summary.my-ai-client-heading { cursor: pointer; list-style: none; }
 .my-ai-client > summary::-webkit-details-marker { display: none; }
-.my-ai-client > summary > strong { font-size: 1.125rem; }
-.my-ai-client > summary > small { grid-column: 1; color: var(--muted, var(--hint)); font-size: .9375rem; }
+.my-ai-client-heading > strong { font-size: 1.125rem; }
+.my-ai-client-heading > small { grid-column: 1; color: var(--muted, var(--hint)); font-size: .9375rem; }
 .my-ai-client > summary::after {
   content: "";
   grid-column: 2;
@@ -116,9 +115,10 @@ html.my-ai-doc, .my-ai-page { height: auto; min-height: 100%; overflow: auto; }
   transform: rotate(45deg);
 }
 .my-ai-client[open] > summary::after { transform: rotate(225deg); }
-.my-ai-client > div { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; padding: 0 1rem 1rem; }
-.my-ai-client > div > a, .my-ai-client li a { display: inline-block; margin-bottom: .5rem; }
+.my-ai-client-body { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; padding: 0 1rem 1rem; }
+.my-ai-client-body > a, .my-ai-client li a { display: inline-block; margin-bottom: .5rem; }
 .my-ai-client ol { margin: .5rem 0; padding-inline-start: 1.5rem; }
 .my-ai-client li + li { margin-top: .75rem; }
 .my-ai-copy-status { display: block; color: var(--muted, var(--hint)); }
 .my-ai-client details > summary { padding: .625rem 0; cursor: pointer; }
+.my-ai-model-note { color: var(--muted, var(--hint)); }
