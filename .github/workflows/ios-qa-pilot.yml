@@ -1,0 +1,58 @@
+name: iOS Simulator QA pilot
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ios-qa-pilot.yml'
+      - 'app/integration_test/ios_login_smoke_test.dart'
+      - 'app/test_driver/ios_pilot_driver.dart'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-pilot:
+    # pull_request run allows validating this new workflow before it exists on
+    # main. For other branches the job is manual only.
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'qa/ios-simulator-smoke-20261205'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: true
+      - name: Choose and boot an available iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); a=[x for ds in d["devices"].values() for x in ds if x.get("isAvailable") and x["name"].startswith("iPhone")]; assert a, "No available iPhone simulator"; print(a[0]["udid"])' "$RUNNER_TEMP/devices.json" > "$RUNNER_TEMP/ios-udid"
+          UDID="$(cat "$RUNNER_TEMP/ios-udid")"
+          echo "Simulator: $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" || true
+      - name: Run real iOS UI with synthetic login fixture
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter drive --driver=test_driver/ios_pilot_driver.dart --target=integration_test/ios_login_smoke_test.dart -d "$(cat "$RUNNER_TEMP/ios-udid")" 2>&1 | tee ios-pilot.log
+          test -s ios-pilot-artifacts/01_login.png
+          test -s ios-pilot-artifacts/02_code_form.png
+      - name: Preserve screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-qa-pilot-${{ github.run_number }}
+          path: |
+            app/ios-pilot.log
+            app/ios-pilot-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
