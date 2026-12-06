@@ -6,6 +6,7 @@ from kapibara.core.utils import TZ
 from kapibara.features.lectures import day as lecture_day
 from kapibara.features.lectures.picker import subject_mentioned
 from kapibara.features.schedule import parser
+from kapibara.features.schedule.events import timed_event_summaries
 from kapibara.features.schedule.format import DAY_NAMES, MONTHS_GEN, _split_kind
 
 _KIND_NAMES = {
@@ -172,7 +173,13 @@ async def answer(user_id: int, history: list[dict], subject: str, now: datetime 
     except parser.FETCH_ERRORS:
         return "Не удалось загрузить расписание группы. Попробуй позже."
     rows = _timed_events(raw, start, end)
-    names = list(dict.fromkeys(r[1] for r in rows))
+    # Дисциплина может быть известна группе, но отсутствовать в выбранный день.
+    # Ищем имя по всему календарю, выдаём только события из запрошенного периода.
+    names = list(dict.fromkeys(
+        _event_name(summary)[0]
+        for summary in timed_event_summaries(raw)
+        if summary
+    ))
     if subject and subject not in names:
         names.append(subject)
     explicit = subject_mentioned(text, names)
@@ -192,7 +199,10 @@ async def answer(user_id: int, history: list[dict], subject: str, now: datetime 
         look = f" ({selected})" if selected else ""
         return (f"В расписании группы{date_note} нет событий этого типа{look}." if kinds
                 else f"По расписанию группы{date_note} пар нет{look}.")
-    if _FIRST.search(text) or _FIRST.search(last):
+    # «Следующей» внутри периода определяет неделю, а не количество событий.
+    if _FIRST.search(_WEEK_RANGE.sub("", text)) or (
+        last != text and _FIRST.search(last)
+    ):
         rows = rows[:1]
     result = []
     for day, title, event_kind, event in rows[:12]:

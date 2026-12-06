@@ -306,3 +306,22 @@ async def test_unqualified_filename_preserves_ambiguity_selector_and_no_match(db
     assert {row["subject"] for row in ask(client, headers, "Пришли ПР6.pdf", OOP)["files"]} == {OOP}
     missing = ask(client, headers, "Пришли несуществующий.pdf")
     assert "Не нашёл этот файл" in missing["content"] and "files" not in missing and "choose" not in missing
+
+
+def test_next_week_lists_both_classes(db, monkeypatch, no_model, calendar):
+    client, headers = _client(monkeypatch)
+    answer = ask(client, headers, "Расписание на следующей неделе")["content"]
+    assert "12:40" in answer and "Б-404" in answer
+    assert "14:20" in answer and "А-18" in answer
+    next_lesson = ask(client, headers, "Когда следующая пара на следующей неделе?")["content"]
+    assert "Б-404" in next_lesson and "А-18" not in next_lesson
+
+
+@pytest.mark.parametrize("subject", ["", "Учётная деятельность"])
+def test_named_exam_absent_on_requested_date(db, monkeypatch, no_model, calendar, subject):
+    client, headers = _client(monkeypatch)
+    missing = ask(client, headers, "Когда экзамен по анализу данных 15 января?", subject)["content"]
+    assert "нет событий этого типа (Анализ данных)" in missing
+    assert "Учётная деятельность" not in missing and "09:00" not in missing
+    assert "Учётная деятельность" in ask(client, headers, "Когда экзамен 15 января?")["content"]
+    assert "ИВЦ-126" in ask(client, headers, "Когда экзамен по анализу данных 11 января?", subject)["content"]
