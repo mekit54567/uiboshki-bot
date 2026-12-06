@@ -232,9 +232,7 @@ void main() {
     expect(find.byKey(const Key('goal:fresh')), findsOneWidget);
     expect(find.text('По текущим данным: впритык'), findsOneWidget);
     expect(find.text('Открыто 4 работы, они дают до 41 балла'), findsOneWidget);
-    // Штамп на десять минут раньше может относиться ко вчерашнему дню
-    // в первые минуты после полуночи; разницу дат проверяет updatedText выше.
-    expect(find.textContaining('Расчёт по баллам из СДО, обновлено '), findsOneWidget);
+    expect(find.textContaining('Расчёт по баллам из СДО, обновлено сегодня'), findsOneWidget);
     expect(find.textContaining('работы: открыто'), findsNothing); // прежние строки значками
     final list = find.byType(Scrollable).first;
     await t.scrollUntilVisible(find.text('Посещения лекций · был на 3 из 6'), 300, scrollable: list);
