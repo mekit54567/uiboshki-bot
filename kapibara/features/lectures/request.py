@@ -54,6 +54,49 @@ def _kind_of(text: str) -> str | None:
 
 _NAMED_FILE = re.compile(r"[\w-]+(?:[ .]+[\w-]+)*?\.(?:pdf|docx|xlsx|pptx|zip|tar|txt|doc|ppt|xls)(?![\w.])", re.I)
 
+
+# Из контекста точного имени оставляем слова, по которым можно указать курс.
+# Нейтральная просьба «пришли, пожалуйста, PDF сюда» не ограничивает каталог.
+_FILE_REQUEST_WORDS = _NOISE | {
+    "привет", "здравствуйте", "спасибо", "вот", "именно", "только", "сюда", "чат",
+    "документ", "пдф", "pdf", "ссылку", "ссылка", "сдо", "moodle", "сам", "сразу",
+}
+
+
+def _named_file_lookup(text: str, files: list[dict]) -> tuple[str | None, list[dict]] | None:
+    normalized = unicodedata.normalize("NFC", text)
+    named = _NAMED_FILE.search(normalized)
+    if not named:
+        return None
+    prefix = normalized[:named.end()].casefold()
+    longest = 0
+    items: list[dict] = []
+    for f in files:
+        raw_name = str(f.get("file_name") or "").replace("\\", "/").rsplit("/", 1)[-1]
+        name = unicodedata.normalize("NFC", raw_name).casefold()
+        if not name or len(name) < longest or not prefix.endswith(name):
+            continue
+        head = prefix[:-len(name)]
+        if head and (head[-1].isalnum() or head[-1] in "_-"):
+            continue  # «СУПР6.pdf» не совпадает с «ПР6.pdf»
+        if len(name) > longest:
+            longest = len(name)
+            items = []
+        items.append(f)
+    remainder = prefix[:-longest] + " " + normalized[named.end():] if longest else None
+    return remainder, items
+
+
+def named_file_course_text(text: str, files: list[dict]) -> str | None:
+    """Текст вокруг точного имени из каталога, без случайных слов самого файла."""
+    lookup = _named_file_lookup(text, files)
+    return lookup[0] if lookup is not None else None
+
+
+def has_file_qualifier(course_text: str) -> bool:
+    """Не выдаём тёзку по имени, если в запросе осталось указание на контекст."""
+    return any(word not in _FILE_REQUEST_WORDS for word in _words(course_text))
+
 def is_request(text: str) -> bool:
     if len(text) > 200:
         return False
@@ -92,18 +135,9 @@ def match_subjects(text: str, subjects: list[str]) -> list[str]:
 def find(text: str, files: list[dict], subject: str = "", *, strict: bool = False) -> tuple[list[str], list[dict]]:
     """(подходящие предметы, файлы). Файлы — только если предмет один."""
     subjects = sorted({f["subject"] for f in files if f.get("subject")})
-    named = _NAMED_FILE.search(text) if strict else None
-    if named:
-        # Суффикс — граница названия, не поиск «6» по заголовкам других файлов.
-        # Токен перед именем нужен, чтобы «СУПР6.pdf» не совпало с «ПР6.pdf».
-        prefix = unicodedata.normalize("NFC", text[:named.end()]).casefold()
-        items = []
-        for f in files:
-            name = unicodedata.normalize("NFC", str(f.get("file_name") or "").replace("\\", "/").rsplit("/", 1)[-1]).casefold()
-            if name and (not subject or f.get("subject") == subject) and prefix.endswith(name):
-                head = prefix[:-len(name)]
-                if not head or not (head[-1].isalnum() or head[-1] in "_-"):
-                    items.append(f)
+    named = _named_file_lookup(text, files) if strict else None
+    if named is not None:
+        items = [f for f in named[1] if not subject or f.get("subject") == subject]
         found = [subject] if subject else sorted({f["subject"] for f in items if f.get("subject")})
         return found, sort_files(items) if len(found) == 1 else []
     found = [subject] if subject else match_subjects(text, subjects)

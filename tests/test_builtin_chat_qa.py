@@ -239,3 +239,53 @@ async def test_named_course_without_calendar_cannot_leak_another_courses_result(
     client, headers = _client(monkeypatch)
     answer = ask(client, headers, question)
     assert "однозначно определить предмет" in answer["content"] and "files" not in answer and "sources" not in answer
+
+
+@pytest.mark.parametrize("subject", ["", OPD], ids=["all", "old-selector"])
+@pytest.mark.parametrize(("question", "filename"), [
+    ("Пришли ПР6.pdf по математике", "ПР6.pdf"),
+    ("Пришли по математике ПР6.pdf", "ПР6.pdf"),
+    ("Анализ данных: пришли ПР6.pdf", "ПР6.pdf"),
+    ("МБП: пришли ПР6.pdf", "ПР6.pdf"),
+    ("Пришли ОПД.pdf по математике", "ОПД.pdf"),
+])
+@pytest.mark.asyncio
+async def test_unresolved_file_qualifier_never_uses_selector_or_filename_to_guess(
+    db, monkeypatch, no_model, question, filename, subject,
+):
+    file_id = await db.add_file("Материал", OPD, "opd-only", filename, 1, category="practice")
+    await db.save_file_text(file_id, "Файл известен, но относится к другому курсу.")
+    client, headers = _client(monkeypatch)
+    answer = ask(client, headers, question, subject)
+    assert "однозначно определить предмет" in answer["content"]
+    assert not {"files", "sources", "subject", "choose"} & answer.keys()
+
+
+@pytest.mark.parametrize(("question", "filename"), [
+    ("Пришли ПР6.pdf", "ПР6.pdf"),
+    ("Пришли, пожалуйста, PDF «Файл по математике.pdf» сюда", "Файл по математике.pdf"),
+    ("Пришли материалы ПР6.pdf", "материалы ПР6.pdf"),
+])
+@pytest.mark.asyncio
+async def test_unqualified_exact_filename_with_unique_match(db, monkeypatch, no_model, question, filename):
+    item = await db.add_file("Материал", OPD, "opd-only", filename, 1, category="practice")
+    if filename == "материалы ПР6.pdf":
+        # Короткий суффикс — другой файл, а не повод переспросить о предмете.
+        await db.add_file("Практика 6", OOP, "oop-short", "ПР6.pdf", 1, category="practice")
+    async def no_calendar_needed(**kwargs):
+        raise AssertionError("Точное имя без указания курса не требует запроса расписания")
+    monkeypatch.setattr(parser, "get_group_subjects", no_calendar_needed)
+    client, headers = _client(monkeypatch)
+    assert [row["id"] for row in ask(client, headers, question)["files"]] == [item]
+
+
+@pytest.mark.asyncio
+async def test_unqualified_filename_preserves_ambiguity_selector_and_no_match(db, monkeypatch, no_model):
+    for i, subject in enumerate([OPD, OOP]):
+        await db.add_file("Практика 6", subject, f"same-{i}", "ПР6.pdf", 1, category="practice")
+    client, headers = _client(monkeypatch)
+    answer = ask(client, headers, "Пришли ПР6.pdf")
+    assert set(answer["choose"]) == {OPD, OOP} and "files" not in answer
+    assert {row["subject"] for row in ask(client, headers, "Пришли ПР6.pdf", OOP)["files"]} == {OOP}
+    missing = ask(client, headers, "Пришли несуществующий.pdf")
+    assert "Не нашёл этот файл" in missing["content"] and "files" not in missing and "choose" not in missing

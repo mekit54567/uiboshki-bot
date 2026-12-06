@@ -260,7 +260,7 @@ async def _scheduled_subject(text: str, user_id: int) -> str | None:
     return subject_mentioned(text, await get_group_subjects(group_id=await get_user_group(user_id)))
 
 
-async def _chat_file_request(text: str, subject: str, picked: str, user_id: int) -> dict | None:
+async def _chat_file_request(text: str, subject: str, user_id: int) -> dict | None:
     """«Скинь 5 лк по уч деят на предпрят» в чате WebApp — файлы карточками
     (📥 / «В чат»), а не пересказ лекции от ИИ (живой тест). Не просьба о
     файле или предмет не угадан — None, отвечает ИИ."""
@@ -272,20 +272,26 @@ async def _chat_file_request(text: str, subject: str, picked: str, user_id: int)
         return None
     catalog = await get_files()
     from kapibara.features.lectures.picker import subject_mentioned
-    explicit = subject_mentioned(text, sorted({f["subject"] for f in catalog if f.get("subject")}))
-    if not explicit and not picked:
-        explicit = await _scheduled_subject(text, user_id)
-    if not explicit and not picked and _COURSE_HINT.search(text):
-        # Без распознанного явно названного курса общий каталог может вернуть тёзку.
-        inferred = file_request.match_subjects(text, sorted({f["subject"] for f in catalog if f.get("subject")}))
-        if inferred != [subject]:
+    course_text = file_request.named_file_course_text(text, catalog)
+    lookup_text = course_text if course_text is not None else text
+    catalog_subjects = sorted({f["subject"] for f in catalog if f.get("subject")})
+    named_qualifier = course_text is not None and file_request.has_file_qualifier(course_text)
+    explicit = None
+    if course_text is None or named_qualifier:
+        explicit = subject_mentioned(lookup_text, catalog_subjects) or await _scheduled_subject(lookup_text, user_id)
+    if not explicit:
+        if course_text is not None:
+            unresolved = named_qualifier
+        else:
+            unresolved = bool(_COURSE_HINT.search(text) and file_request.match_subjects(text, catalog_subjects) != [subject])
+        if unresolved:
             msg = "Не могу однозначно определить предмет из запроса. Укажи точное название или выбери предмет сверху и повтори без названия."
             return {"content": msg, "html": esc(msg), "reasoning": ""}
     subjects, items = file_request.find(text, catalog, explicit or subject, strict=True)
     if len(subjects) > 1:
         msg = "По какому предмету искать файл?"
         return {"content": msg, "html": esc(msg), "reasoning": "", "choose": subjects[:8]}
-    scope = {"subject": explicit or picked} if explicit or picked else {}
+    scope = {"subject": explicit} if explicit else {}
     if not items:
         where = f" по предмету «{subjects[0]}»" if subjects else ""
         msg = (f"Не нашёл этот файл{where} в разделе «Файлы». Если он прикреплён только к заданию, "
@@ -435,7 +441,7 @@ async def api_chat(body: ChatBody, user: dict = CurrentUser, x_app: str = Header
         subject = picked_subject
     # Точные справочные ответы не требуют вызова модели.
     if not body.attachment and not again:
-        found = await _chat_file_request(last, subject, picked_subject, user["id"])
+        found = await _chat_file_request(last, body.subject.strip(), user["id"])
         if found:
             return found
         schedule = await chat_schedule.answer(user["id"], history, subject)
