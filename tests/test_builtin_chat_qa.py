@@ -117,6 +117,23 @@ def test_direct_schedule(db, monkeypatch, no_model, calendar, question, expected
         assert "11.01" not in answer["content"]
 
 
+@pytest.mark.parametrize("subject", ["", "Экономика"])
+def test_ordinary_schedule_scopes_explicit_course(db, monkeypatch, no_model, calendar, subject):
+    client, headers = _client(monkeypatch)
+    answer = ask(client, headers, "Какие пары по ООАиП 10 декабря?", subject)["content"]
+    assert "ООАиП" in answer and "12:40" in answer
+    assert "Экономика" not in answer and "14:20" not in answer
+    unfiltered = ask(client, headers, "Какие пары 10 декабря?", subject)["content"]
+    assert "ООАиП" in unfiltered and "Экономика" in unfiltered
+
+
+def test_ordinary_schedule_when_requested_course_has_no_classes(db, monkeypatch, no_model, calendar):
+    client, headers = _client(monkeypatch)
+    answer = ask(client, headers, "Какие пары по экономике 26 декабря?", "Экономика")["content"]
+    assert "пар нет (Экономика)" in answer
+    assert "Моделирование бизнес-процессов" not in answer
+
+
 def test_schedule_followup_does_not_fall_back_to_old_study_context(db, monkeypatch, no_model, calendar):
     client, headers = _client(monkeypatch)
     hist = [user("Дедлайны в октябре?"), {"role": "assistant", "content": "Были разные."},

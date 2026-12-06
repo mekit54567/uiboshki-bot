@@ -172,21 +172,26 @@ async def answer(user_id: int, history: list[dict], subject: str, now: datetime 
     except parser.FETCH_ERRORS:
         return "Не удалось загрузить расписание группы. Попробуй позже."
     rows = _timed_events(raw, start, end)
+    names = list(dict.fromkeys(r[1] for r in rows))
+    if subject and subject not in names:
+        names.append(subject)
+    explicit = subject_mentioned(text, names)
+    # Без названия предмета «Какие пары в четверг?» спрашивает про всю группу,
+    # даже если в чате выбрана дисциплина для разбора лекций.
+    selected = explicit or (subject if kinds else "")
+    if selected:
+        normalized = selected.casefold().replace("ё", "е")
+        rows = [r for r in rows if r[1].casefold().replace("ё", "е") == normalized]
     if kinds:
-        names = list(dict.fromkeys(r[1] for r in rows))
-        explicit = subject_mentioned(text, names)
-        if explicit or subject:
-            selected = explicit or subject
-            rows = [r for r in rows if r[1].casefold().replace("ё", "е") == selected.casefold().replace("ё", "е")]
         rows = [r for r in rows if any(r[2].startswith(k) for k in kinds)]
     if not period:
         rows = [r for r in rows if (r[3]["time_end"] or r[3]["time_start"]) >= now]
     if not rows:
         date_note = (f" на {start:%d.%m.%Y}" if start == end else
                      f" с {start:%d.%m.%Y} по {end:%d.%m.%Y}")
-        look = f" ({subject})" if kinds and subject else ""
+        look = f" ({selected})" if selected else ""
         return (f"В расписании группы{date_note} нет событий этого типа{look}." if kinds
-                else f"По расписанию группы{date_note} пар нет.")
+                else f"По расписанию группы{date_note} пар нет{look}.")
     if _FIRST.search(text) or _FIRST.search(last):
         rows = rows[:1]
     result = []
