@@ -42,7 +42,9 @@ async def issue(uid, client, redirect, challenge, scopes):
     async with connect() as db:
         await db.execute("DELETE FROM ai_codes WHERE expires<=? OR (user_id=? AND client=?)", (now, uid, client))
         await db.execute(
-            "INSERT INTO ai_codes VALUES(?,?,?,?,?,?,?)", (digest(code), uid, client, redirect, challenge, scopes, now + 180)
+            """INSERT INTO ai_codes(hash,user_id,client,redirect,challenge,scopes,expires)
+               VALUES(?,?,?,?,?,?,?)""",
+            (digest(code), uid, client, redirect, challenge, scopes, now + 180),
         )
         await db.commit()
     return code
@@ -171,7 +173,8 @@ async def reserve(uid, client, key, tool, fingerprint, cmid=None):
             if active:
                 return False, None
         cur = await db.execute(
-            """INSERT OR IGNORE INTO ai_operations VALUES(?,?,?,?,?,?,'pending',NULL,?)""",
+            """INSERT OR IGNORE INTO ai_operations(user_id,client,operation,tool,fingerprint,created,state,result,cmid)
+               VALUES(?,?,?,?,?,?,'pending',NULL,?)""",
             (uid, client, key, tool, fingerprint, now, cmid),
         )
         created = cur.rowcount == 1
