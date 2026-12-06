@@ -51,6 +51,7 @@ function saveChatLog(id, log) {
     cur = { id: id }; chats.unshift(cur);
   }
   cur.log = log.slice(-40); cur.title = chatTitle(log); cur.updated = Date.now();
+  if (own) cur.subject = document.getElementById("chat-subject")?.value || "";
   chats = [cur, ...chats.filter(c => c !== cur)].slice(0, 20);
   try { localStorage.setItem(CHATS_KEY, JSON.stringify(chats)); } catch (e) {}
   if (own) rememberChat();
@@ -96,12 +97,32 @@ function renderChat() {
   addQuickReplies();
 }
 
+function applyChatSubject(name) {
+  const sel = document.getElementById("chat-subject");
+  if (name && ![...sel.options].some(o => o.value === name)) {
+    const o = document.createElement("option"); o.value = name; o.textContent = name; sel.appendChild(o);
+  }
+  sel.value = name || "";
+}
+
+function resetChatComposer(subject) {
+  applyChatSubject(subject);
+  const input = document.getElementById("chat-input");
+  input.value = "";
+  input.style.height = "auto";
+  input.blur();
+  thinkArmed = false;
+  renderThinkToggle();
+  clearAttachment();
+}
+
 function newChat() {
   haptic();
+  if (chatLog.length) saveChatLog();
   chatId = null;
   chatLog = [];
   rememberChat();
-  clearAttachment();
+  resetChatComposer("");
   renderChat();
 }
 
@@ -121,9 +142,10 @@ function switchChat(i) {
   const c = chats[i];
   if (!c) return;
   haptic();
+  if (chatLog.length) saveChatLog();
   chatId = c.id; chatLog = c.log;
   rememberChat();
-  clearAttachment();
+  resetChatComposer(c.subject);
   renderChat();
   scrollChatToEnd();
 }
@@ -139,7 +161,7 @@ function deleteChat(i) {
   if (!c) return;
   chats.splice(i, 1);
   try { localStorage.setItem(CHATS_KEY, JSON.stringify(chats)); } catch (e) {}
-  if (c.id === chatId) { chatId = null; chatLog = []; rememberChat(); }
+  if (c.id === chatId) { chatId = null; chatLog = []; rememberChat(); resetChatComposer(""); }
   chats.length ? openChats() : renderChat();
 }
 
@@ -247,8 +269,10 @@ document.getElementById("chat-file").addEventListener("change", (e) => {
   e.target.value = "";
   if (!file) return;
   if (file.size > MAX_FILE_MB * 1024 * 1024) { alert("Файл больше " + MAX_FILE_MB + " МБ — не пролезет"); return; }
+  const target = chatLog;
   const reader = new FileReader();
   reader.onload = () => {
+    if (target !== chatLog) return;
     const dataUrl = String(reader.result);
     const image = (file.type || "").startsWith("image/");
     pendingAttachment = {
@@ -336,10 +360,12 @@ async function loadChatSubjects() {
     setThinkOffer(data.think);
     const sel = document.getElementById("chat-subject");
     data.subjects.forEach(s => {
+      if ([...sel.options].some(o => o.value === s.name)) return;
       const o = document.createElement("option");
       o.value = s.name; o.textContent = s.name + (s.lectures ? " · есть лекции" : "");
       sel.appendChild(o);
     });
+    if (!sel.value) applyChatSubject(chats.find(c => c.id === chatId)?.subject);
   } catch (e) {}
 }
 
@@ -388,7 +414,8 @@ async function sendChat() {
 function historyOf(log) {
   const ok = log.filter(m => m.content && !m.failed);
   return ok.filter((m, i) => !(m.role === "assistant" && ok[i + 1] && ok[i + 1].role === "assistant"))
-    .map(m => ({ role: m.role, content: m.content + (m.file_text ? "\n\n" + m.file_text : "") }));
+    .map(m => ({ role: m.role, content: m.content + (m.file_text ? "\n\n" + m.file_text : ""),
+                 ...(m.att?.image ? { image_name: m.att.name } : {}) }));
 }
 
 async function requestAnswer(entry, att) {
@@ -416,6 +443,7 @@ async function requestAnswer(entry, att) {
     log.push({ role: "assistant", content: data.content, html: data.html, files: data.files, sources: data.sources,
                think: data.think });
     if (!here) { saveChatLog(myId, log); return; }
+    if (typeof data.subject === "string" && data.subject) applyChatSubject(data.subject);
     appendMsg("assistant", data.content, data.reasoning, data.html, null, true, data.files, data.sources);
     saveChatLog();
     addQuickReplies();

@@ -10,6 +10,7 @@
 """
 
 import re
+import unicodedata
 
 from kapibara.core.categories import category_of, natural_key, sort_files
 
@@ -51,9 +52,13 @@ def _kind_of(text: str) -> str | None:
     return None
 
 
+_NAMED_FILE = re.compile(r"[\w-]+(?:[ .]+[\w-]+)*?\.(?:pdf|docx|xlsx|pptx|zip|tar|txt|doc|ppt|xls)(?![\w.])", re.I)
+
 def is_request(text: str) -> bool:
+    if len(text) > 200:
+        return False
     t = text.lower()
-    return bool(_ASK.search(t) and _KIND.search(t)) and len(text) <= 200
+    return bool(_ASK.search(t) and (_KIND.search(t) or _NAMED_FILE.search(t)))
 
 
 def match_subjects(text: str, subjects: list[str]) -> list[str]:
@@ -84,16 +89,31 @@ def match_subjects(text: str, subjects: list[str]) -> list[str]:
     return [s for h, _, s in scored if h == best]       # ничья — переспросим, а не угадаем
 
 
-def find(text: str, files: list[dict]) -> tuple[list[str], list[dict]]:
+def find(text: str, files: list[dict], subject: str = "", *, strict: bool = False) -> tuple[list[str], list[dict]]:
     """(подходящие предметы, файлы). Файлы — только если предмет один."""
     subjects = sorted({f["subject"] for f in files if f.get("subject")})
-    found = match_subjects(text, subjects)
+    named = _NAMED_FILE.search(text) if strict else None
+    if named:
+        # Суффикс — граница названия, не поиск «6» по заголовкам других файлов.
+        # Токен перед именем нужен, чтобы «СУПР6.pdf» не совпало с «ПР6.pdf».
+        prefix = unicodedata.normalize("NFC", text[:named.end()]).casefold()
+        items = []
+        for f in files:
+            name = unicodedata.normalize("NFC", str(f.get("file_name") or "").replace("\\", "/").rsplit("/", 1)[-1]).casefold()
+            if name and (not subject or f.get("subject") == subject) and prefix.endswith(name):
+                head = prefix[:-len(name)]
+                if not head or not (head[-1].isalnum() or head[-1] in "_-"):
+                    items.append(f)
+        found = [subject] if subject else sorted({f["subject"] for f in items if f.get("subject")})
+        return found, sort_files(items) if len(found) == 1 else []
+    found = [subject] if subject else match_subjects(text, subjects)
     if len(found) != 1:
         return found, []
     items = [f for f in files if f.get("subject") == found[0]]
     cat = _kind_of(text)
     if cat:
-        items = [f for f in items if category_of(f) == cat] or items
+        matched = [f for f in items if category_of(f) == cat]
+        items = matched if strict else matched or items
     num = re.search(r"(?<!\d)(\d{1,3})(?!\d)", text)
     if num:
         n = int(num.group(1))
