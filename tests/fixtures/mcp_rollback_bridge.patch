@@ -1,0 +1,17 @@
+diff --git a/database/ai_connections.py b/database/ai_connections.py
+index 68fb8a51..0fb9a097 100644
+--- a/database/ai_connections.py
++++ b/database/ai_connections.py
+@@ -44,3 +44,5 @@ async def issue(uid, client, redirect, challenge, scopes):
+         await db.execute(
+-            "INSERT INTO ai_codes VALUES(?,?,?,?,?,?,?)", (digest(code), uid, client, redirect, challenge, scopes, now + 180)
++            """INSERT INTO ai_codes(hash,user_id,client,redirect,challenge,scopes,expires)
++               VALUES(?,?,?,?,?,?,?)""",
++            (digest(code), uid, client, redirect, challenge, scopes, now + 180),
+         )
+@@ -173,3 +175,4 @@ async def reserve(uid, client, key, tool, fingerprint, cmid=None):
+         cur = await db.execute(
+-            """INSERT OR IGNORE INTO ai_operations VALUES(?,?,?,?,?,?,'pending',NULL,?)""",
++            """INSERT OR IGNORE INTO ai_operations(user_id,client,operation,tool,fingerprint,created,state,result,cmid)
++               VALUES(?,?,?,?,?,?,'pending',NULL,?)""",
+             (uid, client, key, tool, fingerprint, now, cmid),
