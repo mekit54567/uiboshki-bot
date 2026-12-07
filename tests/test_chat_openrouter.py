@@ -1,4 +1,5 @@
 """Восемь запросов к /api/v1/chat через временную SQLite и штатные лимиты."""
+import asyncio
 import base64
 import io
 import json
@@ -31,7 +32,16 @@ class Run:
     marker: str = ""
     expected: str = ""
 
-    def begin(self, expected, marker):
+    stages: tuple[str, ...] = ()
+    completed: int = 0
+
+    def finish(self):
+        assert not self.stopped and self.completed == len(self.stages)
+
+    def begin(self, expected, marker, *, stages=("generate",)):
+        self.finish()
+        assert stages in ((), ("generate",), ("classify",), ("classify", "generate"))
+        self.stages, self.completed = stages, 0
         assert not self.stopped and self.api < self.size
         if self.live and self.api:
             time.sleep(5)
@@ -40,11 +50,19 @@ class Run:
         print(f"chat_api={self.api} model_calls={self.provider} live={self.live}", flush=True)
 
     async def request(self, request):
-        assert not self.stopped and self.provider + 1 == self.api, "повторная отправка заблокирована"
+        assert not self.stopped and self.completed < len(self.stages), "повторная отправка заблокирована"
         assert str(request.url) == gemini.OPENROUTER_URL
         payload = json.loads(request.content)
         assert payload["model"] == gemini.AI_SPARE_MODEL
-        assert self.marker in json.dumps(payload["messages"], ensure_ascii=False)
+        from kapibara.features.ai.intent import SYSTEM_PROMPT
+        messages = payload["messages"]
+        stage = "classify" if any(isinstance(m, dict) and m.get("role") == "system" and
+                                  m.get("content") == SYSTEM_PROMPT for m in messages) else "generate"
+        assert stage == self.stages[self.completed], f"Неожиданный этап {stage}"
+        assert self.marker in json.dumps(messages, ensure_ascii=False)
+        if self.live and self.completed:
+            await asyncio.sleep(5)
+        self.completed += 1
         self.provider += 1
         print(f"chat_api={self.api} model_calls={self.provider} live={self.live}", flush=True)
 
@@ -52,6 +70,12 @@ class Run:
         if response.status_code in (401, 429):
             self.stopped = response.status_code
             raise AssertionError(f"OpenRouter HTTP {self.stopped}: прогон остановлен")
+        if self.live and response.is_success:
+            await response.aread()
+            body = response.json()
+            print(json.dumps({"chat_api": self.api, "model_call": self.provider,
+                              "generation_id": body.get("id"), "provider": body.get("provider"),
+                              "cost_usd": (body.get("usage") or {}).get("cost")}), flush=True)
 
 
 async def verify_credit(client, key):
@@ -114,7 +138,8 @@ async def exercise(db, monkeypatch, live=False):
         })
         assert response.status_code == 200, response.text
         result = response.json()
-        assert run.api == run.provider and re.search(rf"(?<!\w){re.escape(expected)}(?!\w)", result["content"], re.I), result
+        run.finish()
+        assert re.search(rf"(?<!\w){re.escape(expected)}(?!\w)", result["content"], re.I), result
         return result
 
     ask("Сколько будет 13 умножить на 17? Ответь числом.", "221", "13")
@@ -188,7 +213,7 @@ def test_live_runner_spaces_requests(monkeypatch):
     sleeps = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
     run = Run(size=2, live=True)
-    run.begin("one", "1")
+    run.begin("one", "1", stages=())
     run.begin("two", "2")
     assert sleeps == [5]
 
@@ -203,3 +228,24 @@ async def test_preflight_refuses_missing_or_empty_limit(remaining):
     async with httpx.AsyncClient(transport=httpx.MockTransport(metadata)) as client:
         with pytest.raises(AssertionError, match="limit_remaining"):
             await verify_credit(client, "synthetic")
+
+
+@pytest.mark.asyncio
+async def test_local_and_two_stage_requests_have_independent_counts():
+    from kapibara.features.ai.intent import SYSTEM_PROMPT
+
+    run = Run(size=2, live=False)
+    run.begin("локальное расписание", "", stages=())
+    run.finish()
+    run.begin("ответ", "вопрос", stages=("classify", "generate"))
+    for prompt in (SYSTEM_PROMPT, "Ты помогаешь студенту."):
+        request = httpx.Request("POST", gemini.OPENROUTER_URL, json={
+            "model": gemini.AI_SPARE_MODEL,
+            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": "вопрос"}],
+        })
+        await run.request(request)
+        if prompt == SYSTEM_PROMPT:
+            with pytest.raises(AssertionError):
+                await run.request(request)
+    run.finish()
+    assert run.api == 2 and run.provider == 2
