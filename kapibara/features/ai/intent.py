@@ -49,7 +49,9 @@ def parse_intent(raw: str) -> str:
 
 async def classify_intent(text: str) -> str:
     text = (text or "").strip()
-    if not gemini_solver.GEMINI_API_KEY or len(text) < 3 or len(text) > MAX_CLASSIFY_CHARS:
+    if not (gemini_solver.GEMINI_API_KEY or gemini_solver.openrouter_only()):
+        return "none"
+    if not 3 <= len(text) <= MAX_CLASSIFY_CHARS:
         return "none"
     with aside(logger, "классификатор намерений"):
         # max_output_tokens не задаём: у моделей с "мышлением" служебные

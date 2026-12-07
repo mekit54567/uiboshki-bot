@@ -186,7 +186,7 @@ async def _gemini_then_deepseek(history: list, system: str, ds_system: str,
     try:
         return await _gemini_with_retry(history, system)
     except gemini_solver.GeminiError as e:
-        if not (e.transient and DEEPSEEK_API_KEY):
+        if gemini_solver.openrouter_only() or not (e.transient and DEEPSEEK_API_KEY):
             raise
         logger.warning(f"Gemini недоступен ({e}) — отвечает DeepSeek")
         try:
@@ -269,7 +269,7 @@ async def chat_with_reasoning(history: list, subject: str = "", extra_system: st
     Без DEEPSEEK_API_KEY — тот же Gemini, что и у решалки в боте (без
     трейса рассуждений): иначе чат в WebApp просто не работал бы у тех, кто
     не заводил ключ DeepSeek. Возвращает {"content": str, "reasoning": str}."""
-    if not DEEPSEEK_API_KEY or lectures.strip():
+    if gemini_solver.openrouter_only() or not DEEPSEEK_API_KEY or lectures.strip():
         content = await solve_with_history(history, subject, backend="gemini",
                                            lectures=lectures, extra_system=extra_system)
         return {"content": content, "reasoning": ""}
