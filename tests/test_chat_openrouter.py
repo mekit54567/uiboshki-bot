@@ -3,6 +3,9 @@ import base64
 import io
 import json
 import os
+import math
+import time
+from dataclasses import dataclass
 import re
 
 import httpx
@@ -18,7 +21,51 @@ def attachment(name, mime, data):
     return {"name": name, "mime": mime, "data": base64.b64encode(data).decode()}
 
 
-async def exercise(db, monkeypatch, live=False):
+@dataclass
+class Run:
+    size: int
+    live: bool
+    api: int = 0
+    provider: int = 0
+    stopped: int = 0
+    marker: str = ""
+    expected: str = ""
+
+    def begin(self, expected, marker):
+        assert not self.stopped and self.api < self.size
+        if self.live and self.api:
+            time.sleep(5)
+        self.api += 1
+        self.expected, self.marker = expected, marker
+        print(f"chat_api={self.api} model_calls={self.provider} live={self.live}", flush=True)
+
+    async def request(self, request):
+        assert not self.stopped and self.provider + 1 == self.api, "повторная отправка заблокирована"
+        assert str(request.url) == gemini.OPENROUTER_URL
+        payload = json.loads(request.content)
+        assert payload["model"] == gemini.AI_SPARE_MODEL
+        assert self.marker in json.dumps(payload["messages"], ensure_ascii=False)
+        self.provider += 1
+        print(f"chat_api={self.api} model_calls={self.provider} live={self.live}", flush=True)
+
+    async def response(self, response):
+        if response.status_code in (401, 429):
+            self.stopped = response.status_code
+            raise AssertionError(f"OpenRouter HTTP {self.stopped}: прогон остановлен")
+
+
+async def verify_credit(client, key):
+    response = await client.get("https://openrouter.ai/api/v1/key",
+                                headers={"Authorization": f"Bearer {key}"})
+    assert response.status_code == 200, f"Проверка лимита ключа: HTTP {response.status_code}"
+    metadata = response.json()["data"]
+    for field in ("limit", "limit_remaining"):
+        amount = metadata.get(field)
+        assert type(amount) in (int, float) and math.isfinite(amount) and amount > 0, (
+            f"Для тестового ключа нужен положительный конечный {field}")
+
+
+async def prepare(db, monkeypatch, *, live, size):
     key = os.getenv("CAPY_QA_OPENROUTER_KEY") if live else "synthetic"
     if not key:
         pytest.fail("Для живой проверки нужен CAPY_QA_OPENROUTER_KEY тестового проекта")
@@ -35,37 +82,39 @@ async def exercise(db, monkeypatch, live=False):
 
     monkeypatch.setattr(parser, "raw_for_user", calendar)
     await db.set_subscription_until(222, today_msk().isoformat(), source="qa")
-    client, headers = _client(monkeypatch)
-    current = {}
-    observed = []
+    from kapibara.features.ai import quota
+    allowance = await quota.left(222)
+    assert allowance and allowance["left"] >= size, "Недостаточно тестовой квоты чата"
     make_client = gemini.net.client
-
-    async def check_request(request):
-        assert str(request.url) == gemini.OPENROUTER_URL
-        payload = json.loads(request.content)
-        assert payload["model"] == gemini.AI_SPARE_MODEL
-        messages = json.dumps(payload["messages"], ensure_ascii=False)
-        assert current["marker"] in messages
-        observed.append(payload["model"])
+    if live:
+        async with make_client(timeout=15, follow_redirects=False) as check:
+            await verify_credit(check, key)
+    run = Run(size, live)
 
     def make_transport(**kw):
-        kw["event_hooks"] = {"request": [check_request]}
+        kw["event_hooks"] = {"request": [run.request], "response": [run.response]}
         if not live:
             def reply(request):
-                return httpx.Response(200, json={"choices": [{"message": {"content": current["answer"]}}]})
+                return httpx.Response(200, json={"choices": [{"message": {"content": run.expected}}]})
             kw["transport"] = httpx.MockTransport(reply)
         return make_client(**kw)
 
     monkeypatch.setattr(gemini.net, "client", make_transport)
+    return run
+
+
+async def exercise(db, monkeypatch, live=False):
+    run = await prepare(db, monkeypatch, live=live, size=8)
+    client, headers = _client(monkeypatch)
+
     def ask(prompt, expected, marker, *, history=(), **kwargs):
-        current.update(answer=expected, marker=marker)
-        observed.clear()
+        run.begin(expected, marker)
         response = client.post("/api/v1/chat", headers=headers, json={
             "history": [*history, user(prompt)], **kwargs,
         })
         assert response.status_code == 200, response.text
         result = response.json()
-        assert observed and re.search(rf"(?<!\w){re.escape(expected)}(?!\w)", result["content"], re.I), result
+        assert run.api == run.provider and re.search(rf"(?<!\w){re.escape(expected)}(?!\w)", result["content"], re.I), result
         return result
 
     ask("Сколько будет 13 умножить на 17? Ответь числом.", "221", "13")
@@ -116,3 +165,41 @@ async def test_lecture_solver_and_intent_without_gemini(monkeypatch):
     assert "QA-LECTURE" in str(requests[0])
     assert await classify_intent("Какие пары сегодня?") == "schedule_today"
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize("status", [401, 429])
+@pytest.mark.asyncio
+async def test_live_runner_stops_after_provider_rejection(status):
+    run = Run(size=8, live=True)
+    run.begin("answer", "question")
+    request = httpx.Request("POST", gemini.OPENROUTER_URL,
+                            json={"model": gemini.AI_SPARE_MODEL, "messages": ["question"]})
+    await run.request(request)
+    with pytest.raises(AssertionError, match=str(status)):
+        await run.response(httpx.Response(status))
+    with pytest.raises(AssertionError):
+        await run.request(request)
+    with pytest.raises(AssertionError):
+        run.begin("next", "question")
+    assert run.api == run.provider == 1
+
+
+def test_live_runner_spaces_requests(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    run = Run(size=2, live=True)
+    run.begin("one", "1")
+    run.begin("two", "2")
+    assert sleeps == [5]
+
+
+@pytest.mark.parametrize("remaining", [None, 0, -1, "1", float("inf")])
+@pytest.mark.asyncio
+async def test_preflight_refuses_missing_or_empty_limit(remaining):
+    def metadata(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/key"
+        data = {"limit": 1, "limit_remaining": remaining}
+        return httpx.Response(200, content=json.dumps({"data": data}).encode())
+    async with httpx.AsyncClient(transport=httpx.MockTransport(metadata)) as client:
+        with pytest.raises(AssertionError, match="limit_remaining"):
+            await verify_credit(client, "synthetic")

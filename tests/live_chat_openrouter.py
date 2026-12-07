@@ -1,4 +1,4 @@
-"""Запуск: python -m pytest tests/live_chat_openrouter.py -q"""
+"""Запуск: python -m pytest tests/live_chat_openrouter.py -q -s"""
 import pytest
 
 from tests.test_chat_openrouter import exercise
