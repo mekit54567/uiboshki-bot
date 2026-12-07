@@ -65,3 +65,64 @@ async def test_paraphrase_returns_cited_slide(db, monkeypatch):
     harder = "Сколько сегодня стоит рубль, который я получу через год?"
     more = await original(harder, course)
     print("Рубль через год: найденные источники", [(h["title"], h["sim"]) for h in more])
+
+
+@pytest.mark.asyncio
+async def test_discount_retrieval_with_and_without_worked_example(db, monkeypatch):
+    """Сравнение двух версий одного слайда с тем же названием и теми же конкурентами."""
+    from kapibara.features.lectures.picker import search_query
+
+    monkeypatch.setenv("EMBED_PROVIDER", "rubert-mini-frida")
+    monkeypatch.setattr(search, "_qcache", OrderedDict())
+    course = "Финансы"
+    definition = "Дисконтирование денежных потоков определяет текущую стоимость будущих поступлений."
+    example = " Например, при ставке 10 процентов платёж 110 рублей спустя год эквивалентен 100 рублям сейчас: PV = FV / (1 + r)."
+    docs = [
+        (course, "Семинар А", definition),
+        (course, "Семинар Б", "Капитализация процентов увеличивает будущую сумму вклада за счёт начисления процентов на проценты."),
+        ("Валютные операции", "Семинар В", "Обмен валют. Чтобы перевести доллары в рубли, сумму умножают на курс обмена."),
+    ]
+    ids = []
+    async def save(fid, text):
+        await db.save_file_text(fid, text)
+        await index.index_file(fid, pptx_bytes([text]), "qa.pptx")
+
+    for i, (subject, title, body) in enumerate(docs):
+        fid = await db.add_file(title, subject, f"qa-case-{i}", "qa.pptx", 1)
+        ids.append(fid)
+        await save(fid, body)
+
+    questions = [
+        "Сколько сегодня стоит рубль, который я получу через год?",
+        "Как привести завтрашние доходы к сегодняшним ценам?",
+        "Как пересчитать завтрашний доход в сегодняшние деньги?",
+        "Как оценить деньги, которые я получу только через десять лет?",
+        "Как узнать пароль от вайфая?", "Пойдёт ли завтра снег?",
+        "Сколько рублей дадут за доллар сегодня?", "Сколько сейчас стоит билет на электричку?",
+        "Почему проценты по вкладу сами начинают приносить проценты?",
+    ]
+
+    for with_example in (False, True):
+        if with_example:
+            await save(ids[0], definition + example)
+        assert await index.embed_pending() == (1 if with_example else 3)
+        text = definition + example if with_example else definition
+        doc_vec, = await embedder.embed([text], titles=[docs[0][1]])
+        query_vecs = await embedder.embed(questions, query=True)
+        results = []
+        for question, vector in zip(questions, query_vecs, strict=True):
+            query = search_query([{"role": "user", "content": question}])
+            assert query == question
+            hits = await search.search(query, course)
+            assert all(h["subject"] == course and h["file_id"] != ids[2] for h in hits)
+            results.append([h["file_id"] for h in hits])
+            cosine = sum(a*b for a, b in zip(vector, doc_vec, strict=True))
+            print("с примером" if with_example else "определение", question, round(cosine, 3),
+                  [(h["title"], h["sim"]) for h in hits])
+        assert results[1][0] == results[2][0] == ids[0]
+        assert results[4] == results[5] == []
+        assert results[8][0] == ids[1]
+        if with_example:
+            assert results[0][0] == results[3][0] == ids[0]
+        currency = await search.search(questions[6], "Валютные операции")
+        assert [h["file_id"] for h in currency] == [ids[2]]
