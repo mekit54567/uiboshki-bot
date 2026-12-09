@@ -287,3 +287,35 @@ def subject_by_abbrev(text: str, subjects: list[str]) -> str | None:
             if low in _initials(s):
                 found.add(s)
     return found.pop() if len(found) == 1 else None
+
+
+def subject_mentioned(text: str, subjects: list[str]) -> str | None:
+    """Однозначное полное название (в т. ч. в другом падеже) или сокращение."""
+    def folded(value: str) -> list[str]:
+        return re.findall(r"[а-яёa-z0-9]+", value.casefold().replace("ё", "е"))
+
+    tokens = [_stem(w) for w in folded(text)]
+    names = []
+    for subject in subjects:
+        words = [_stem(w) for w in folded(subject)]
+        if not words or (len(words) == 1 and len(words[0]) < 4):
+            continue
+        if any(tokens[i:i + len(words)] == words for i in range(len(tokens) - len(words) + 1)):
+            names.append(subject)
+    # «Учетная деятельность на предприятии», а не вложенное короткое «Учёт».
+    longest = max((len(folded(s)) for s in names), default=0)
+    full = [s for s in names if len(folded(s)) == longest]
+    abbr = subject_by_abbrev(text, subjects)
+    if abbr:
+        if not full or abbr in full:
+            return abbr
+        return None
+    if len(full) == 1:
+        return full[0]
+    # В расписании объектно-ориентированный — одно слово через дефис;
+    # студенты пишут «ООАиП» с включённым союзом, а иногда «ООП».
+    if not full and re.search(r"\b(?:ооп|ооаип|оаип)\b", text, re.I):
+        aliases = [s for s in subjects if "объектно" in s.lower() and "программир" in s.lower()]
+        if len(aliases) == 1:
+            return aliases[0]
+    return None

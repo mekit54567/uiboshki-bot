@@ -734,13 +734,14 @@ function typingBubble() { return { remove() {} }; }
 function addQuickReplies() {}
 function dropQuickReplies() {}
 function askSubject() {}
-function clearAttachment() {}
+function clearAttachment() { pendingAttachment = null; }
+document.getElementById("chat-subject").options = [{value: ""}, {value: "Анализ данных"}];
 function renderChat() {}
 function scrollChatToEnd() {}
 function syncNavHeight() {}
 let thinkOffer = null, thinkArmed = false;
 """
-CHAT_FNS = ["rememberChat", "chatTitle", "saveChatLog", "chatLogOf", "newChat", "switchChat", "historyOf",
+CHAT_FNS = ["rememberChat", "chatTitle", "saveChatLog", "chatLogOf", "applyChatSubject", "resetChatComposer", "newChat", "switchChat", "historyOf",
             "requestAnswer", "sendChat", "thinkAgain", "setThinkOffer", "thinkHasLeft", "renderThinkToggle", "toggleThink"]
 
 

@@ -98,6 +98,10 @@ _HTTP_ERROR_TEXT = {
 }
 
 
+def openrouter_only() -> bool:
+    return bool(OPENROUTER_API_KEY and AI_SPARE_MODEL and not GEMINI_API_KEY)
+
+
 async def _generate(contents: list[dict], system_instruction: str | None = None, *,
                     temperature: float = 0.3, max_output_tokens: int | None = None,
                     timeout: float = 60, mark_truncated: bool = True, fallback: bool = True) -> str:
@@ -112,6 +116,11 @@ async def _generate(contents: list[dict], system_instruction: str | None = None,
     if forced:                  # «Подумать ещё» (think.py): только эта модель, без запасных
         return await _openrouter_once(contents, system_instruction, generation_config, timeout,
                                       mark_truncated, model=forced)
+    if openrouter_only():
+        text = await _openrouter_once(contents, system_instruction, generation_config, timeout,
+                                      mark_truncated, model=AI_SPARE_MODEL)
+        answered["ling"] += 1
+        return text
     ling_tried = False
     if fallback and AI_SPARE_MODEL and await ling_first():
         # Ling основная (ai_main, по умолчанию у всех): Gemini — запасная, если Ling не ответила
@@ -453,8 +462,6 @@ async def solve_with_lecture_context(task: str, subject: str, lecture_context: s
     фолбэка на другой бэкенд тут нет: это отдельная, самостоятельная фича,
     подменять её другой моделью под тем же UI было бы вводящим в заблуждение
     (ответ был бы уже не "по лекциям")."""
-    if not GEMINI_API_KEY:
-        raise GeminiError("GEMINI_API_KEY не настроен на сервере")
     if not lecture_context.strip():
         raise ValueError("По этому предмету нет ни одной лекции с извлечённым текстом")
 

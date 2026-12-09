@@ -104,7 +104,8 @@ function openChat(want = {}) {
   Nav.push((wrap, screen) => {
     wrap.classList.add("ch");
     let log = [], id = null, subject = "", subjects = [], waiting = false, att = null, attNote = null;
-    let chats = [], dirty = false, left = null, limit = null, thinkOffer = null, thinkOn = false, chooseAtt = null, alive = true;
+    let chats = [], dirty = false, left = null, limit = null, thinkOffer = null, thinkOn = false, chooseAtt = null, retryAtt = null, pickLog = null, alive = true;
+    const inFlight = new Map();
     const thinkLeft = () => (thinkOffer && typeof thinkOffer.left === "number" ? thinkOffer.left : null);
     const thinkCan = () => thinkOffer !== null && (thinkLeft() === null || thinkLeft() > 0) && att === null;
 
@@ -119,7 +120,10 @@ function openChat(want = {}) {
 
     // ── хранение ──
     const persist = () => Prefs.set(CH_STORE, JSON.stringify({ chats, current: id ?? "" }));
-    const openThread = (c) => { id = c.id; log = c.log.map(chMsg); subject = c.subject; dirty = false; };
+    const openThread = (c) => {
+      id = c.id; log = inFlight.get(id) || c.log.map(chMsg); waiting = inFlight.has(id);
+      subject = c.subject; dirty = false;
+    };
     const restore = () => {
       try {
         let current = null;
@@ -290,11 +294,13 @@ function openChat(want = {}) {
     const history = (l) => {
       const ok = l.filter((m) => !m.error && !m.failed && m.content && !m.choose.length);
       return ok.filter((m, i) => !(m.role === "assistant" && i + 1 < ok.length && ok[i + 1].role === "assistant"))
-        .map((m) => ({ role: m.role, content: m.fileText ? `${m.content}\n\n${m.fileText}` : m.content }));
+        .map((m) => ({ role: m.role, content: m.fileText ? `${m.content}\n\n${m.fileText}` : m.content,
+          ...(m.att?.image ? { image_name: m.att.name } : {}) }));
     };
     const takeThink = (r) => { if (r && r.think && typeof r.think === "object") thinkOffer = r.think; };
     const deliver = (l, cid, answer) => {
       if (!alive) return;
+      if (inFlight.get(cid) === l) inFlight.delete(cid);
       if (l !== log) {
         // пока ждали, ушли в другой чат — ответ в свой (если его не удалили)
         const c = chats.find((x) => x.id === cid);
@@ -321,6 +327,7 @@ function openChat(want = {}) {
       const l = log;   // ответ — в этот разговор, даже если открыли другой
       id ??= chNewId();
       const cid = id;
+      inFlight.set(cid, l);
       let entry;
       if (again === null) {
         // в истории — только текст; само вложение уходит отдельным полем
@@ -332,6 +339,7 @@ function openChat(want = {}) {
         thinkOn = false;
       } else entry = [...log].reverse().find((m) => m.role === "user");
       const deep = entry.deep;
+      retryAtt = null;
       entry.failed = false;
       input.value = ""; fit();
       att = null; attNote = null; waiting = true;
@@ -348,11 +356,12 @@ function openChat(want = {}) {
         // «завтра МБП …» — сервер узнал предмет по сокращению: переключаем шапку
         if (typeof r.subject === "string" && r.subject && l === log) { subject = r.subject; drawTop(); }
         answer = answerOf(r, true);
-        if (answer.choose.length) chooseAtt = a;   // выберет предмет — вложение уйдёт ещё раз
+        if (answer.choose.length && l === log) chooseAtt = a;   // выберет предмет — вложение уйдёт ещё раз
         else entry.deep = false;
         // «Подумать» — свой лимит, обычный дневной счёт не трогает
         if (!deep && left !== null && left > 0 && !answer.choose.length && !answer.files.length) left -= 1;
       } catch (e) {
+        if (l === log) retryAtt = a;
         entry.failed = true; entry.deep = false;
         answer = chMsg({ role: "assistant", content: errorText(e), error: true });
       }
@@ -363,6 +372,7 @@ function openChat(want = {}) {
       if (waiting || log.length < 2 || log[log.length - 1].role !== "assistant") return;
       tick();
       const l = log, cid = id;
+      inFlight.set(cid, l);
       waiting = true; draw(); toEnd();
       const body = { history: history(log.slice(0, -1)), subject, think: true };
       let answer;
@@ -374,12 +384,16 @@ function openChat(want = {}) {
       } catch (e) { answer = chMsg({ role: "assistant", content: errorText(e), error: true }); }
       deliver(l, cid, answer);
     };
-    const reset = () => { att = null; attNote = null; waiting = false; input.value = ""; fit(); };
-    const newChat = () => { tick(); leave(); id = null; log = []; reset(); draw(); persist(); };
-    const switchTo = (c) => { if (c.id === id) return; leave(); openThread(c); reset(); draw(); persist(); toEnd(); };
+    const reset = () => {
+      att = null; attNote = null; chooseAtt = null; retryAtt = null;
+      thinkOn = false; waiting = false; picker.value = ""; input.value = ""; input.blur(); fit();
+    };
+    const newChat = () => { tick(); leave(); id = null; log = []; subject = ""; reset(); draw(); persist(); };
+    const switchTo = (c) => { if (c.id === id) return; leave(); reset(); openThread(c); draw(); persist(); toEnd(); };
     const del = (c) => {
+      inFlight.delete(c.id);
       chats = chats.filter((x) => x.id !== c.id);
-      if (c.id === id) { id = null; log = []; waiting = false; dirty = false; }
+      if (c.id === id) { id = null; log = []; subject = ""; dirty = false; reset(); }
       draw(); persist();
     };
 
@@ -465,12 +479,15 @@ function openChat(want = {}) {
     picker.addEventListener("change", () => {
       const f = picker.files && picker.files[0];
       picker.value = "";
-      if (!f) return;
+      const target = pickLog ?? log;
+      pickLog = null;
+      if (!f || target !== log) return;
       const mime = chMime(f.name);
       if (f.size > CH_MAX_BYTES) { att = null; attNote = "Файл больше 10 МБ — не пролезет."; drawFoot(); return; }
       if (!mime) { att = null; attNote = "Умею читать PDF, DOCX, PPTX и TXT, а ещё фото."; drawFoot(); return; }
       const rd = new FileReader();
       rd.onload = () => {
+        if (!alive || target !== log) return;
         const s = String(rd.result || ""), data = s.slice(s.indexOf(",") + 1);
         att = { name: f.name, mime, data, image: mime.startsWith("image/") };
         attNote = null; drawFoot();
@@ -519,7 +536,7 @@ function openChat(want = {}) {
     on(wrap, {
       back: () => Nav.pop(),
       send: () => send(),
-      attach: () => { tick(); picker.click(); },
+      attach: () => { tick(); pickLog = log; picker.click(); },
       unattach: () => { att = null; attNote = null; drawFoot(); },
       toggle: () => { if (!thinkCan() || waiting) return; tick(); thinkOn = !thinkOn; drawFoot(); },
       history: openChats,
@@ -540,7 +557,7 @@ function openChat(want = {}) {
         tick();
         log.pop();
         const lastQ = [...log].reverse().find((x) => x.role === "user");
-        if (lastQ) send(lastQ.content, null); else draw();
+        if (lastQ) send(lastQ.content, retryAtt); else draw();
       },
       choose: (b) => {
         if (waiting) return;
@@ -568,11 +585,12 @@ function openChat(want = {}) {
     draw();
     requestAnimationFrame(fit);
     requestAnimationFrame(() => (list.scrollTop = list.scrollHeight));
+    const initialLog = log;
     Api.get("/subjects").then((j) => {
       if (!alive) return;
       subjects = (j.subjects || []).filter((s) => s.lectures === true).map((s) => String(s.name));
       // предмет с экрана пары — тем именем, под которым лежат лекции
-      if (want.subject && !log.length) subject = subjects.find((n) => sameSubject(n, want.subject)) || subject;
+      if (want.subject && log === initialLog && !log.length) subject = subjects.find((n) => sameSubject(n, want.subject)) || subject;
       const q = j.quota;
       left = q && typeof q.left === "number" ? Math.trunc(q.left) : null;
       limit = q && typeof q.limit === "number" ? Math.trunc(q.limit) : null;

@@ -69,7 +69,7 @@ def groups_at(ical_data: bytes, when: datetime) -> list[str]:
 # WebApp — ещё дважды на запрос. Кэш по самим байтам (кэш fetch_schedule_raw
 # отдаёт тот же объект, пока не протухнет) — чужие ical (поиск препода)
 # просто вытесняют его, ничего не ломая.
-_parsed_cal: tuple[bytes, object] | None = None
+_parsed_cal: tuple[bytes, object, tuple[str, ...]] | None = None
 
 
 # Разбор календаря и обход повторов (dateutil.rrule кэширует их внутри)
@@ -91,8 +91,22 @@ def occurrences_between(ical_data: bytes, start, end) -> list:
 def _calendar_query(ical_data: bytes):
     global _parsed_cal
     if _parsed_cal is None or _parsed_cal[0] is not ical_data and _parsed_cal[0] != ical_data:
-        _parsed_cal = (ical_data, recurring_ical_events.of(Calendar.from_ical(ical_data)))
+        calendar = Calendar.from_ical(ical_data)
+        summaries = tuple(dict.fromkeys(
+            str(component.get("SUMMARY", "")).strip()
+            for component in calendar.walk("VEVENT")
+            if isinstance(getattr(component.get("DTSTART"), "dt", None), datetime)
+        ))
+        _parsed_cal = (ical_data, recurring_ical_events.of(calendar), summaries)
     return _parsed_cal[1]
+
+
+def timed_event_summaries(ical_data: bytes) -> tuple[str, ...]:
+    """Названия из всего календаря группы, без разворота повторов."""
+    with _cal_lock:
+        _calendar_query(ical_data)
+        assert _parsed_cal is not None
+        return _parsed_cal[2]
 
 
 def parse_events_for_date(ical_data: bytes, target: date) -> list[dict]:

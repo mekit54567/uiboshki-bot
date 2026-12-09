@@ -49,6 +49,7 @@ async def _chat_with_fallback(history: list, subject: str, context: str, lecture
 class ChatMessage(BaseModel):
     role: str
     content: str
+    image_name: str | None = None  # прежнее фото, байты в истории не храним
 
 
 class ChatAttachment(BaseModel):
@@ -125,7 +126,8 @@ def cited(answer: str) -> set[int]:
     «[1–10]» — не ссылка: так ИИ говорит о материалах вообще («в [1–10] этого
     нет», живой тест 20.10), а не опирается на них."""
     out: set[int] = set()
-    for group in _CITE.findall(answer or ""):
+    plain = re.sub(r"```.*?(?:```|$)|`[^`\n]*`", "", answer or "", flags=re.S)
+    for group in _CITE.findall(plain):
         out.update(int(x) for x in re.split(r"\s*[,;]\s*", group))
     return out
 
@@ -138,7 +140,7 @@ def merge_same_sources(content: str, sources: list[dict]) -> tuple[str, list[dic
     canon: dict = {}
     keep: dict[tuple, dict] = {}
     for s in sources:
-        key = (str(s.get("title") or "").strip().lower(), s.get("page"), s.get("kind"))
+        key = (s.get("id"), str(s.get("title") or "").strip().lower(), s.get("page"), s.get("kind"))
         first = keep.setdefault(key, s)
         canon[s.get("n")] = first.get("n")
     if len(keep) == len(sources):
@@ -167,18 +169,20 @@ async def _lecture_sources(lectures: str, subject: str) -> list[dict]:
     heads = _HEAD.findall(lectures)
     if not heads:
         return []
-    by_key: dict[tuple[str, str], dict] = {}
+    by_key: dict[tuple[str, str], list[dict]] = {}
     for row in await get_files():
-        by_key.setdefault(((row.get("subject") or "Без предмета"), row["title"]), row)
-        by_key.setdefault(("", row["title"]), row)
+        by_key.setdefault(((row.get("subject") or "Без предмета"), row["title"]), []).append(row)
     out, seen = [], set()
     for n, t in heads:
-        f = by_key.get((subject, t)) if subject else None
-        if not f and ": " in t:
+        if subject:
+            matches = by_key.get((subject, t), [])
+        elif ": " in t:
             subj, _, title = t.partition(": ")
-            f = by_key.get((subj, title))
-        f = f or by_key.get(("", t))
-        if f and f["id"] not in seen:
+            matches = by_key.get((subj, title), [])
+        else:
+            matches = []
+        if len(matches) == 1 and matches[0]["id"] not in seen:
+            f = matches[0]
             seen.add(f["id"])
             out.append({"n": int(n) if n else None, "id": f["id"], "title": f["title"]})
     return out
@@ -207,13 +211,56 @@ async def _lecture_of_day(user_id: int, subject: str, text: str, query: str) -> 
     block = lecture_day.numbered_blocks(await get_subject_lecture_context(subject), n)
     if not block:
         return "", (f"Вопрос — про лекцию №{n} по предмету «{subject}» ({when}). Файла этой лекции "
-                    "в материалах нет: так и скажи и предположи темы по соседним лекциям, не пересказывай весь курс.")
+                    "в материалах нет: так и скажи. Не угадывай тему по другим лекциям.")
     return (lecture_picker.pick(block, query),
             f"Вопрос — про лекцию №{n} по предмету «{subject}» ({when}). Материал ниже — эта лекция: "
             "отвечай по ней, а не обзором всего курса.")
 
 
-async def _chat_file_request(text: str) -> dict | None:
+_PRACTICE_REQUIREMENTS = re.compile(
+    r"\b(?:требован[а-яё]*|что\s+(?:надо\s+|нужно\s+)?(?:сделать|сдать)|услови[еяй]|задани[еяй])\b", re.I,
+)
+_NUMBERED_PRACTICE = re.compile(
+    r"\b(?:практи[а-яё]*(?:\s+работ[а-яё]*)?|пр)\s*№?\s*(\d{1,3})(?!\d)"
+    r"|\b(\d{1,3})\s*(?:-?(?:я|ю|й|ой|ую)\s*)?практи[а-яё]*", re.I,
+)
+
+
+async def _practice_material(text: str, subject: str) -> tuple[str, str] | None:
+    """Условия конкретной работы — не угадываем их по учебнику."""
+    number = _NUMBERED_PRACTICE.search(text)
+    if not number or not _PRACTICE_REQUIREMENTS.search(text):
+        return None
+    from database import get_file_text, get_files
+    from kapibara.features.lectures.request import find
+    n = number[1] or number[2]
+    _, files = find(f"Практика {n}", await get_files(subject), subject, strict=True)
+    materials = [(f["title"], (await get_file_text(f["id"])).strip()) for f in files[:3]]
+    lectures = "\n\n".join(f"=== {title} ===\n{body[:DOC_TEXT_LIMIT]}" for title, body in materials if body)
+    if not lectures:
+        return "", (f"Не могу подтвердить условия практической работы №{n} по предмету «{subject}»: "
+                    "в каталоге нет подходящего документа с доступным текстом. "
+                    "Открой карточку задания в СДО или прикрепи сам файл.")
+    return lectures, ("Вопрос об условиях работы. Используй только эти материалы. Если в них требования "
+                      "прямо не указаны, не подменяй их догадкой и скажи, что нужно открыть карточку в СДО.")
+
+
+_COURSE_HINT = re.compile(
+    r"\b(?:по|из)\s+(?:предмету|курсу|курса)\b|\bпо\s+[А-ЯЁ]{2,}[А-ЯЁа-яё]{0,5}\b"
+    r"|\b(?i:ооп|ооаип|оаип)\b|\b(?i:предмет|курс)\s*[:=]"
+    r"|\bпо\s+[А-ЯЁа-яё]{3,}(?:[- ][А-ЯЁа-яё]{3,}){1,}\b",
+)
+
+
+async def _scheduled_subject(text: str, user_id: int) -> str | None:
+    """Указанный в вопросе курс может быть в расписании, но без файлов."""
+    from database import get_user_group
+    from kapibara.features.lectures.picker import subject_mentioned
+    from kapibara.features.schedule.parser import get_group_subjects
+    return subject_mentioned(text, await get_group_subjects(group_id=await get_user_group(user_id)))
+
+
+async def _chat_file_request(text: str, subject: str, user_id: int) -> dict | None:
     """«Скинь 5 лк по уч деят на предпрят» в чате WebApp — файлы карточками
     (📥 / «В чат»), а не пересказ лекции от ИИ (живой тест). Не просьба о
     файле или предмет не угадан — None, отвечает ИИ."""
@@ -223,15 +270,33 @@ async def _chat_file_request(text: str) -> dict | None:
     from kapibara.core.utils import esc
     if not file_request.is_request(text):
         return None
-    subjects, items = file_request.find(text, await get_files())
-    if not subjects:
-        return None
+    catalog = await get_files()
+    from kapibara.features.lectures.picker import subject_mentioned
+    course_text = file_request.named_file_course_text(text, catalog)
+    lookup_text = course_text if course_text is not None else text
+    catalog_subjects = sorted({f["subject"] for f in catalog if f.get("subject")})
+    named_qualifier = course_text is not None and file_request.has_file_qualifier(course_text)
+    explicit = None
+    if course_text is None or named_qualifier:
+        explicit = subject_mentioned(lookup_text, catalog_subjects) or await _scheduled_subject(lookup_text, user_id)
+    if not explicit:
+        if course_text is not None:
+            unresolved = named_qualifier
+        else:
+            unresolved = bool(_COURSE_HINT.search(text) and file_request.match_subjects(text, catalog_subjects) != [subject])
+        if unresolved:
+            msg = "Не могу однозначно определить предмет из запроса. Укажи точное название или выбери предмет сверху и повтори без названия."
+            return {"content": msg, "html": esc(msg), "reasoning": ""}
+    subjects, items = file_request.find(text, catalog, explicit or subject, strict=True)
     if len(subjects) > 1:
-        msg = "🤔 По какому предмету? Подходят: " + "; ".join(subjects[:8]) + ". Напиши чуть подробнее."
-        return {"content": msg, "html": esc(msg), "reasoning": ""}
+        msg = "По какому предмету искать файл?"
+        return {"content": msg, "html": esc(msg), "reasoning": "", "choose": subjects[:8]}
+    scope = {"subject": explicit} if explicit else {}
     if not items:
-        msg = f"🤷 В папке «{subjects[0]}» такого не нашёл — загляни в «Файлы» (☰ Ещё)."
-        return {"content": msg, "html": esc(msg), "reasoning": ""}
+        where = f" по предмету «{subjects[0]}»" if subjects else ""
+        msg = (f"Не нашёл этот файл{where} в разделе «Файлы». Если он прикреплён только к заданию, "
+               "открой карточку задания в СДО или прикрепи сам файл сюда.")
+        return {"content": msg, "html": esc(msg), "reasoning": "", **scope}
     with_text = await get_file_ids_with_text()
     msg = f"📁 {subjects[0]} — " + ("вот файл:" if len(items) == 1 else f"нашёл {len(items)}" +
                                     (", показываю 8:" if len(items) > 8 else ":"))
@@ -239,7 +304,7 @@ async def _chat_file_request(text: str) -> dict | None:
               "file_name": f.get("file_name") or "", "has_text": f["id"] in with_text,
               "category": category_of(f), "category_label": LABELS[category_of(f)], "can_edit": False}
              for f in items[:8]]
-    return {"content": msg, "html": esc(msg), "reasoning": "", "files": files}
+    return {"content": msg, "html": esc(msg), "reasoning": "", "files": files, **scope}
 
 
 def clean_history(messages: list[ChatMessage]) -> list[dict]:
@@ -274,6 +339,8 @@ async def _solve(history: list, subject: str, context: str, lectures: str,
         earlier = "\n".join(f"{'Студент' if m['role'] == 'user' else 'Ты'}: {m['content'][:500]}"
                              for m in history[-7:-1])
         prompt = (f"Предыдущий разговор:\n{earlier}\n\n" if earlier else "") + f"Сообщение студента: {question}"
+        prompt += ("\nУчти все части вопроса. Если студент просит прочитать надпись или идентификатор с фото, "
+                   "приведи его явно; если не читается, прямо скажи об этом, не угадывай.")
         content = await solve_image(raw, attachment.mime, subject=subject,
                                     lectures=lectures, prompt=prompt + "\n\n" + context)
         return {"content": content, "reasoning": ""}
@@ -359,48 +426,72 @@ async def api_chat(body: ChatBody, user: dict = CurrentUser, x_app: str = Header
     history = clean_history(body.history)
     if not history:
         raise HTTPException(status_code=400, detail="пустая история")
+    from database import get_all_lecture_context
+    from kapibara.features.lectures import day as lecture_day
+    from kapibara.features.lectures import picker as lecture_picker
+    from webapp.routes import chat_schedule
+    from kapibara.core.utils import esc
     subject = body.subject.strip()
     with_text = await get_subjects_with_lecture_text()
-    picked_subject = ""
-    if not subject and history[-1]["role"] == "user":
-        # «завтра МБП, что на лекции?» — предмет по сокращению, без списка
-        # «по какому предмету?» (фронт переключит предмет в шапке)
-        from kapibara.features.lectures import picker as _lp
-        picked_subject = _lp.subject_by_abbrev(history[-1]["content"], with_text) or ""
-        subject = picked_subject
-    # Лекции — только подходящие к вопросу (lecture_picker): после выгрузки
-    # СДО их у предмета сотни тысяч символов. Без выбранного предмета — из
-    # всех предметов, но только при явном совпадении с вопросом.
-    from kapibara.features.lectures import picker as lecture_picker
-    from database import get_all_lecture_context
-    # «Подробнее», «Пример», «а почему?» — ищем по теме прошлых вопросов,
-    # заглушку вложения («Разбери этот файл.») не ищем вовсе
-    query = lecture_picker.search_query(history)
     last = history[-1]["content"] if history[-1]["role"] == "user" else ""
-    if deep and history[-1]["role"] != "user":
+    if history[-1]["role"] != "user" or (not last.strip() and not body.attachment):
         raise HTTPException(status_code=400, detail="нет вопроса")
-    # «скинь практику 3» и «по какому предмету?» — без ИИ, попытку
-    # «Подумать» не тратят; у «Подумать ещё» вопрос уже был отвечен
-    if not body.attachment and not again and history[-1]["role"] == "user":
-        found = await _chat_file_request(history[-1]["content"])
+    picked_subject = lecture_picker.subject_mentioned(last, with_text) or ""
+    if picked_subject:
+        subject = picked_subject
+    # Точные справочные ответы не требуют вызова модели.
+    if not body.attachment and not again:
+        found = await _chat_file_request(last, body.subject.strip(), user["id"])
         if found:
             return found
+        schedule = await chat_schedule.answer(user["id"], history, subject)
+        if schedule is not None:
+            return {"content": schedule, "html": esc(schedule).replace("\n", "<br>"), "reasoning": ""}
+
+    query = lecture_picker.search_query(history)
+    lecture_number = lecture_day.requested_number(last)
+    if (lecture_number is not None or _NUMBERED_PRACTICE.search(last)) and not picked_subject:
+        picked_subject = await _scheduled_subject(last, user["id"]) or ""
+        if picked_subject:
+            subject = picked_subject
+        elif _COURSE_HINT.search(last):
+            msg = "Не могу однозначно определить предмет из запроса. Уточни его название, чтобы я не подставлял другой."
+            return {"content": msg, "html": esc(msg), "reasoning": ""}
+    if lecture_number is not None and subject:
+        all_subject = await get_subject_lecture_context(subject) if subject in with_text else ""
+        number_blocks = lecture_day.numbered_blocks(all_subject, lecture_number)
+        if not number_blocks and not body.attachment:
+            msg = f"В материалах по предмету «{subject}» не нашёл лекцию №{lecture_number}."
+            return {"content": msg, "html": esc(msg), "reasoning": "",
+                    **({"subject": picked_subject} if picked_subject else {})}
+    else:
+        number_blocks = ""
     lectures, sources = "", None
+    practice = None
+    if subject and not body.attachment:
+        practice = await _practice_material(last, subject)
+        if practice and not practice[0]:
+            return {"content": practice[1], "html": esc(practice[1]), "reasoning": "",
+                    **({"subject": picked_subject} if picked_subject else {})}
     searched = False        # поиск по смыслу отработал: пусто — значит, вопрос не про лекции
     # «что будет на лекции завтра / на первой паре?» с известным предметом —
     # какая это лекция по счёту по расписанию и её файл «Лекция N», а не обзор
     # всего курса и случайные куски (Никита 21.10)
     lecture_note = ""
-    if subject and subject in with_text and not body.attachment and last:
+    if practice:
+        lectures, lecture_note = practice
+    elif number_blocks:
+        lectures = lecture_picker.pick(number_blocks, query)
+    elif subject and subject in with_text and not body.attachment and last:
         from kapibara.features.schedule.parser import FETCH_ERRORS
         with aside(logger, "лекция дня", expected=FETCH_ERRORS, level=logging.INFO):
             lectures, lecture_note = await _lecture_of_day(user["id"], subject, last, query)
     # Потом — поиск по смыслу (semantic_search): куски лекций с номером
     # страницы/слайда. «Объясни 3 лекцию» (номер лекции, а не смысл) и пустой
     # индекс (сразу после деплоя) — по-старому, целыми лекциями.
-    if lectures:
+    if lectures or lecture_note:
         pass
-    elif query.strip() and (not subject or subject in with_text) and not lecture_picker.wants_course(query):
+    elif not body.attachment and query.strip() and (not subject or subject in with_text) and not lecture_picker.wants_course(query):
         import sqlite3
         from kapibara.features.ai import embedder
         # не вышло — подбираю лекции по словам (всё, что ниже, остаётся пустым)
@@ -411,7 +502,7 @@ async def api_chat(body: ChatBody, user: dict = CurrentUser, x_app: str = Header
                 if hits:
                     lectures, sources = semantic_search.build_context(hits)
                 searched = embedder.rel_min(embedder.provider()) is not None   # у модели есть порог
-    if lectures or searched:
+    if lectures or searched or lecture_note or body.attachment:
         # нашлось — или поиск решил, что вопрос не про лекции («Буря мглою»,
         # «тебя обижают?»): целые лекции по словам тогда не подмешиваем
         pass
@@ -435,6 +526,9 @@ async def api_chat(body: ChatBody, user: dict = CurrentUser, x_app: str = Header
     context = await build_group_context(user["id"])
     if lecture_note:
         context += "\n" + lecture_note
+    context += ("\nТы встроенный учебный помощник Капибары. Ты не сдаёшь работы в СДО, "
+                "не меняешь оценки и не видишь журнал баллов без явных данных в контексте. "
+                "Не выдумывай личные данные или ссылки; укажи, где их проверить.")
 
     solve = None
     if deep:
@@ -445,6 +539,13 @@ async def api_chat(body: ChatBody, user: dict = CurrentUser, x_app: str = Header
                         "reasoning": ""}
             except think.ThinkError as e:
                 raise HTTPException(status_code=502, detail=str(e)) from e
+    if not body.attachment:
+        earlier = [m.image_name for m in body.history[-20:-1] if m.role == "user" and m.image_name]
+        if earlier:
+            context += ("\nРанее в этом чате было приложено фото. Его исходные пиксели сейчас недоступны; "
+                        "если вопрос о фото, опирайся на видимые в истории описания и ответы. "
+                        "Если нужно заново рассмотреть деталь, попроси прикрепить фото ещё раз. "
+                        "Не утверждай, что фото не присылали.")
     result = await reply(history, subject, context, lectures, sources, body.attachment, solve)
     # кнопка «Подумать ещё» под ответом (подписчикам, не на iPhone); к фото и
     # файлу — нет: модель второго уровня читает только текст

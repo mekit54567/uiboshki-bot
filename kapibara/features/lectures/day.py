@@ -75,3 +75,15 @@ def numbered_blocks(context: str, n: int) -> str:
         if rx.search(title):
             blocks.append(block)
     return "\n\n".join(blocks)
+
+
+_NUMBERED_LECTURE = re.compile(
+    r"(?<![а-яё])(?:лекци[а-яё]*|лк)\.?\s*№?\s*0*(\d{1,3})(?!\d)"
+    r"|(?<![\d.])(\d{1,3})\s*(?:-?(?:я|ю|й|ой|ую)\s*)?(?:лекци[а-яё]*|лк)", re.I,
+)
+
+
+def requested_number(text: str) -> int | None:
+    """Номер явно запрошенной лекции, не число из обычной задачи."""
+    m = _NUMBERED_LECTURE.search(text)
+    return int(m[1] or m[2]) if m else None
