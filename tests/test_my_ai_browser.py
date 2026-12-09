@@ -35,6 +35,7 @@ from tests.test_webapp_auth import _make_init_data
 from tests.test_webapp_smoke_browser import TG_STUB
 
 CALLBACK_PATH = "/test-oauth-client/done"
+CLAUDE_SETTINGS_URL = "https://claude.ai/customize/connectors#no_universal_links"
 VERIFIER = "a" * 64
 CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode().rstrip("=")
 PROVIDER = "qwen"
@@ -723,6 +724,8 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
         page.get_by_role("tab", name="Ещё", exact=True).click()
     entry = page.get_by_role("button", name="Подключить AI-агента", exact=True)
     entry.wait_for()
+    if surface != "mini":
+        page.wait_for_load_state("networkidle")
     assert_model_entry_fits_at_double_font(entry)
     entry.click()
 
@@ -734,10 +737,10 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     panel.get_by_text(re.compile("если её включили для сервиса")).wait_for()
     assert claude.locator("ol > li").count() == 3
     settings = claude.get_by_role("link", name="Открыть настройки Claude", exact=True)
-    assert settings.get_attribute("href") == "https://claude.ai/plugins"
+    assert settings.get_attribute("href") == CLAUDE_SETTINGS_URL
     assert "Use your own OAuth client" in claude.inner_text()
     assert "Client Secret оставь пустым" in claude.inner_text()
-    assert claude.locator("code").all_text_contents() == [origin + "/mcp", "claude"]
+    assert claude.locator("code").all_text_contents() == [CLAUDE_SETTINGS_URL, origin + "/mcp", "claude"]
     assert panel.get_by_role("link", name="Открыть плагины ChatGPT").count() == 0
 
     panel.evaluate("""root => {
@@ -749,26 +752,28 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     settings.scroll_into_view_if_needed()
     assert settings.bounding_box()["height"] >= 44
     controls = claude.locator("li a, li button")
-    assert controls.evaluate_all("""controls => controls.length === 3 && controls.every(control => {
+    assert controls.count() == 4
+    assert controls.evaluate_all("""controls => controls.flatMap(control => {
       const text = control.firstChild;
-      return [...text.textContent.matchAll(/[^ ]+/g)].every(word => {
+      return [...text.textContent.matchAll(/[^ ]+/g)].filter(word => {
         const range = new Range();
         range.setStart(text, word.index);
         range.setEnd(text, word.index + word[0].length);
-        return range.getClientRects().length === 1;
-      });
-    })""")
+        return range.getClientRects().length !== 1;
+      }).map(word => [text.textContent, word[0]]);
+    })""") == []
     capture(page, f"claude-open-settings-320-{surface}-{theme}-200")
-    settings_url = "https://claude.ai/plugins"
-    page.context.route(settings_url, lambda route: route.fulfill(status=200, body="Claude settings fixture"))
+    page.context.route(CLAUDE_SETTINGS_URL.split("#")[0],
+                       lambda route: route.fulfill(status=200, body="Claude settings fixture"))
     with page.context.expect_page() as opened:
         settings.click()
     popup = opened.value
-    popup.wait_for_url(settings_url)
+    popup.wait_for_url(CLAUDE_SETTINGS_URL)
     assert popup.locator("body").inner_text() == "Claude settings fixture"
     popup.close()
     page.bring_to_front()
     for label, value, feedback in (
+        ("Скопировать ссылку", CLAUDE_SETTINGS_URL, "Ссылка на настройки Claude скопирована."),
         ("Скопировать адрес", origin + "/mcp", "Адрес скопирован."),
         ("Скопировать Client ID", "claude", "Client ID скопирован."),
     ):
@@ -808,6 +813,12 @@ def test_claude_manual_setup_on_direct_url(stand, monkeypatch, ready):
       getSelection().addRange(range);
       return getSelection().toString();
     }""") == "claude"
+    settings_step = claude.locator("ol > li").first
+    settings_step.get_by_role("button", name="Скопировать ссылку", exact=True).click()
+    settings_step.get_by_role("status").filter(has_text="Не удалось скопировать").wait_for()
+    settings_url = settings_step.locator("code")
+    assert settings_url.inner_text() == CLAUDE_SETTINGS_URL
+    assert settings_url.evaluate("el => getComputedStyle(el).userSelect") == "text"
     capture(page, "claude-manual-copy-fallback-320")
 
 

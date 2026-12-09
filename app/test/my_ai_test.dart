@@ -227,18 +227,34 @@ void main() {
 
   for (final palette in [Palette.paper, Palette.night]) {
     testWidgets('ручное подключение Claude при 320 и 200%, тёмная: ${palette.dark}', (t) async {
+      const settingsUrl = 'https://claude.ai/customize/connectors#no_universal_links';
+      const mcpUrl = 'https://example.test/mcp';
       await loadFonts();
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(320, 568);
       t.platformDispatcher.textScaleFactorTestValue = 2;
       addTearDown(t.view.reset);
       addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      final messenger = t.binding.defaultBinaryMessenger;
+      final launches = <MethodCall>[];
+      final copied = <String>[];
+      messenger.setMockMethodCallHandler(launcher, (call) async {
+        launches.add(call);
+        return true;
+      });
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
       final api = fakeApi(
         overrides: {
           'GET /api/my-ai': {
             'account': 'Тестовый студент',
             'eligible': true,
-            'mcp_url': 'https://example.test/mcp',
+            'mcp_url': mcpUrl,
             'clients': [
               {'id': 'claude', 'name': 'Claude', 'manual_ready': true, 'url': 'https://example.test/connect'},
             ],
@@ -254,14 +270,26 @@ void main() {
       await settle(t);
       await t.tap(claude.hitTestable());
       await settle(t);
-      for (final label in ['Открыть настройки Claude', 'Скопировать адрес', 'Скопировать Client ID']) {
+      for (final label in [
+        'Открыть настройки Claude',
+        'Скопировать ссылку',
+        'Скопировать адрес',
+        'Скопировать Client ID',
+      ]) {
         final button = find.widgetWithText(TextButton, label);
         await t.ensureVisible(button);
         await settle(t);
         expect(button.hitTestable(), findsOneWidget);
         expect(t.getSize(button).height, greaterThanOrEqualTo(48));
         expect(t.getTopRight(button).dx, lessThanOrEqualTo(320));
+        await t.tap(button.hitTestable());
+        await settle(t);
       }
+      expect(launches, hasLength(1));
+      expect(launches.single.method, 'launch');
+      expect(launches.single.arguments, containsPair('url', settingsUrl));
+      expect(launches.single.arguments, containsPair('useSafariVC', false));
+      expect(copied, [settingsUrl, mcpUrl, 'claude']);
       expect(find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'claude'), findsOneWidget);
       expect(
         find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'https://example.test/mcp'),
@@ -269,6 +297,7 @@ void main() {
       );
       expect(find.text('Подключить'), findsNothing);
       expect(find.text('Открыть ИИ'), findsNothing);
+      expect(t.takeException(), isNull);
     });
   }
 
