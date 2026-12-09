@@ -73,7 +73,7 @@ callback. Добавить в `PERSONAL_AI_CLIENTS` только после по
 ```
 
 Сохранить другие настроенные сервисы в этом JSON. Добавить нужный аккаунт в
-`PERSONAL_AI_REVIEWERS`. В браузере открыть [плагины ChatGPT](https://chatgpt.com/plugins),
+`PERSONAL_AI_REVIEWERS`. В браузере открыть [плагины ChatGPT](https://chatgpt.com/plugins?no_universal_links=1),
 выбрать «Добавить пользовательский сервер MCP», указать адрес Капибары и OAuth с DCR.
 Для первого чтения выбрать разрешение `study.read`. Сверить адрес возврата в
 управлении коннектором и проверить авторизацию на тестовом аккаунте.

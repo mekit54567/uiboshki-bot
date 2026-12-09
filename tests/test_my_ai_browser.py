@@ -627,9 +627,14 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     capture(page, f"selection-{width}-{theme}-{'fresh' if fresh else 'classic'}")
     card.locator(":scope > summary").click()
     assert card.locator("ol li").count() == 3
+    plugins_url = "https://chatgpt.com/plugins?no_universal_links=1"
+    plugins = card.get_by_role("link", name="Открыть плагины ChatGPT")
+    assert plugins.get_attribute("href") == plugins_url
+    assert plugins.get_attribute("target") == "_blank"
+    card.get_by_role("button", name="Скопировать ссылку на плагины").click()
+    assert page.evaluate("navigator.clipboard.readText()") == plugins_url
     card.get_by_role("button", name="Скопировать адрес").click()
     assert page.evaluate("navigator.clipboard.readText()") == origin + "/mcp"
-    assert card.get_by_role("link", name="Открыть плагины ChatGPT").get_attribute("href") == "https://chatgpt.com/plugins"
     assert_ai_model_selection(page)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, f"chatgpt-card-{width}-{theme}-{'fresh' if fresh else 'classic'}")
@@ -659,6 +664,8 @@ def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
     capture(page, "mini-app-selection-320-dark")
     chatgpt.click()
     dialog.get_by_role("button", name="Скопировать адрес").wait_for()
+    plugins = dialog.get_by_role("link", name="Открыть плагины ChatGPT")
+    assert plugins.get_attribute("href") == "https://chatgpt.com/plugins?no_universal_links=1"
     assert_ai_model_selection(dialog)
     capture(page, "mini-app-menu-320-dark")
     dialog.get_by_role("button", name="Закрыть").click()

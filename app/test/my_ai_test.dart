@@ -200,7 +200,12 @@ void main() {
         expect(t.getTopLeft(instruction).dx, greaterThanOrEqualTo(0));
         expect(t.getTopRight(instruction).dx, lessThanOrEqualTo(320));
       }
-      for (final action in ['Открыть плагины ChatGPT', 'Скопировать адрес', 'Справка OpenAI']) {
+      for (final action in [
+        'Открыть плагины ChatGPT',
+        'Скопировать ссылку на плагины',
+        'Скопировать адрес',
+        'Справка OpenAI',
+      ]) {
         final button = find.widgetWithText(TextButton, action);
         await t.ensureVisible(button);
         await t.pumpAndSettle();
@@ -320,14 +325,30 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('повторное подключение ChatGPT свёрнуто под разрешениями', (t) async {
+  testWidgets('повторное подключение ChatGPT открывает веб-версию и копирует отдельные адреса', (t) async {
     phone(t);
+    const pluginsUrl = 'https://chatgpt.com/plugins?no_universal_links=1';
+    const mcpUrl = 'https://example.test/mcp';
+    final messenger = t.binding.defaultBinaryMessenger;
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    final launches = <MethodCall>[];
+    final copied = <String>[];
+    messenger.setMockMethodCallHandler(launcher, (call) async {
+      launches.add(call);
+      return true;
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
     final api = fakeApi(
       overrides: {
         'GET /api/my-ai': {
           'account': 'Студент',
           'eligible': true,
-          'mcp_url': 'https://example.test/mcp',
+          'mcp_url': mcpUrl,
           'clients': [
             {'id': 'chatgpt', 'name': 'ChatGPT', 'manual': true},
           ],
@@ -360,10 +381,32 @@ void main() {
     expect(find.text('Справка OpenAI'), findsOneWidget);
     expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
 
+    await t.ensureVisible(setup);
+    await settle(t);
+    await t.tap(setup.hitTestable());
+    await settle(t);
+    expect(launches, hasLength(1));
+    expect(launches.single.method, 'launch');
+    expect(launches.single.arguments, containsPair('url', pluginsUrl));
+    expect(launches.single.arguments, containsPair('useSafariVC', false));
+
+    for (final label in ['Скопировать ссылку на плагины', 'Скопировать адрес']) {
+      final button = find.widgetWithText(TextButton, label);
+      await t.ensureVisible(button);
+      await settle(t);
+      await t.tap(button.hitTestable());
+      await settle(t);
+    }
+    expect(copied, [pluginsUrl, mcpUrl]);
+    await t.ensureVisible(reconnect);
+    await settle(t);
     await t.tap(reconnect.hitTestable());
     await settle(t);
     expect(setup, findsNothing);
-    expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
+    final revoke = find.text('Отозвать подключение');
+    await t.ensureVisible(revoke);
+    await settle(t);
+    expect(revoke.hitTestable(), findsOneWidget);
   });
 
   testWidgets('частичный отзыв сохраняет чтение, полный снимает подключение', (t) async {

@@ -1,4 +1,7 @@
 "use strict";
+// ChatGPT исключает такие ссылки из Universal Links на iOS.
+const CHATGPT_PLUGINS_URL = "https://chatgpt.com/plugins?no_universal_links=1";
+
 window.showMyAI = async function (root, api, params = null, focusClient = null) {
   const rights = {"study.read":"Расписание, дедлайны и баллы","files.read":"Материалы и файлы работ",
     "settings.write":"Изменение личных целей и напоминаний","submit.write":"Сдача работ в СДО"};
@@ -256,8 +259,9 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       if (grant) add("summary", "Как подключить ещё раз", guide);
       const steps = add("ol", "", guide);
       const first = add("li", "", steps);
-      link("Открыть плагины ChatGPT", "https://chatgpt.com/plugins", first).className = "my-ai-settings-link";
-      add("p", "В браузере выбери «Добавить» → «Добавить пользовательский сервер MCP».", first);
+      link("Открыть плагины ChatGPT", CHATGPT_PLUGINS_URL, first).className = "my-ai-settings-link";
+      copyValue(CHATGPT_PLUGINS_URL, "Скопировать ссылку на плагины", "Ссылка на плагины скопирована.", first);
+      add("p", "В веб-версии ChatGPT выбери «Добавить» → «Добавить пользовательский сервер MCP».", first);
       const second = add("li", "", steps);
       add("p", "Назови плагин «Капибара», вставь адрес ниже, выбери OAuth и создай плагин.", second);
       copyValue(address, "Скопировать адрес", "Адрес скопирован.", second);
