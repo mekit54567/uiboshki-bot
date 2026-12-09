@@ -42,6 +42,13 @@ DTEND;TZID=Europe/Moscow:20261226T141000
 LOCATION:А-18 (В-78)
 END:VEVENT
 BEGIN:VEVENT
+UID:graded-credit
+SUMMARY:ЗД Производственная практика
+DTSTART;TZID=Europe/Moscow:20261228T090000
+DTEND;TZID=Europe/Moscow:20261228T103000
+LOCATION:А-19 (В-78)
+END:VEVENT
+BEGIN:VEVENT
 UID:coding-day
 SUMMARY:ПР ООАиП
 DTSTART;TZID=Europe/Moscow:20261210T124000
@@ -115,6 +122,24 @@ def test_direct_schedule(db, monkeypatch, no_model, calendar, question, expected
         assert "15.01" not in answer["content"]
     if "после 11" in question:
         assert "11.01" not in answer["content"]
+
+
+@pytest.mark.parametrize(("question", "subject", "expected", "forbidden"), [
+    ("Когда ближайший зачёт?", "", ("26.12.2026, 12:40",), "28.12.2026"),
+    ("Когда ближайший зачёт с оценкой?", "", ("28.12.2026, 09:00", "Зачёт с оценкой"), "26.12.2026"),
+    ("Покажи зачёты с 26 по 28 декабря", "", ("26.12.2026, 12:40", "28.12.2026, 09:00"), "Сессия"),
+    ("Покажи зачет с оценкой 26 декабря", "", ("нет событий этого типа",), "Моделирование"),
+    ("Когда зачёт с оценкой по производственной практике 28 декабря?", "Моделирование бизнес-процессов",
+     ("28.12.2026, 09:00", "А-19 (В-78)"), "Моделирование"),
+    ("Когда зачёт с оценкой по моделированию бизнес-процессов?", "Производственная практика",
+     ("нет событий этого типа (Моделирование бизнес-процессов)",), "28.12.2026, 09:00"),
+])
+def test_graded_credit_schedule_filters_kind_date_and_subject(db, monkeypatch, no_model, calendar,
+                                                             question, subject, expected, forbidden):
+    client, headers = _client(monkeypatch)
+    content = ask(client, headers, question, subject)["content"]
+    assert all(text in content for text in expected), content
+    assert forbidden not in content
 
 
 @pytest.mark.parametrize("subject", ["", "Экономика"])

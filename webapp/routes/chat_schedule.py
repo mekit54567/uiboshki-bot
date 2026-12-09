@@ -14,7 +14,10 @@ _KIND_NAMES = {
     "зачет": "зачёт", "зач": "зачёт", "зд": "зачёт с оценкой",
     "консультаци": "консультация",
 }
-_ASSESSMENT = re.compile(r"\b(экзамен|зач[её]т|консультаци)[а-яё]*\b", re.I)
+_ASSESSMENT = re.compile(
+    r"\b(?:(?P<graded_credit>зач[её]т[а-яё]*\s+с\s+оценкой)"
+    r"|(?P<kind>экзамен|зач[её]т|консультаци)[а-яё]*)\b", re.I,
+)
 _ASK = re.compile(r"\b(когда|где|во сколько|каки[ейх]|как(?:ой|ая|ое)|буд[еуы][тм]|покажи|расписани[ея]|ближайш[а-яё]*)\b", re.I)
 _SCHEDULE = re.compile(r"\b(пар[аыуе]|расписани[ея]|заняти[еяй]|урок[иаов]*|перв[а-яё]+\s+пар[аые])\b", re.I)
 _FOLLOWUP = re.compile(
@@ -162,7 +165,10 @@ async def answer(user_id: int, history: list[dict], subject: str, now: datetime 
         period = _period(text, now)
     except ValueError:
         return "Не получилось разобрать дату. Напиши её в формате ДД.ММ.ГГГГ."
-    kinds = {_KIND_NAMES[part.lower().replace("ё", "е")] for part in _ASSESSMENT.findall(text)}
+    kinds = {
+        _KIND_NAMES["зд"] if match["graded_credit"] else _KIND_NAMES[match["kind"].lower().replace("ё", "е")]
+        for match in _ASSESSMENT.finditer(text)
+    }
     if not period and not kinds and not _FIRST.search(text):
         return "На какую дату или неделю показать расписание?"
     start, end = period or (now.date(), now.date() + timedelta(days=90 if kinds else 7))
