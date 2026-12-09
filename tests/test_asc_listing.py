@@ -104,6 +104,10 @@ def mock_api(monkeypatch):
         if key not in routes:
             pytest.fail(f"unexpected API request {key!r}")
         payload = routes[key]
+        if callable(payload):
+            payload = payload(request)
+        if isinstance(payload, httpx.Response):
+            return payload
         return httpx.Response(200, json=payload.pop(0) if isinstance(payload, list) else payload)
 
     def asc(token, dry):
@@ -162,7 +166,8 @@ def test_group_and_manual_release_required_before_writes(args, mock_api, monkeyp
 def test_dry_distribution_plans_actions_without_writes(args, mock_api, capsys):
     routes, requests = mock_api
     routes[("GET", "/v1/apps/app/reviewSubmissions")] = {"data": []}
-    assert asc_listing.main(args + ["--beta-group-id=internal", "--submit-for-review", "--dry-run"]) == 0
+    previous_published(routes)
+    assert asc_listing.main(args + ["--beta-group-id=auto", "--submit-for-review", "--dry-run"]) == 0
     assert all(key[0] == "GET" for key, _ in requests)
     assert "будет добавлена в TestFlight internal" in capsys.readouterr().out
 
@@ -182,6 +187,7 @@ def test_second_deploy_check_stops_distribution(args, mock_api, monkeypatch):
     ]}
     routes[("GET", "/v1/apps/app/reviewSubmissions")] = {"data": []}
     routes[("GET", "/v1/appStoreVersions/version/relationships/build")] = {"data": {"id": "build"}}
+    routes[("GET", "/v1/appStoreVersions/version/appStoreReviewDetail")] = review_info()
     monkeypatch.setattr(asc_listing, "upload_listing", Mock())
     monkeypatch.setattr(asc_listing, "require_deploy", Mock(side_effect=[None, asc_listing.AscError("сервер сменился")]))
     assert asc_listing.main(args + ["--beta-group-id=internal", "--submit-for-review",
@@ -203,12 +209,15 @@ def test_already_submitted_build_is_not_rewritten(args, mock_api, monkeypatch):
 def test_review_targets_selected_build_group_and_version(args, mock_api, monkeypatch):
     routes, requests = mock_api
     item = {"id": "item", "relationships": {"appStoreVersion": {"data": {"id": "version"}}}}
+    previous_published(routes)
     routes.update({
         ("GET", "/v1/apps/app/reviewSubmissions"): {"data": []},
         ("POST", "/v1/appStoreVersions"): {"data": {"id": "version"}},
         ("GET", "/v1/appStoreVersions/version/appStoreVersionLocalizations"): {"data": []},
         ("POST", "/v1/appStoreVersionLocalizations"): {"data": {"id": "ru"}},
         ("GET", "/v1/appStoreVersions/version/relationships/build"): {"data": {"id": "build"}},
+        ("GET", "/v1/appStoreVersions/version/appStoreReviewDetail"): [{"data": None}, review_info(), review_info()],
+        ("POST", "/v1/appStoreReviewDetails"): review_info(),
         ("GET", "/v1/betaGroups/internal/relationships/builds"): [{"data": []}, {"data": [{"id": "build"}]}],
         ("POST", "/v1/betaGroups/internal/relationships/builds"): {},
         ("GET", "/v1/builds/build/buildBetaDetail"): {"data": {
@@ -227,6 +236,9 @@ def test_review_targets_selected_build_group_and_version(args, mock_api, monkeyp
     assert gate.call_args_list == [call("a" * 40), call("a" * 40)]
     mutations = {key: body for key, body in requests if key[0] != "GET"}
     assert mutations[("POST", "/v1/appStoreVersions")]["data"]["attributes"]["releaseType"] == "MANUAL"
+    assert mutations[("POST", "/v1/appStoreReviewDetails")]["data"]["relationships"]["appStoreVersion"] == {
+        "data": {"type": "appStoreVersions", "id": "version"},
+    }
     assert mutations[("POST", "/v1/betaGroups/internal/relationships/builds")]["data"] == [
         {"type": "builds", "id": "build"},
     ]
@@ -280,9 +292,105 @@ def test_unclear_review_result_is_read_once_and_never_resubmitted():
     asc.get.return_value = [{"relationships": {"appStoreVersion": {"data": {"id": version_id}}}}]
     asc.call.side_effect = [
         {"data": {"attributes": {"releaseType": "MANUAL"}}}, {"data": {"id": build_id}},
-        {}, {"data": {"attributes": {"state": "READY_FOR_REVIEW"}}},
+        review_info(), {}, {"data": {"attributes": {"state": "READY_FOR_REVIEW"}}},
     ]
     with pytest.raises(asc_listing.AscError, match="не подтвердил подачу"):
         asc_listing.submit_review(asc, "app", version_id, build_id, review_id, True)
     path = f"/v1/reviewSubmissions/{review_id}"
     assert [c.args for c in asc.call.call_args_list[-2:]] == [("PATCH", path), ("GET", path)]
+
+
+def review_info(**attrs):
+    return {"data": {"id": "detail", "attributes": {
+        "contactFirstName": "Test", "contactLastName": "Operator", "contactEmail": "test@example.invalid",
+        "contactPhone": "+15550100101", "demoAccountRequired": True, "demoAccountName": "fixture-demo",
+        "demoAccountPassword": "fixture-password", "notes": "Fixture app review steps", **attrs,
+    }}}
+
+
+def previous_published(routes):
+    def versions(request):
+        if request.url.params.get("filter[versionString]"):
+            return {"data": []}
+        return {"data": [
+            {"id": "other-platform", "attributes": {"appVersionState": "READY_FOR_DISTRIBUTION", "platform": "MAC_OS",
+                                                     "versionString": "2.0.1"}},
+            {"id": "expired", "attributes": {"appVersionState": "REPLACED_WITH_NEW_VERSION", "platform": "IOS",
+                                             "versionString": "2.0.1"}},
+            {"id": "previous", "attributes": {"appVersionState": "READY_FOR_DISTRIBUTION", "platform": "IOS",
+                                              "versionString": "2.0.1"}},
+        ]}
+
+    routes[("GET", "/v1/apps/app/appStoreVersions")] = versions
+    routes[("GET", "/v1/appStoreVersions/previous/appStoreReviewDetail")] = review_info()
+
+
+def test_incomplete_review_details_block_before_mutations(args, mock_api, monkeypatch, capsys):
+    routes, requests = mock_api
+    routes[("GET", "/v1/apps/app/appStoreVersions")] = {"data": [
+        {"id": "version", "attributes": {"releaseType": "MANUAL", "appVersionState": "PREPARE_FOR_SUBMISSION"}},
+    ]}
+    routes[("GET", "/v1/apps/app/reviewSubmissions")] = {"data": []}
+    routes[("GET", "/v1/appStoreVersions/version/appStoreReviewDetail")] = review_info(demoAccountPassword="••••••")
+    monkeypatch.setattr(asc_listing, "require_deploy", Mock())
+    assert asc_listing.main(args + ["--submit-for-review", "--expected-deploy-sha", "a" * 40]) == 1
+    assert all(key[0] == "GET" for key, _ in requests)
+    error = capsys.readouterr().err
+    assert "demoAccountPassword" in error
+    assert "••••••" not in error
+    assert "test@example.invalid" not in error
+
+
+def test_metadata_inherited_by_apple_is_never_overwritten():
+    asc = Mock(dry=False)
+    asc.call.return_value = review_info(demoAccountPassword="new-review-code")
+    asc_listing.fill_review_details(asc, "version", review_info()["data"]["attributes"])
+    asc.call.assert_called_once_with("GET", "/v1/appStoreVersions/version/appStoreReviewDetail", missing_ok=True)
+
+
+def test_existing_empty_review_details_are_patched_and_read_back():
+    asc = Mock(dry=False)
+    values = review_info()["data"]["attributes"]
+    asc.call.side_effect = [{"data": {"id": "empty", "attributes": {"demoAccountRequired": False}}}, {}, review_info()]
+    asc_listing.fill_review_details(asc, "version", values)
+    assert asc.call.call_args_list[1] == call("PATCH", "/v1/appStoreReviewDetails/empty", json={"data": {
+        "type": "appStoreReviewDetails", "id": "empty", "attributes": values,
+    }})
+
+
+def test_missing_donor_details_stop_before_creating_version(args, mock_api, monkeypatch):
+    routes, requests = mock_api
+    previous_published(routes)
+    routes[("GET", "/v1/apps/app/reviewSubmissions")] = {"data": []}
+    routes[("GET", "/v1/appStoreVersions/previous/appStoreReviewDetail")] = httpx.Response(404)
+    monkeypatch.setattr(asc_listing, "require_deploy", Mock())
+    assert asc_listing.main(args + ["--submit-for-review", "--expected-deploy-sha", "a" * 40]) == 1
+    assert all(key[0] == "GET" for key, _ in requests)
+
+
+def test_review_api_error_never_logs_credentials(args, mock_api, monkeypatch, capsys):
+    routes, _ = mock_api
+    previous_published(routes)
+    routes[("GET", "/v1/apps/app/reviewSubmissions")] = {"data": []}
+    routes[("GET", "/v1/appStoreVersions/previous/appStoreReviewDetail")] = httpx.Response(
+        403, json={"errors": [{"detail": "fixture-password and test@example.invalid"}]}
+    )
+    monkeypatch.setattr(asc_listing, "require_deploy", Mock())
+    assert asc_listing.main(args + ["--submit-for-review", "--expected-deploy-sha", "a" * 40]) == 1
+    error = capsys.readouterr().err
+    assert "403" in error
+    assert "fixture-password" not in error
+    assert "test@example.invalid" not in error
+
+
+def test_auto_group_prefers_unique_automatic_group_and_honors_explicit_choice():
+    asc = Mock()
+    manual = {"id": "internal", "attributes": {"isInternalGroup": True}}
+    auto = {"id": "all-internal", "attributes": {"isInternalGroup": True, "hasAccessToAllBuilds": True}}
+    external = {"id": "public", "attributes": {"isInternalGroup": False, "hasAccessToAllBuilds": True}}
+    asc.call.return_value = {"data": [manual, external, auto]}
+    assert asc_listing.internal_group(asc, "app", "auto") == auto
+    assert asc_listing.internal_group(asc, "app", "internal") == manual
+    asc.call.return_value = {"data": [manual, {"id": "other", "attributes": manual["attributes"]}]}
+    with pytest.raises(asc_listing.AscError, match="не определяется однозначно"):
+        asc_listing.internal_group(asc, "app", "auto")

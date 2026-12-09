@@ -20,7 +20,7 @@ on:
         description: "ID успешного app-build с загрузкой этой сборки в TestFlight"
         required: false
       beta_group_id:
-        description: "ID существующей внутренней группы TestFlight (необязательно)"
+        description: "ID внутренней группы TestFlight или auto (необязательно)"
         required: false
       submit_for_review:
         description: "Отправить на App Review с ручным выпуском"

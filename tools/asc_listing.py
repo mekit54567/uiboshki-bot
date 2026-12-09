@@ -36,6 +36,11 @@ BUNDLE_ID = "ru.uiboshki.app"
 SUBMITTED_STATES = {"WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE"}
 REVIEW_RECEIVED_STATES = {"WAITING_FOR_REVIEW", "IN_REVIEW"}
 INTERNAL_BETA_READY_STATES = {"READY_FOR_BETA_TESTING", "IN_BETA_TESTING"}
+PUBLISHED_STATES = {"READY_FOR_DISTRIBUTION", "READY_FOR_SALE"}
+REVIEW_REQUIRED_TEXT = (
+    "contactFirstName", "contactLastName", "contactPhone", "contactEmail", "demoAccountName", "demoAccountPassword",
+)
+REVIEW_TEXT = (*REVIEW_REQUIRED_TEXT, "notes")
 # App Store Connect использует старые идентификаторы размеров по API.
 SETS = {
     "appstore-6.9": ("APP_IPHONE_67", (1320, 2868)),
@@ -58,12 +63,17 @@ class Asc:
         self.http = httpx.Client(base_url=API, timeout=60, headers={"Authorization": f"Bearer {token}"})
         self.dry = dry
 
-    def call(self, method: str, path: str, **kw) -> dict:
+    def call(self, method: str, path: str, *, missing_ok: bool = False, **kw) -> dict:
         if self.dry and method != "GET":
             print(f"[dry-run] {method} {path}")
             return {"data": {"id": "DRY"}}
         r = self.http.request(method, path, **kw)
+        if missing_ok and r.status_code == 404:
+            return {"data": None}
         if r.status_code >= 300:
+            if "/appStoreReviewDetail" in path or "/reviewSubmission" in path:
+                # App Store Connect can include submitted data in its error detail.
+                raise AscError(f"{method} App Review Information → {r.status_code}")
             raise AscError(f"{method} {path} → {r.status_code}: {r.text[:600]}")
         return r.json() if r.content else {}
 
@@ -93,6 +103,78 @@ def create_version(asc: Asc, app_id: str, version: str) -> str:
     vid = asc.call("POST", "/v1/appStoreVersions", json=body)["data"]["id"]
     print(f"версия {version} {'будет создана' if asc.dry else 'создана'}")
     return vid
+
+
+def review_details(asc: Asc, version_id: str) -> dict:
+    return asc.call("GET", f"/v1/appStoreVersions/{version_id}/appStoreReviewDetail", missing_ok=True).get("data") or {}
+
+
+def has_review_text(attributes: dict, key: str) -> bool:
+    value = attributes.get(key)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def needs_review_details(details: dict) -> bool:
+    attrs = details.get("attributes", {})
+    missing = [key for key in REVIEW_REQUIRED_TEXT if not has_review_text(attrs, key)]
+    password = attrs.get("demoAccountPassword")
+    if isinstance(password, str) and password.strip() and (
+            set(password.strip()) <= set("*•●") or password.strip().lower() in ("redacted", "<redacted>")):
+        missing.append("demoAccountPassword")
+    if attrs.get("demoAccountRequired") is True:
+        if not missing:
+            return False
+    else:
+        missing.append("demoAccountRequired")
+    if any(has_review_text(attrs, key) for key in REVIEW_TEXT) or attrs.get("demoAccountRequired") is True:
+        raise AscError("App Review Information заполнена частично. Не хватает: " + ", ".join(missing))
+    return True
+
+
+def published_review_details(asc: Asc, app_id: str, version: str) -> dict:
+    def version_number(value: str) -> tuple[int, ...]:
+        parts = tuple(map(int, value.split(".")))
+        return parts + (0,) * (3 - len(parts))
+
+    reply = asc.call("GET", f"/v1/apps/{app_id}/appStoreVersions",
+                     params={"filter[platform]": "IOS", "limit": 200})
+    if reply.get("links", {}).get("next"):
+        raise AscError("App Store Connect вернул неполный список версий iOS")
+    earlier = []
+    for candidate in reply.get("data", []):
+        attrs = candidate["attributes"]
+        state = attrs.get("appVersionState") or attrs.get("appStoreState")
+        if (attrs.get("platform") == "IOS" and state in PUBLISHED_STATES
+                and version_number(attrs["versionString"]) < version_number(version)):
+            earlier.append(candidate)
+    if not earlier:
+        raise AscError("не найдена предыдущая опубликованная версия iOS для App Review Information")
+    newest = max(version_number(candidate["attributes"]["versionString"]) for candidate in earlier)
+    donors = [candidate for candidate in earlier if version_number(candidate["attributes"]["versionString"]) == newest]
+    if len(donors) != 1:
+        raise AscError("предыдущая опубликованная версия iOS не определяется однозначно")
+    donor = donors[0]
+    details = review_details(asc, donor["id"])
+    if needs_review_details(details):
+        raise AscError("на опубликованной версии нет контактов и демо-входа для App Review")
+    attrs = details["attributes"]
+    copied = {key: attrs[key] for key in REVIEW_TEXT if has_review_text(attrs, key)}
+    return {**copied, "demoAccountRequired": True}
+
+
+def fill_review_details(asc: Asc, version_id: str, attrs: dict) -> None:
+    current = review_details(asc, version_id)
+    if not needs_review_details(current):
+        return  # App Store Connect may have inherited the metadata itself.
+    data = {"type": "appStoreReviewDetails", "attributes": attrs}
+    if current:
+        detail_id = current["id"]
+        asc.call("PATCH", f"/v1/appStoreReviewDetails/{detail_id}", json={"data": {**data, "id": detail_id}})
+    else:
+        data["relationships"] = {"appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}}}
+        asc.call("POST", "/v1/appStoreReviewDetails", json={"data": data})
+    if not asc.dry and needs_review_details(review_details(asc, version_id)):
+        raise AscError("App Store Connect не подтвердил контакты и демо-вход для App Review")
 
 
 def set_whats_new(asc: Asc, version_id: str, text: str) -> list[dict]:
@@ -187,9 +269,18 @@ def require_deploy(expected: str) -> None:
 
 
 def internal_group(asc: Asc, app_id: str, group_id: str) -> dict:
-    groups = asc.get(f"/v1/apps/{app_id}/betaGroups", limit=200)
-    group = next((g for g in groups if g["id"] == group_id), None)
-    if not group or group["attributes"].get("isInternalGroup") is not True:
+    reply = asc.call("GET", f"/v1/apps/{app_id}/betaGroups", params={"limit": 200})
+    if reply.get("links", {}).get("next"):
+        raise AscError("App Store Connect вернул неполный список групп TestFlight")
+    internal = [group for group in reply["data"] if group["attributes"].get("isInternalGroup") is True]
+    if group_id == "auto":
+        automatic = [group for group in internal if group["attributes"].get("hasAccessToAllBuilds") is True]
+        eligible = automatic or internal
+        if len(eligible) != 1:
+            raise AscError("внутренняя группа TestFlight не определяется однозначно; укажи её ID")
+        return eligible[0]
+    group = next((group for group in internal if group["id"] == group_id), None)
+    if not group:
         raise AscError("указанная группа TestFlight не найдена среди внутренних групп приложения")
     return group
 
@@ -250,6 +341,8 @@ def submit_review(asc: Asc, app_id: str, version_id: str, build_id: str,
     version = asc.call("GET", f"/v1/appStoreVersions/{version_id}")["data"]
     if version["attributes"].get("releaseType") != "MANUAL" or attached_build(asc, version_id) != build_id:
         raise AscError("перед App Review проверь ручной выпуск и прикреплённую сборку")
+    if needs_review_details(review_details(asc, version_id)):
+        raise AscError("контакты и демо-вход для App Review отсутствуют")
     if review_id is None:
         review_id = asc.call("POST", "/v1/reviewSubmissions", json={"data": {
             "type": "reviewSubmissions", "attributes": {"platform": "IOS"},
@@ -321,7 +414,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--whats-new", required=True, type=Path)
     ap.add_argument("--screens", required=True, type=Path)
     ap.add_argument("--build-number")
-    ap.add_argument("--beta-group-id")
+    ap.add_argument("--beta-group-id", help="ID внутренней группы TestFlight или auto")
     ap.add_argument("--submit-for-review", action="store_true")
     ap.add_argument("--expected-deploy-sha", type=str.lower)
     ap.add_argument("--dry-run", action="store_true")
@@ -363,10 +456,17 @@ def main(argv: list[str]) -> int:
             if not already_submitted and state not in {"PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW"}:
                 raise AscError(f"проверь состояние версии {state} в App Store Connect")
 
-        draft = (review_draft(asc, app_id, version_id)
-                 if a.submit_for_review and not already_submitted else (None, False))
+        preparing_review = a.submit_for_review and not already_submitted
+        draft = review_draft(asc, app_id, version_id) if preparing_review else (None, False)
+        copied = None
+        if preparing_review and (not version_id or needs_review_details(review_details(asc, version_id))):
+            copied = published_review_details(asc, app_id, a.version)
         if not already_submitted:
             version_id = version_id or create_version(asc, app_id, a.version)
+            if copied and version_id != "DRY":
+                fill_review_details(asc, version_id, copied)
+            if copied:
+                print("контакты и демо-вход проверены на предыдущей опубликованной версии iOS")
             upload_listing(asc, version_id, text, sets)
             if build_id and version_id != "DRY":
                 attach_build(asc, version_id, build_id)
@@ -387,7 +487,7 @@ def main(argv: list[str]) -> int:
                 submit_review(asc, app_id, version_id, build_id, *draft)
         elif not a.submit_for_review and not a.dry_run:
             print("карточка подготовлена без отправки на App Review")
-    except (AscError, httpx.HTTPError) as e:
+    except (AscError, httpx.HTTPError, ValueError) as e:
         print(f"ошибка: {e}", file=sys.stderr)
         return 1
     return 0
