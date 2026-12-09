@@ -1,0 +1,86 @@
+name: Проверка отката образа MCP
+
+# Отдельная репетиция #429. Не двигает ветку deploy и не запускает бота.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - ".github/workflows/mcp-image-rollback.yml"
+      - "tests/test_mcp_migration_rollback.py"
+      - "tests/fixtures/mcp_rollback_bridge.patch"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-image-rollback-429
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    if: >-
+      github.event.pull_request.number == 429 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'review/combined-mcp-426-428'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LEGACY_SHA: 038bb59b0bf312e05439ceb72bc3c3afc345a7e4
+      BRIDGE_SHA: 8c57ef3030fe07a659249fe085988552833119df
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Собрать три точных дерева и повторить смену образов
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse "$BRIDGE_SHA^")" = "$LEGACY_SHA"
+          test "$(git diff --name-only "$LEGACY_SHA" "$BRIDGE_SHA")" = database/ai_connections.py
+          test "$(git rev-parse "$BRIDGE_SHA:database/ai_connections.py")" = 0fb9a0975841ac955affefaaa26c6a8c42de2d48
+
+          root=$(mktemp -d "$RUNNER_TEMP/mcp-image-rollback.XXXXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          mkdir -m 700 "$root/proof"
+          cp tests/test_mcp_migration_rollback.py "$root/replay.py"
+
+          build() {
+            local name=$1 sha=$2
+            mkdir "$root/$name"
+            git archive "$sha" | tar -xf - -C "$root/$name"
+            docker build --label "org.opencontainers.image.revision=$sha" \
+              --tag "capy-mcp-image-proof:$name" "$root/$name"
+            docker image inspect "capy-mcp-image-proof:$name" \
+              --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+          }
+          build old "$LEGACY_SHA"
+          build candidate "$CANDIDATE_SHA"
+          build bridge "$BRIDGE_SHA"
+
+          replay() {
+            local image=$1 phase=$2
+            echo "Репетиция: $phase ($image)"
+            docker run --rm --pull never --network none --read-only \
+              --user "$(id -u):$(id -g)" --workdir /app \
+              --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+              --mount "type=bind,src=$root/proof,dst=/proof" \
+              --mount "type=bind,src=$root/replay.py,dst=/qa/replay.py,readonly" \
+              -e HOME=/proof -e DATABASE_PATH=/proof/synthetic.sqlite3 \
+              -e BOT_TOKEN=123456:TEST-TOKEN-NOT-REAL-AAAAAAAAAAAAAAAAAAA \
+              -e STAROSTA_ID=111 -e GROUP_CHAT_ID=0 \
+              -e WEBAPP_URL=https://capybara.test/app -e PERSONAL_AI_REVIEWERS=222,333,444 \
+              -e 'PERSONAL_AI_CLIENTS={"chatgpt":{"redirects":["https://provider.test/oauth/done"],"submit":false},"claude":{"redirects":["https://provider.test/oauth/done"],"submit":false}}' \
+              --entrypoint python "capy-mcp-image-proof:$image" \
+              -IB /qa/replay.py "$phase" /proof/state.json
+          }
+          replay old old
+          replay candidate candidate
+          replay old negative
+          replay bridge bridge
+          replay candidate resume

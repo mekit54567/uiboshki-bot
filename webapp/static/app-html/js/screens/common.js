@@ -14,6 +14,18 @@ function lessonOf(j) {
     roomWas: j.room_was || "", changedAt: j.room_changed_at || j.cancelled_at || "", cancelled: j.cancelled_at != null,
   };
 }
+/** Метки аттестации в карточке, независимо от названия предмета. */
+function assessmentLabel(kind) {
+  switch ((kind || "").toLowerCase()) {
+    case "экзамен": return "Экзамен";
+    case "зачет":
+    case "зачёт": return "Зачёт";
+    case "зачёт с оценкой": return "Зачёт с оценкой";
+    case "консультация": return "Консультация";
+    default: return "";
+  }
+}
+function lessonKindLabel(kind) { return assessmentLabel(kind) || (kind || "").toLowerCase(); }
 /** Что идёт в t внутри пары или блока (Lesson.liveAt). */
 function liveAt(l, t) {
   if (!l.startAt || !l.endAt || t < l.startAt || t >= l.endAt) return null;
@@ -75,7 +87,7 @@ function roomWas(l, size = 14) {
 /** Строка под названием: кабинет, тип пары (и чьи пары), «идёт» (RoomLine). */
 function roomLine(l, extra = [], live = false) {
   const c = ink(l.title);
-  const rest = [l.kind ? l.kind.toLowerCase() : "", ...extra].filter(Boolean).join(" · ");
+  const rest = [lessonKindLabel(l.kind), ...extra].filter(Boolean).join(" · ");
   let first = "";
   if (Theme.design2 && l.cancelled) first = `<span class="bd b7 mut" style="--sz:13px">пары не будет</span>`;
   else if (Theme.design2 && l.roomWas) first = roomWas(l);
@@ -121,7 +133,7 @@ function lessonCard(l, at, key) {
         <div class="bd mut" style="--sz:12px;margin-top:1px">${esc(l.end)}</div></div>
       <div class="grow">
         <div class="nm" style="--sz:15px${gone ? ";text-decoration:line-through;color:var(--muted)" : ""}">${esc(l.title)}</div>
-        ${l.kind ? `<div style="margin-top:5px">${dot(gone ? "var(--muted)" : c, l.kind.toLowerCase(), "--sz:13px;color:var(--muted)")}</div>` : ""}
+        ${l.kind ? `<div style="margin-top:5px">${dot(gone ? "var(--muted)" : c, lessonKindLabel(l.kind), "--sz:13px;color:var(--muted)")}</div>` : ""}
         ${room}
         ${l.teacher && !gone ? `<div class="bd mut" style="--sz:13px;margin-top:5px">${esc(l.teacher)}</div>` : ""}
         ${live ? `<div style="margin-top:7px">${dot("var(--ok)", liveLine(l, at), "--sz:13px;font-weight:700;color:var(--ok)")}</div>` : ""}

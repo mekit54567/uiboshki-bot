@@ -208,14 +208,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   List<String> _subjects = [];
   bool _waiting = false;
   ChatAttachment? _att;
+  ChatAttachment? _retryAtt;
   String? _attNote; // «больше 10 МБ» и т. п.
 
   /// Прошлые чаты, свежие сверху; [_id] — открытый (null — новый, ещё без вопросов).
   List<ChatThread> _chats = [];
   String? _id;
+  final _inFlight = <String, List<ChatMsg>>{};
 
   /// Есть несохранённое (вопрос ждёт ответа, сменили предмет) — сохранить, уходя из чата.
   bool _dirty = false;
+  int _composerEpoch = 0; // не применяем завершившийся picker/инициализацию к другому чату
 
   /// Пока чаты не прочитаны с телефона, не пишем — иначе затрём их.
   late final Future<void> _ready = _restore();
@@ -247,6 +250,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _ready;
+    final initialEpoch = _composerEpoch;
     widget.api
         .get('/subjects')
         .then((j) {
@@ -259,7 +263,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             final q = j['quota'];
             // предмет с экрана пары — тем именем, под которым лежат лекции
             final want = widget.subject;
-            if (want != null && _log.isEmpty) {
+            if (want != null && _log.isEmpty && initialEpoch == _composerEpoch) {
               _subject = _subjects.firstWhere((n) => sameSubject(n, want), orElse: () => _subject);
             }
             _left = q is Map && q['left'] is num ? (q['left'] as num).toInt() : null;
@@ -336,7 +340,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Открыть сохранённый чат (без setState — его зовут внутри).
   void _open(ChatThread c) {
     _id = c.id;
-    _log = [for (final m in c.log) ChatMsg.fromJson(m)];
+    _log = _inFlight[c.id] ?? [for (final m in c.log) ChatMsg.fromJson(m)];
+    _waiting = _inFlight.containsKey(c.id);
     _subject = c.subject;
     _dirty = false;
   }
@@ -385,6 +390,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_dirty) await _save();
   }
 
+  void _resetComposer() {
+    _composerEpoch++;
+    _thinkOn = false;
+    _att = null;
+    _attNote = null;
+    _chooseAtt = null;
+    _retryAtt = null;
+    _waiting = false;
+    // Сбросить и IME composing-range у Flutter Web.
+    _focus.unfocus();
+    _input.value = TextEditingValue.empty;
+  }
+
   Future<void> _newChat() async {
     tick();
     await _leave();
@@ -392,10 +410,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     setState(() {
       _id = null;
       _log = [];
-      _att = null;
-      _attNote = null;
-      _waiting = false;
-      _input.clear();
+      _subject = '';
+      _resetComposer();
     });
     await _persist();
   }
@@ -405,11 +421,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     await _leave();
     if (!mounted) return;
     setState(() {
+      _resetComposer();
       _open(c);
-      _att = null;
-      _attNote = null;
-      _waiting = false;
-      _input.clear();
     });
     await _persist();
     _toEnd();
@@ -419,6 +432,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     await _ready;
     if (!mounted) return;
     setState(() {
+      _inFlight.remove(c.id);
       _chats = [
         for (final x in _chats)
           if (x.id != c.id) x,
@@ -426,8 +440,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (c.id == _id) {
         _id = null;
         _log = [];
-        _waiting = false;
+        _subject = '';
         _dirty = false;
+        _resetComposer();
       }
     });
     await _persist();
@@ -453,13 +468,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _attach() async {
     tick();
+    final epoch = _composerEpoch;
     final ChatAttachment? a;
     try {
       a = await widget.pick();
     } catch (_) {
       return;
     }
-    if (a == null || !mounted) return;
+    if (a == null || !mounted || epoch != _composerEpoch) return;
     setState(() {
       if (a!.bytes.length > maxAttachmentBytes) {
         _att = null;
@@ -478,11 +494,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final text = again ?? _input.text.trim();
     final att = again != null ? againAtt : _att;
     if ((text.isEmpty && att == null) || _waiting) return;
-    if (!await ensureAiConsent(context) || !mounted) return;
+    final epoch = _composerEpoch;
+    if (!await ensureAiConsent(context) || !mounted || epoch != _composerEpoch || _waiting) return;
     tick();
     final log = _log; // ответ — в этот разговор, даже если открыли другой
     _id ??= 'c${now().microsecondsSinceEpoch}';
-    final id = _id;
+    final id = _id!;
+    _inFlight[id] = log;
     ChatMsg entry;
     if (again == null) {
       // В истории — только текст; само вложение уходит отдельным полем.
@@ -500,6 +518,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final deep = entry.deep;
     setState(() {
       if (again == null) _thinkOn = false;
+      _retryAtt = null;
       entry.failed = false;
       _input.clear();
       _att = null;
@@ -529,15 +548,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         choose: choose,
         think: r['think'] is Map ? Map<String, dynamic>.from(r['think']) : null,
       );
-      if (choose.isNotEmpty) _chooseAtt = att; // выберет предмет — вложение уйдёт ещё раз
+      if (choose.isNotEmpty && identical(log, _log)) _chooseAtt = att;
       if (choose.isEmpty) entry.deep = false;
       // «Подумать» — свой лимит, обычный дневной счёт не трогает
       if (!deep && _left != null && _left! > 0 && choose.isEmpty && answer.files.isEmpty) _left = _left! - 1;
     } on ApiError catch (e) {
+      if (identical(log, _log)) _retryAtt = att;
       entry.failed = true;
       entry.deep = false;
       answer = ChatMsg('assistant', e.message, error: true);
     } catch (e) {
+      if (identical(log, _log)) _retryAtt = att;
       entry.failed = true;
       entry.deep = false;
       answer = ChatMsg('assistant', errorText(e), error: true);
@@ -552,7 +573,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final q = _log.lastWhere((m) => m.role == 'user', orElse: () => ChatMsg('user', ''));
     if (q.content.isEmpty) return;
     setState(() => _log.removeLast());
-    _send(again: q.content);
+    _send(again: q.content, againAtt: _retryAtt);
   }
 
   /// Сервер прислал, сколько «Подумать» осталось, — переключатель и чип под ответом.
@@ -578,6 +599,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (!(ok[i].role == 'assistant' && i + 1 < ok.length && ok[i + 1].role == 'assistant'))
           {
             'role': ok[i].role,
+            if (ok[i].att?.image == true) 'image_name': ok[i].att!.name,
             'content': ok[i].fileText.isEmpty ? ok[i].content : '${ok[i].content}\n\n${ok[i].fileText}',
           },
     ];
@@ -587,10 +609,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// (подписка, свой дневной лимит); новый ответ — под прежним.
   Future<void> _think() async {
     if (_waiting || _log.length < 2 || _log.last.role != 'assistant') return;
-    if (!await ensureAiConsent(context) || !mounted) return;
+    final epoch = _composerEpoch;
+    if (!await ensureAiConsent(context) || !mounted || epoch != _composerEpoch || _waiting) return;
+    final id = _id;
+    if (id == null) return;
     tick();
     final log = _log;
-    final id = _id;
+    _inFlight[id] = log;
     setState(() => _waiting = true);
     _toEnd();
     final body = {'history': _history(_log.sublist(0, _log.length - 1)), 'subject': _subject, 'think': true};
@@ -615,6 +640,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _deliver(List<ChatMsg> log, String? id, ChatMsg answer) async {
     if (!mounted) return;
+    if (identical(_inFlight[id], log)) _inFlight.remove(id);
     if (!identical(log, _log)) {
       // пока ждали, ушли в другой чат — ответ в свой (если его не удалили)
       await _ready;

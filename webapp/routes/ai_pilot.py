@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from database import ai_connections, ai_submission_pilot as slots, get_sdo_session
 from kapibara.features.ai import submission_pilot as pilot
-from kapibara.features.sdo import accounts, grades
+from kapibara.features.sdo import accounts, grades, pilot_preflight, submit
 from webapp import deps
 from webapp.routes import sdo
 from webapp.routes.ai_connect import check_access, issuer
@@ -55,6 +55,15 @@ async def personal_login(uid, expected=None):
             if expected is None or hmac.compare_digest(expected, binding):
                 return binding, cookie
     raise HTTPException(403, "Личный вход в СДО изменился или недоступен. Подготовь файл заново")
+
+
+async def check_upload_format(cookie, cmid, name):
+    try:
+        await submit.check_pilot_upload(cookie, cmid, name)
+    except submit.PilotFileRejected as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (httpx.HTTPError, submit.SubmitError, pilot_preflight.UnverifiedSubmission) as exc:
+        raise HTTPException(503, submit.RULES_UNAVAILABLE) from exc
 
 
 async def task_summary(cmid, cookie):
@@ -141,6 +150,7 @@ async def details(operation: UUID, user: dict = deps.CurrentUser):
     task = await task_summary(row["cmid"], cookie)
     await recheck(row)
     return {**{k: row[k] for k in ("cmid", "name", "size", "sha256", "expires", "state")},
+            **({"detail": row["detail"]} if row["state"] == "rejected" else {}),
             "title": task.get("title") or "", "course": task.get("course") or "",
             "account": user.get("first_name") or str(user["id"]), "review_token": review_token(row, user)}
 
@@ -168,7 +178,8 @@ async def confirm(operation: UUID, body: Confirmation, request: Request, user: d
     if row["sha256"] != body.sha256 or not hmac.compare_digest(review_token(row, user), body.review_token):
         raise HTTPException(409, "Открой подтверждение заново и проверь файл")
     if row["state"] != "awaiting_confirmation":
-        return {"operation_id": str(operation), "state": row["state"]}
+        return {"operation_id": str(operation), "state": row["state"],
+                **({"detail": row["detail"]} if row["state"] == "rejected" else {})}
     data = unpack(row)
     if not await slots.claim(user["id"], row["grant_id"], row["cmid"], str(operation), body.sha256,
                              moodle_binding=row["moodle_binding"]):
@@ -180,11 +191,15 @@ async def confirm(operation: UUID, body: Confirmation, request: Request, user: d
             sdo.SdoSubmit(cmid=row["cmid"], files=[item]), {"id": user["id"], "via": "personal_ai"},
             before_write=lambda: recheck(row),
         )
+    except submit.PilotFileRejected as exc:
+        result = {"state": "rejected", "detail": str(exc)}
     except HTTPException:
         # После начала передачи результат мог измениться в СДО. Автоповтора нет.
         await ai_connections.finish(*identity, "unknown", json.dumps({"state": "unknown"}))
         raise
     state = result.get("state", "unknown")
     receipt = {"operation_id": str(operation), "state": state}
+    if state == "rejected":
+        receipt["detail"] = result["detail"]
     await ai_connections.finish(*identity, state, json.dumps(receipt))
     return receipt

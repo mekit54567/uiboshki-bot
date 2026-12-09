@@ -2,6 +2,7 @@
 // чаты? В тг веб эп было это»): до 20 разговоров на телефоне, список листом
 // снизу, открыть, удалить, новый; прежняя одна история переезжает первым чатом.
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -133,6 +134,49 @@ void main() {
     expect(find.text('А подробнее?'), findsNothing);
     expect(find.textContaining('Отвечает по лекциям'), findsOneWidget);
     expect(find.byTooltip('Прошлые чаты'), findsOneWidget);
+  });
+
+  testWidgets('новый чат не наследует выбранный предмет, черновик и вложение', (t) async {
+    phone(t);
+    SharedPreferences.setMockInitialValues({
+      chatsStoreKey: jsonEncode({
+        'chats': [
+          {...chat('c1', 'Старый вопрос'), 'subject': 'Анализ данных'},
+        ],
+        'current': 'c1',
+      }),
+    });
+    final bodies = <String, Object?>{};
+    await t.pumpWidget(host(ChatScreen(
+      api: fakeApi(bodies: bodies),
+      pick: () async => ChatAttachment('old.txt', 'text/plain', Uint8List.fromList([97])),
+    )));
+    await settle(t);
+    expect(find.text('Анализ данных'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'Не отправленный черновик');
+    await t.tap(find.byTooltip('Прикрепить фото или файл'));
+    await settle(t);
+    expect(find.textContaining('old.txt'), findsOneWidget);
+
+    await t.tap(find.byTooltip('Новый чат'));
+    await settle(t);
+    expect(find.text('Все предметы'), findsOneWidget);
+    expect(t.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(find.textContaining('old.txt'), findsNothing);
+    expect(find.text('Старый вопрос'), findsNothing);
+    await ask(t, 'Независимый вопрос');
+    final body = (bodies['POST /api/chat'] as Map);
+    expect(body['subject'], '');
+    expect(body['attachment'], isNull);
+    expect((body['history'] as List).map((m) => m['content']), ['Независимый вопрос']);
+
+    await t.tap(find.byTooltip('Прошлые чаты'));
+    await settle(t);
+    await t.tap(find.text('Старый вопрос'));
+    await settle(t);
+    expect(find.text('Анализ данных'), findsOneWidget);
+    expect(find.text('Независимый вопрос'), findsNothing);
+    expect(t.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
   });
 
   testWidgets('удалить чат: крестиком и смахиванием; открытый — экран с нуля', (t) async {

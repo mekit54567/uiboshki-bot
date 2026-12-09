@@ -240,7 +240,7 @@ class _LessonScreenState extends State<LessonScreen> {
     final fresh = s.fresh;
     final at = lesson.startAt;
     final caption = [
-      if (lesson.kind.isNotEmpty) lesson.kind.toLowerCase(),
+      if (lesson.kind.isNotEmpty) lesson.kindLabel,
       if (at != null) '${weekdaysShort[at.weekday - 1].toLowerCase()} ${at.day} ${monthsGen[at.month - 1]}',
     ].join(' · ');
     final reactions = widget.own && !lesson.cancelled ? LessonReactions(api: api, lesson: lesson) : null;

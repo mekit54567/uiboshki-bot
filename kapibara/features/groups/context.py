@@ -113,7 +113,7 @@ async def build_group_context(user_id: int, deadline_days: int = 21) -> str:
     with aside(logger, "контекст ИИ без дедлайнов"):
         deadlines = await database.get_active_deadlines(user_id)
     horizon = today + timedelta(days=deadline_days)
-    upcoming = [d for d in deadlines if date.fromisoformat(d["due_date"]) <= horizon]
+    upcoming = [d for d in deadlines if today.isoformat() <= d["due_date"] <= horizon.isoformat()]
     if upcoming:
         lines.append("Ближайшие дедлайны:")
         for d in upcoming[:15]:
