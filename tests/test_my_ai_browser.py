@@ -752,15 +752,16 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     settings.scroll_into_view_if_needed()
     assert settings.bounding_box()["height"] >= 44
     controls = claude.locator("li a, li button")
-    assert controls.evaluate_all("""controls => controls.length === 4 && controls.every(control => {
+    assert controls.count() == 4
+    assert controls.evaluate_all("""controls => controls.flatMap(control => {
       const text = control.firstChild;
-      return [...text.textContent.matchAll(/[^ ]+/g)].every(word => {
+      return [...text.textContent.matchAll(/[^ ]+/g)].filter(word => {
         const range = new Range();
         range.setStart(text, word.index);
         range.setEnd(text, word.index + word[0].length);
-        return range.getClientRects().length === 1;
-      });
-    })""")
+        return range.getClientRects().length !== 1;
+      }).map(word => [text.textContent, word[0]]);
+    })""") == []
     capture(page, f"claude-open-settings-320-{surface}-{theme}-200")
     page.context.route(CLAUDE_SETTINGS_URL.split("#")[0],
                        lambda route: route.fulfill(status=200, body="Claude settings fixture"))
@@ -772,7 +773,7 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     popup.close()
     page.bring_to_front()
     for label, value, feedback in (
-        ("Скопировать ссылку на настройки Claude", CLAUDE_SETTINGS_URL, "Ссылка на настройки Claude скопирована."),
+        ("Скопировать ссылку", CLAUDE_SETTINGS_URL, "Ссылка на настройки Claude скопирована."),
         ("Скопировать адрес", origin + "/mcp", "Адрес скопирован."),
         ("Скопировать Client ID", "claude", "Client ID скопирован."),
     ):
@@ -813,7 +814,7 @@ def test_claude_manual_setup_on_direct_url(stand, monkeypatch, ready):
       return getSelection().toString();
     }""") == "claude"
     settings_step = claude.locator("ol > li").first
-    settings_step.get_by_role("button", name="Скопировать ссылку на настройки Claude", exact=True).click()
+    settings_step.get_by_role("button", name="Скопировать ссылку", exact=True).click()
     settings_step.get_by_role("status").filter(has_text="Не удалось скопировать").wait_for()
     settings_url = settings_step.locator("code")
     assert settings_url.inner_text() == CLAUDE_SETTINGS_URL

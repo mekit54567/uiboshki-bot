@@ -274,7 +274,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       const steps = add("ol", "", row);
       const first = add("li", "", steps);
       link("Открыть настройки Claude", CLAUDE_SETTINGS_URL, first).className = "my-ai-settings-link";
-      copyValue(CLAUDE_SETTINGS_URL, "Скопировать ссылку на настройки Claude", "Ссылка на настройки Claude скопирована.", first);
+      copyValue(CLAUDE_SETTINGS_URL, "Скопировать ссылку", "Ссылка на настройки Claude скопирована.", first);
       add("p", "Нажми + Add → Add custom connector. Назови его «Капибара».", first);
       const second = add("li", "", steps);
       add("p", "Вставь адрес MCP. В OAuth client выбери Use your own OAuth client.", second);
