@@ -220,7 +220,7 @@ void main() {
       await settle(t);
       await t.tap(settings.hitTestable());
       await settle(t);
-      expect(launched, ['https://claude.ai/plugins']);
+      expect(launched, ['https://claude.ai/customize/connectors#no_universal_links']);
       for (final (action, message) in [
         ('Скопировать адрес', 'Адрес скопирован'),
         ('Скопировать Client ID', 'Client ID скопирован'),
