@@ -286,7 +286,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     const SelectableText(_claudeSettingsUrl, key: PageStorageKey('my-ai-settings-url:claude')),
     TextButton(
       onPressed: () => _copy(context, _claudeSettingsUrl, 'Ссылка на настройки Claude скопирована'),
-      child: const Text('Скопировать ссылку на настройки Claude'),
+      child: const Text('Скопировать ссылку'),
     ),
     const Text(
       '2. Вставь адрес MCP. В OAuth client выбери Use your own OAuth client. '
