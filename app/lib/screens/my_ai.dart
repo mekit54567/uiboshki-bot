@@ -309,7 +309,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
       onPressed: () => _openLink(_chatGptPluginsUrl),
       child: const Text('Открыть плагины ChatGPT'),
     ),
-    const SelectableText(_chatGptPluginsUrl),
+    const SelectableText(_chatGptPluginsUrl, key: PageStorageKey('my-ai-plugins-url:chatgpt')),
     TextButton(
       onPressed: () => _copy(context, _chatGptPluginsUrl, 'Ссылка на плагины скопирована'),
       child: const Text('Скопировать ссылку на плагины'),
