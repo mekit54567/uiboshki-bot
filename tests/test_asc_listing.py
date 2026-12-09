@@ -1,8 +1,10 @@
 """tools/asc_listing.py: токен для App Store Connect и разбор аргументов без сети."""
+import json
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
+import httpx
 import pytest
 
 jwt = pytest.importorskip("jwt")
@@ -49,7 +51,7 @@ def test_upload_uses_apple_display_type(monkeypatch, tmp_path, folder, display_t
         monkeypatch.setenv(name, "test")
     monkeypatch.setattr(asc_listing, "make_token", Mock(return_value="token"))
     monkeypatch.setattr(asc_listing, "find_app", Mock(return_value="app"))
-    monkeypatch.setattr(asc_listing, "ensure_version", Mock(return_value="version"))
+    monkeypatch.setattr(asc_listing, "find_version", Mock(return_value={"id": "version"}))
     monkeypatch.setattr(asc_listing, "set_whats_new", Mock(return_value=[{"id": "ru"}]))
     monkeypatch.setattr(asc_listing, "png_or_jpg_size", Mock(return_value=asc_listing.SETS[folder][1]))
     upload = Mock()
@@ -69,12 +71,218 @@ def test_attach_build_only_for_requested_ios_version():
     asc.get.return_value = [{"id": "processed-build"}]
     asc.call.return_value = {"data": None}
 
-    asc_listing.attach_build(asc, "app-id", "version-id", "2.0.1", "369")
+    build = asc_listing.find_build(asc, "app-id", "2.0.1", "369")
+    asc_listing.attach_build(asc, "version-id", build)
 
     asc.get.assert_called_once_with("/v1/builds", **{
         "filter[app]": "app-id", "filter[preReleaseVersion.platform]": "IOS",
         "filter[preReleaseVersion.version]": "2.0.1", "filter[version]": "369",
-        "filter[processingState]": "VALID", "filter[expired]": "false",
+        "filter[processingState]": "VALID", "filter[expired]": "false", "filter[buildAudienceType]": "APP_STORE_ELIGIBLE",
     })
     asc.call.assert_called_with("PATCH", "/v1/appStoreVersions/version-id/relationships/build",
                                 json={"data": {"type": "builds", "id": "processed-build"}})
+
+
+@pytest.fixture
+def args(monkeypatch, tmp_path):
+    for name in ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8"):
+        monkeypatch.setenv(name, "test")
+    monkeypatch.setattr(asc_listing, "make_token", Mock(return_value="fixture-token"))
+    note = tmp_path / "note.md"
+    note.write_text("Что нового", encoding="utf-8")
+    return ["--version", "2.0.2", "--whats-new", str(note), "--screens", str(tmp_path), "--build-number", "370"]
+
+
+@pytest.fixture
+def mock_api(monkeypatch):
+    """Fixture API returns only explicitly listed endpoints, never requests a network transport."""
+    routes, requests = {}, []
+
+    def handle(request):
+        key = (request.method, request.url.path)
+        requests.append((key, json.loads(request.content) if request.content else None))
+        if key not in routes:
+            pytest.fail(f"unexpected API request {key!r}")
+        payload = routes[key]
+        return httpx.Response(200, json=payload.pop(0) if isinstance(payload, list) else payload)
+
+    def asc(token, dry):
+        api = original(token, dry)
+        api.http.close()
+        api.http = httpx.Client(base_url=asc_listing.API, transport=httpx.MockTransport(handle))
+        return api
+
+    original = asc_listing.Asc
+    monkeypatch.setattr(asc_listing, "Asc", asc)
+    routes[("GET", "/v1/apps")] = {"data": [{"id": "app"}]}
+    routes[("GET", "/v1/builds")] = {"data": [{"id": "build"}]}
+    routes[("GET", "/v1/apps/app/appStoreVersions")] = {"data": []}
+    routes[("GET", "/v1/apps/app/betaGroups")] = {"data": [
+        {"id": "internal", "attributes": {"isInternalGroup": True}},
+        {"id": "external", "attributes": {"isInternalGroup": False}},
+    ]}
+    return routes, requests
+
+
+@pytest.mark.parametrize("flag", ["--submit-for-review", "--beta-group-id=internal"])
+def test_distribution_requires_deployed_sha(args, mock_api, flag):
+    _, requests = mock_api
+    with pytest.raises(SystemExit) as exc:
+        asc_listing.main(args + [flag])
+    assert exc.value.code == 2
+    assert not requests
+
+
+@pytest.mark.parametrize(("ok", "db", "commit", "return_code"), [
+    (True, True, "a" * 7, 0), (True, True, "a" * 40, 0), (False, True, "a" * 7, 1),
+    (True, True, "b" * 7, 1), (True, False, "a" * 7, 1), (True, True, "a", 1),
+])
+def test_deploy_is_checked_before_apple(args, mock_api, monkeypatch, ok, db, commit, return_code):
+    _, requests = mock_api
+    ready = httpx.Response(200, json={"ok": ok, "db": db, "commit": commit},
+                           request=httpx.Request("GET", asc_listing.READY_URL))
+    monkeypatch.setattr(httpx, "get", Mock(return_value=ready))
+    assert asc_listing.main(args + ["--beta-group-id=internal", "--dry-run", "--expected-deploy-sha", "a" * 40]) == return_code
+    if return_code:
+        assert not requests
+
+
+@pytest.mark.parametrize(("group", "mode"), [("external", "MANUAL"), ("internal", "AFTER_APPROVAL")])
+def test_group_and_manual_release_required_before_writes(args, mock_api, monkeypatch, group, mode):
+    routes, requests = mock_api
+    routes[("GET", "/v1/apps/app/appStoreVersions")] = {"data": [
+        {"id": "version", "attributes": {"releaseType": mode, "appVersionState": "PREPARE_FOR_SUBMISSION"}},
+    ]}
+    monkeypatch.setattr(asc_listing, "require_deploy", Mock())
+    assert asc_listing.main(args + ["--beta-group-id", group, "--submit-for-review",
+                                    "--expected-deploy-sha", "a" * 40]) == 1
+    assert requests and all(key[0] == "GET" for key, _ in requests)
+
+
+def test_dry_distribution_plans_actions_without_writes(args, mock_api, capsys):
+    routes, requests = mock_api
+    routes[("GET", "/v1/apps/app/reviewSubmissions")] = {"data": []}
+    assert asc_listing.main(args + ["--beta-group-id=internal", "--submit-for-review", "--dry-run"]) == 0
+    assert all(key[0] == "GET" for key, _ in requests)
+    assert "будет добавлена в TestFlight internal" in capsys.readouterr().out
+
+
+def test_missing_processed_build_stops_before_writes(args, mock_api, monkeypatch):
+    routes, requests = mock_api
+    routes[("GET", "/v1/builds")] = {"data": []}
+    monkeypatch.setattr(asc_listing, "require_deploy", Mock())
+    assert asc_listing.main(args + ["--submit-for-review", "--expected-deploy-sha", "a" * 40]) == 1
+    assert all(key[0] == "GET" for key, _ in requests)
+
+
+def test_second_deploy_check_stops_distribution(args, mock_api, monkeypatch):
+    routes, requests = mock_api
+    routes[("GET", "/v1/apps/app/appStoreVersions")] = {"data": [
+        {"id": "version", "attributes": {"releaseType": "MANUAL", "appVersionState": "PREPARE_FOR_SUBMISSION"}},
+    ]}
+    routes[("GET", "/v1/apps/app/reviewSubmissions")] = {"data": []}
+    routes[("GET", "/v1/appStoreVersions/version/relationships/build")] = {"data": {"id": "build"}}
+    monkeypatch.setattr(asc_listing, "upload_listing", Mock())
+    monkeypatch.setattr(asc_listing, "require_deploy", Mock(side_effect=[None, asc_listing.AscError("сервер сменился")]))
+    assert asc_listing.main(args + ["--beta-group-id=internal", "--submit-for-review",
+                                    "--expected-deploy-sha", "a" * 40]) == 1
+    assert all(key[0] == "GET" for key, _ in requests)
+
+
+def test_already_submitted_build_is_not_rewritten(args, mock_api, monkeypatch):
+    routes, requests = mock_api
+    routes[("GET", "/v1/apps/app/appStoreVersions")] = {"data": [
+        {"id": "version", "attributes": {"releaseType": "MANUAL", "appVersionState": "WAITING_FOR_REVIEW"}},
+    ]}
+    routes[("GET", "/v1/appStoreVersions/version/relationships/build")] = {"data": {"id": "build"}}
+    monkeypatch.setattr(asc_listing, "require_deploy", Mock())
+    assert asc_listing.main(args + ["--submit-for-review", "--expected-deploy-sha", "a" * 40]) == 0
+    assert all(key[0] == "GET" for key, _ in requests)
+
+
+def test_review_targets_selected_build_group_and_version(args, mock_api, monkeypatch):
+    routes, requests = mock_api
+    item = {"id": "item", "relationships": {"appStoreVersion": {"data": {"id": "version"}}}}
+    routes.update({
+        ("GET", "/v1/apps/app/reviewSubmissions"): {"data": []},
+        ("POST", "/v1/appStoreVersions"): {"data": {"id": "version"}},
+        ("GET", "/v1/appStoreVersions/version/appStoreVersionLocalizations"): {"data": []},
+        ("POST", "/v1/appStoreVersionLocalizations"): {"data": {"id": "ru"}},
+        ("GET", "/v1/appStoreVersions/version/relationships/build"): {"data": {"id": "build"}},
+        ("GET", "/v1/betaGroups/internal/relationships/builds"): [{"data": []}, {"data": [{"id": "build"}]}],
+        ("POST", "/v1/betaGroups/internal/relationships/builds"): {},
+        ("GET", "/v1/builds/build/buildBetaDetail"): {"data": {
+            "attributes": {"internalBuildState": "IN_BETA_TESTING"},
+        }},
+        ("GET", "/v1/appStoreVersions/version"): {"data": {"attributes": {"releaseType": "MANUAL"}}},
+        ("POST", "/v1/reviewSubmissions"): {"data": {"id": "review"}},
+        ("POST", "/v1/reviewSubmissionItems"): {"data": {"id": "item"}},
+        ("GET", "/v1/reviewSubmissions/review/items"): {"data": [item]},
+        ("PATCH", "/v1/reviewSubmissions/review"): {"data": {"attributes": {"state": "WAITING_FOR_REVIEW"}}},
+    })
+    gate = Mock()
+    monkeypatch.setattr(asc_listing, "require_deploy", gate)
+    assert asc_listing.main(args + ["--beta-group-id=internal", "--submit-for-review",
+                                    "--expected-deploy-sha", "a" * 40]) == 0
+    assert gate.call_args_list == [call("a" * 40), call("a" * 40)]
+    mutations = {key: body for key, body in requests if key[0] != "GET"}
+    assert mutations[("POST", "/v1/appStoreVersions")]["data"]["attributes"]["releaseType"] == "MANUAL"
+    assert mutations[("POST", "/v1/betaGroups/internal/relationships/builds")]["data"] == [
+        {"type": "builds", "id": "build"},
+    ]
+    assert mutations[("POST", "/v1/reviewSubmissionItems")]["data"]["relationships"]["appStoreVersion"]["data"] == {
+        "type": "appStoreVersions", "id": "version",
+    }
+    assert requests[-1] == (("PATCH", "/v1/reviewSubmissions/review"), {"data": {
+        "type": "reviewSubmissions", "id": "review", "attributes": {"submitted": True},
+    }})
+
+
+def test_review_draft_refuses_other_items():
+    asc = Mock()
+    asc.get.side_effect = [[{"id": "review"}], [
+        {"relationships": {"appStoreVersion": {"data": {"id": "version"}}}}, {"id": "other-item"},
+    ]]
+    with pytest.raises(asc_listing.AscError, match="другие материалы"):
+        asc_listing.review_draft(asc, "app", "version")
+    asc.call.assert_not_called()
+
+
+def test_unconfirmed_beta_link_reports_partial_progress():
+    asc = Mock()
+    asc.call.side_effect = [{"data": []}, {}, {"data": []}]
+    with pytest.raises(asc_listing.AscError, match="пока не подтвердил"):
+        asc_listing.add_to_beta_group(asc, {"id": "group", "attributes": {}}, "build")
+    assert [c.args[0] for c in asc.call.call_args_list] == ["GET", "POST", "GET"]
+
+
+def test_truncated_beta_list_fails_closed():
+    asc = Mock()
+    asc.call.return_value = {"data": [], "links": {"next": "/v1/betaGroups/group/relationships/builds?cursor=2"}}
+    with pytest.raises(asc_listing.AscError, match="неполный список"):
+        asc_listing.add_to_beta_group(asc, {"id": "group", "attributes": {}}, "build")
+    assert [c.args[0] for c in asc.call.call_args_list] == ["GET"]
+
+
+def test_membership_is_not_enough_for_installable_beta():
+    asc = Mock()
+    asc.call.side_effect = [{"data": [{"id": "build"}]}, {"data": {
+        "attributes": {"internalBuildState": "MISSING_EXPORT_COMPLIANCE"},
+    }}]
+    with pytest.raises(asc_listing.AscError, match="готовность к установке"):
+        asc_listing.add_to_beta_group(asc, {"id": "group", "attributes": {}}, "build")
+    assert [c.args[0] for c in asc.call.call_args_list] == ["GET", "GET"]
+
+
+def test_unclear_review_result_is_read_once_and_never_resubmitted():
+    asc = Mock()
+    version_id, build_id, review_id = "version", "build", "review"
+    asc.get.return_value = [{"relationships": {"appStoreVersion": {"data": {"id": version_id}}}}]
+    asc.call.side_effect = [
+        {"data": {"attributes": {"releaseType": "MANUAL"}}}, {"data": {"id": build_id}},
+        {}, {"data": {"attributes": {"state": "READY_FOR_REVIEW"}}},
+    ]
+    with pytest.raises(asc_listing.AscError, match="не подтвердил подачу"):
+        asc_listing.submit_review(asc, "app", version_id, build_id, review_id, True)
+    path = f"/v1/reviewSubmissions/{review_id}"
+    assert [c.args for c in asc.call.call_args_list[-2:]] == [("PATCH", path), ("GET", path)]
