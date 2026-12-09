@@ -1,0 +1,51 @@
+name: Время переключения и отката Капибары на стенде
+
+on:
+  pull_request:
+    branches: [qa/release-426-432-20261209]
+    types: [opened, reopened, synchronize]
+    paths:
+      - '.github/workflows/timed-cutover-replay.yml'
+      - 'tests/fixtures/timed-cutover-replay.sh'
+      - 'tests/fixtures/cutover_fixture.py'
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    if: >-
+      github.event.pull_request.base.sha == '6c27be0034dd8d9882beddb98cfff8293fd50df9' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'qa/release-426-432-evidence-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - release: '434'
+            sha: 6c27be0034dd8d9882beddb98cfff8293fd50df9
+          - release: '436'
+            sha: 508bc96a2e92bade7dbb5d32b1cb6d6776db1cf1
+    env:
+      LEGACY_SHA: 038bb59b0bf312e05439ceb72bc3c3afc345a7e4
+      BRIDGE_SHA: 8c57ef3030fe07a659249fe085988552833119df
+      CANDIDATE_SHA: ${{ matrix.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Репетиция на синтетической базе и локальном Telegram API
+        shell: bash
+        run: |
+          git cat-file -e "$CANDIDATE_SHA^{commit}" || git fetch --no-tags origin "$CANDIDATE_SHA"
+          test "$(git rev-parse "$BRIDGE_SHA^")" = "$LEGACY_SHA"
+          test "$(git diff --name-only "$LEGACY_SHA" "$BRIDGE_SHA")" = database/ai_connections.py
+          bash tests/fixtures/timed-cutover-replay.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cutover-${{ matrix.release }}
+          path: ${{ runner.temp }}/cutover-result.json
