@@ -252,12 +252,12 @@ def test_review_targets_selected_build_group_and_version(args, mock_api, monkeyp
 
 def test_review_draft_refuses_other_items():
     asc = Mock()
-    asc.get.side_effect = [[{"id": "review"}], [
+    asc.call.side_effect = [{"data": [{"id": "review"}]}, {"data": [
         {"relationships": {"appStoreVersion": {"data": {"id": "version"}}}}, {"id": "other-item"},
-    ]]
+    ]}]
     with pytest.raises(asc_listing.AscError, match="другие материалы"):
         asc_listing.review_draft(asc, "app", "version")
-    asc.call.assert_not_called()
+    assert all(invocation.args[0] == "GET" for invocation in asc.call.call_args_list)
 
 
 def test_unconfirmed_beta_link_reports_partial_progress():
@@ -289,10 +289,10 @@ def test_membership_is_not_enough_for_installable_beta():
 def test_unclear_review_result_is_read_once_and_never_resubmitted():
     asc = Mock()
     version_id, build_id, review_id = "version", "build", "review"
-    asc.get.return_value = [{"relationships": {"appStoreVersion": {"data": {"id": version_id}}}}]
     asc.call.side_effect = [
         {"data": {"attributes": {"releaseType": "MANUAL"}}}, {"data": {"id": build_id}},
-        review_info(), {}, {"data": {"attributes": {"state": "READY_FOR_REVIEW"}}},
+        review_info(), {"data": [{"relationships": {"appStoreVersion": {"data": {"id": version_id}}}}]},
+        {}, {"data": {"attributes": {"state": "READY_FOR_REVIEW"}}},
     ]
     with pytest.raises(asc_listing.AscError, match="не подтвердил подачу"):
         asc_listing.submit_review(asc, "app", version_id, build_id, review_id, True)
@@ -394,3 +394,168 @@ def test_auto_group_prefers_unique_automatic_group_and_honors_explicit_choice():
     asc.call.return_value = {"data": [manual, {"id": "other", "attributes": manual["attributes"]}]}
     with pytest.raises(asc_listing.AscError, match="не определяется однозначно"):
         asc_listing.internal_group(asc, "app", "auto")
+
+
+@pytest.fixture
+def replacement(args, mock_api, monkeypatch):
+    routes, requests = mock_api
+    version_path = "/v1/appStoreVersions/version"
+    attached_path = version_path + "/relationships/build"
+    review_path = "/v1/apps/app/reviewSubmissions"
+    version = {"id": "version", "attributes": {"releaseType": "MANUAL", "appVersionState": "WAITING_FOR_REVIEW"}}
+    previous = {"id": "old-review", "attributes": {"platform": "IOS", "state": "WAITING_FOR_REVIEW"}}
+    link = {"id": "old-build", "type": "builds"}
+    single_item = {"id": "one", "relationships": {"appStoreVersion": {"data": {"id": "version"}}}}
+    groups = {"data": [{"id": "automatic", "attributes": {"isInternalGroup": True, "hasAccessToAllBuilds": True}}]}
+    metadata = {"data": [{"id": "ru", "attributes": {"locale": "ru", "whatsNew": "Прежний текст"}}]}
+
+    def list_builds(request):
+        assert request.url.params["filter[app]"] == "app"
+        assert request.url.params["filter[preReleaseVersion.version]"] == "2.0.2"
+        assert request.url.params["filter[processingState]"] == "VALID"
+        assert request.url.params["filter[buildAudienceType]"] == "APP_STORE_ELIGIBLE"
+        versions = {"421": "old-build", "422": "build"}
+        return {"data": [{"id": versions[request.url.params["filter[version]"]]}]}
+
+    def list_reviews(request):
+        query = request.url.params["filter[state]"]
+        assert request.url.params["filter[platform]"] == "IOS"
+        return {"data": [previous] if previous["attributes"]["state"] in query.split(",") else []}
+
+    def cancel(request):
+        assert json.loads(request.content) == {"data": {
+            "type": "reviewSubmissions", "id": "old-review", "attributes": {"canceled": True},
+        }}
+        version["attributes"]["appVersionState"] = "DEVELOPER_REJECTED"
+        previous["attributes"]["state"] = "COMPLETE"
+        return {"data": {"attributes": {"state": "CANCELING"}}}
+
+    def attach(request):
+        assert version["attributes"]["appVersionState"] == "DEVELOPER_REJECTED"
+        link.update(json.loads(request.content)["data"])
+        return httpx.Response(204)
+
+    def submit(request):
+        assert json.loads(request.content)["data"]["attributes"] == {"submitted": True}
+        assert link["id"] == "build"
+        version["attributes"]["appVersionState"] = "WAITING_FOR_REVIEW"
+        return {"data": {"attributes": {"state": "WAITING_FOR_REVIEW"}}}
+
+    routes.update({
+        ("GET", "/v1/builds"): list_builds,
+        ("GET", "/v1/apps/app/appStoreVersions"): {"data": [version]},
+        ("GET", version_path): {"data": version},
+        ("GET", attached_path): {"data": link},
+        ("GET", version_path + "/appStoreReviewDetail"): review_info(),
+        ("GET", version_path + "/appStoreVersionLocalizations"): metadata,
+        ("GET", "/v1/apps/app/betaGroups"): groups,
+        ("GET", "/v1/builds/build/buildBetaDetail"): {"data": {"attributes": {"internalBuildState": "READY_FOR_BETA_TESTING"}}},
+        ("GET", review_path): list_reviews,
+        ("GET", "/v1/reviewSubmissions/old-review/items"): {"data": [single_item]},
+        ("GET", "/v1/reviewSubmissions/new-review/items"): {"data": [single_item]},
+        ("PATCH", "/v1/reviewSubmissions/old-review"): cancel,
+        ("PATCH", attached_path): attach,
+        ("PATCH", "/v1/appStoreVersionLocalizations/ru"): {},
+        ("POST", "/v1/reviewSubmissions"): {"data": {"id": "new-review"}},
+        ("POST", "/v1/reviewSubmissionItems"): {"data": {"id": "one"}},
+        ("PATCH", "/v1/reviewSubmissions/new-review"): submit,
+    })
+    monkeypatch.setattr(asc_listing, "require_deploy", Mock())
+    monkeypatch.setattr(asc_listing, "screenshot_sets", Mock(side_effect=AssertionError("replacement changes screenshots")))
+    options = args[:-1] + ["422", "--replace-build-number", "421", "--submit-for-review", "--expected-deploy-sha", "a" * 40]
+    return options, routes, requests, version["attributes"], previous["attributes"], link
+
+
+def test_replacement_dry_run_reads_eligible_build_and_single_review_without_writes(replacement, capsys):
+    options, _, requests, *_ = replacement
+    assert asc_listing.main(options + ["--dry-run"]) == 0
+    assert all(key[0] == "GET" for key, _ in requests)
+    assert ("GET", "/v1/reviewSubmissions/old-review/items") in [key for key, _ in requests]
+    assert "проверена заявка old-review" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("initial", "review_state"), [
+    ("WAITING_FOR_REVIEW", "WAITING_FOR_REVIEW"),
+    ("IN_REVIEW", "IN_REVIEW"),
+    ("PENDING_DEVELOPER_RELEASE", "COMPLETE"),
+])
+def test_replacement_cancels_then_resubmits_manual_version(replacement, initial, review_state):
+    options, _, requests, version_attrs, review_attrs, _ = replacement
+    version_attrs["appVersionState"] = initial
+    review_attrs["state"] = review_state
+    assert asc_listing.main(options) == 0
+    writes = [key for key, _ in requests if key[0] != "GET"]
+    assert writes == [
+        ("PATCH", "/v1/reviewSubmissions/old-review"),
+        ("PATCH", "/v1/appStoreVersions/version/relationships/build"),
+        ("PATCH", "/v1/appStoreVersionLocalizations/ru"),
+        ("POST", "/v1/reviewSubmissions"),
+        ("POST", "/v1/reviewSubmissionItems"),
+        ("PATCH", "/v1/reviewSubmissions/new-review"),
+    ]
+    assert version_attrs["releaseType"] == "MANUAL"
+
+
+@pytest.mark.parametrize(("attached", "app_state", "attach_calls", "new_review_calls"), [
+    ("old-build", "DEVELOPER_REJECTED", 1, 1),
+    ("build", "DEVELOPER_REJECTED", 0, 1),
+    ("build", "WAITING_FOR_REVIEW", 0, 0),
+])
+def test_replacement_resumes_without_repeating_cancel_or_build_attachment(replacement, attached, app_state,
+                                                                          attach_calls, new_review_calls):
+    options, _, requests, version_attrs, _, link = replacement
+    version_attrs["appVersionState"] = app_state
+    link["id"] = attached
+    assert asc_listing.main(options) == 0
+    writes = [key for key, _ in requests if key[0] != "GET"]
+    assert ("PATCH", "/v1/reviewSubmissions/old-review") not in writes
+    assert writes.count(("PATCH", "/v1/appStoreVersions/version/relationships/build")) == attach_calls
+    assert writes.count(("POST", "/v1/reviewSubmissions")) == new_review_calls
+
+
+@pytest.mark.parametrize("problem", ["release-mode", "other-build", "other-review-item", "pagination", "demo", "beta", "published"])
+def test_replacement_preflight_blocks_cancel_on_ambiguous_or_incomplete_state(replacement, problem):
+    options, routes, requests, attrs, _, link = replacement
+    items = routes[("GET", "/v1/reviewSubmissions/old-review/items")]
+    if problem == "release-mode":
+        attrs["releaseType"] = "AFTER_APPROVAL"
+    elif problem == "published":
+        attrs["appVersionState"] = "READY_FOR_DISTRIBUTION"
+    elif problem == "other-build":
+        link["id"] = "unexpected-build"
+    elif problem == "other-review-item":
+        items["data"].append({"id": "second"})
+    elif problem == "pagination":
+        items["links"] = {"next": "/v1/reviewSubmissions/old-review/items?cursor=2"}
+    elif problem == "demo":
+        routes[("GET", "/v1/appStoreVersions/version/appStoreReviewDetail")] = review_info(demoAccountPassword="")
+    else:
+        routes[("GET", "/v1/builds/build/buildBetaDetail")] = {"data": {
+            "attributes": {"internalBuildState": "MISSING_EXPORT_COMPLIANCE"},
+        }}
+    assert asc_listing.main(options) == 1
+    assert all(key[0] == "GET" for key, _ in requests)
+
+
+def test_replacement_waits_for_existing_cancellation_without_repeating_it(replacement):
+    options, routes, requests, version_attrs, review_attrs, _ = replacement
+    review_attrs["state"] = "CANCELING"
+    previous = routes[("GET", "/v1/appStoreVersions/version")]
+
+    def editable_after_guard(_):
+        if [key for key, _ in requests].count(("GET", "/v1/appStoreVersions/version")) > 1:
+            version_attrs["appVersionState"] = "DEVELOPER_REJECTED"
+        return previous
+
+    routes[("GET", "/v1/appStoreVersions/version")] = editable_after_guard
+    assert asc_listing.main(options) == 0
+    assert ("PATCH", "/v1/reviewSubmissions/old-review") not in [key for key, _ in requests]
+
+
+def test_replacement_does_not_cancel_when_review_item_changes_during_preflight(replacement):
+    options, routes, requests, *_ = replacement
+    path = ("GET", "/v1/reviewSubmissions/old-review/items")
+    original = routes[path]
+    routes[path] = [original, {"data": [*original["data"], {"id": "added"}]}]
+    assert asc_listing.main(options) == 1
+    assert all(key[0] == "GET" for key, _ in requests)

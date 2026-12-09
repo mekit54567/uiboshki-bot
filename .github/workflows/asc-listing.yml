@@ -19,6 +19,12 @@ on:
       build_run_id:
         description: "ID успешного app-build с загрузкой этой сборки в TestFlight"
         required: false
+      build_source_sha:
+        description: "Полный SHA исходников app-build, если отличается от SHA этого workflow"
+        required: false
+      replace_build_number:
+        description: "Номер ранее поданной сборки для её замены и повторного App Review"
+        required: false
       beta_group_id:
         description: "ID внутренней группы TestFlight или auto (необязательно)"
         required: false
@@ -52,11 +58,12 @@ jobs:
           python-version: "3.12"
       - run: pip install -q "pyjwt[crypto]" httpx pillow
       - name: Сверить номер и исходники загруженной IPA
-        if: ${{ !inputs.dry_run && (inputs.beta_group_id != '' || inputs.submit_for_review) }}
+        if: ${{ inputs.replace_build_number != '' || (!inputs.dry_run && (inputs.beta_group_id != '' || inputs.submit_for_review)) }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          BUILD_SOURCE_SHA: ${{ inputs.build_source_sha }}
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: bash tools/check_app_store_build.sh
       - name: Выгрузка
@@ -69,6 +76,7 @@ jobs:
           BUILD_NUMBER: ${{ inputs.build_number }}
           BETA_GROUP_ID: ${{ inputs.beta_group_id }}
           SUBMIT_FOR_REVIEW: ${{ inputs.submit_for_review }}
+          REPLACE_BUILD_NUMBER: ${{ inputs.replace_build_number }}
           EXPECTED_DEPLOY_SHA: ${{ inputs.expected_deploy_sha }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
@@ -76,6 +84,7 @@ jobs:
           if [ -n "$BUILD_NUMBER" ]; then ARGS+=(--build-number "$BUILD_NUMBER"); fi
           if [ -n "$BETA_GROUP_ID" ]; then ARGS+=(--beta-group-id "$BETA_GROUP_ID"); fi
           if [ "$SUBMIT_FOR_REVIEW" = "true" ]; then ARGS+=(--submit-for-review); fi
+          if [ -n "$REPLACE_BUILD_NUMBER" ]; then ARGS+=(--replace-build-number "$REPLACE_BUILD_NUMBER"); fi
           if [ -n "$EXPECTED_DEPLOY_SHA" ]; then ARGS+=(--expected-deploy-sha "$EXPECTED_DEPLOY_SHA"); fi
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
           python tools/asc_listing.py "${ARGS[@]}"

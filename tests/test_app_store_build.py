@@ -141,16 +141,22 @@ esac
 
 
 @pytest.mark.skipif(not shutil.which("jq"), reason="для проверки shell-шага нужен jq")
-@pytest.mark.parametrize(("sha_matches", "number", "upload", "success"), [
-    (True, 123, "success", True),
-    (False, 123, "success", False),
-    (True, 124, "success", False),
-    (True, 123, "skipped", False),
+@pytest.mark.parametrize(("source", "sha_matches", "same_tree", "number", "upload", "success"), [
+    ("", True, True, 123, "success", True),
+    ("", False, True, 123, "success", False),
+    ("", True, True, 124, "success", False),
+    ("", True, True, 123, "skipped", False),
+    ("b" * 40, True, True, 123, "success", True),
+    ("b" * 40, False, True, 123, "success", False),
+    ("b" * 40, True, False, 123, "success", False),
+    ("unexpected", True, True, 123, "success", False),
 ])
-def test_app_review_requires_matching_testflight_upload(tmp_path, monkeypatch, sha_matches, number, upload, success):
+def test_app_review_requires_matching_testflight_upload(tmp_path, monkeypatch, source, sha_matches,
+                                                        same_tree, number, upload, success):
     sha = "a" * 40
+    expected = source or sha
     run = {"path": ".github/workflows/app-build.yml", "event": "workflow_dispatch", "status": "completed",
-           "conclusion": "success", "head_sha": sha if sha_matches else "b" * 40, "run_number": number}
+           "conclusion": "success", "head_sha": expected if sha_matches else "c" * 40, "run_number": number}
     jobs = {"jobs": [{"name": "ios", "conclusion": "success",
                       "steps": [{"name": "Загрузка в TestFlight", "conclusion": upload}]}]}
     gh = tmp_path / "gh"
@@ -161,6 +167,17 @@ case "$2" in
   *) exit 2 ;;
 esac
 """, encoding='utf-8')
+    git = tmp_path / "git"
+    git.write_text("""#!/bin/bash
+case "$1:$2:$3" in
+  cat-file:-e:*) exit 0 ;;
+  cat-file:-t:build-tree) echo tree ;;
+  rev-parse:--verify:"$BUILD_SOURCE_SHA:app") echo build-tree ;;
+  rev-parse:--verify:"$GITHUB_SHA:app") echo "$LISTING_TREE" ;;
+  *) exit 2 ;;
+esac
+""", encoding='utf-8')
+    git.chmod(0o700)
     gh.chmod(0o700)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     monkeypatch.setenv("RUN", json.dumps(run))
@@ -169,5 +186,7 @@ esac
     monkeypatch.setenv("GITHUB_SHA", sha)
     monkeypatch.setenv("BUILD_RUN_ID", "400")
     monkeypatch.setenv("BUILD_NUMBER", "123")
+    monkeypatch.setenv("BUILD_SOURCE_SHA", source)
+    monkeypatch.setenv("LISTING_TREE", "build-tree" if same_tree else "different-tree")
     result = subprocess.run(["bash", ROOT / "tools/check_app_store_build.sh"], capture_output=True, text=True)
     assert (result.returncode == 0) == success, result.stdout + result.stderr

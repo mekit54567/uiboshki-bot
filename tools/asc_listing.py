@@ -14,6 +14,8 @@
 С --beta-group-id добавляет сборку во внутреннюю группу TestFlight, с
 --submit-for-review отправляет версию с ручным выпуском на App Review.
 Оба действия требуют --build-number и, вне dry-run, --expected-deploy-sha.
+С --replace-build-number можно заменить сборку уже поданной версии. Этот режим
+проверяет TestFlight, сохраняет скриншоты и повторно отправляет версию на App Review.
 
 Ключ — те же секреты, что у загрузки в TestFlight: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8
 (переменные окружения; значения в логи не пишутся). Версия 2.0.1 появится в списке,
@@ -35,6 +37,8 @@ READY_URL = "https://www.uiboshki.ru/ready"
 BUNDLE_ID = "ru.uiboshki.app"
 SUBMITTED_STATES = {"WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE"}
 REVIEW_RECEIVED_STATES = {"WAITING_FOR_REVIEW", "IN_REVIEW"}
+REPLACEMENT_LOCKED_STATES = SUBMITTED_STATES | {"WAITING_FOR_EXPORT_COMPLIANCE", "PENDING_APPLE_RELEASE"}
+REPLACEMENT_EDITABLE_STATES = {"DEVELOPER_REJECTED", "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW"}
 INTERNAL_BETA_READY_STATES = {"READY_FOR_BETA_TESTING", "IN_BETA_TESTING"}
 PUBLISHED_STATES = {"READY_FOR_DISTRIBUTION", "READY_FOR_SALE"}
 REVIEW_REQUIRED_TEXT = (
@@ -303,15 +307,26 @@ def add_to_beta_group(asc: Asc, group: dict, build_id: str) -> None:
         linked = beta_group_contains(asc, path, build_id)
     if not linked:
         raise AscError(f"App Store Connect пока не подтвердил сборку в группе TestFlight {group_id}")
+    verify_internal_beta_state(asc, build_id, group_id)
+
+
+def verify_internal_beta_state(asc: Asc, build_id: str, group_id: str) -> None:
     detail = asc.call("GET", f"/v1/builds/{build_id}/buildBetaDetail")["data"]
     state = detail["attributes"].get("internalBuildState")
     if state not in INTERNAL_BETA_READY_STATES:
-        raise AscError(f"сборка в группе TestFlight {group_id}, готовность к установке не подтверждена ({state})")
+        raise AscError(f"готовность к установке для TestFlight {group_id} не подтверждена ({state})")
     print(f"сборка готова для внутренней группы TestFlight {group_id} ({state})")
 
 
+def complete_review_list(asc: Asc, path: str, **params) -> list[dict]:
+    reply = asc.call("GET", path, params={"limit": 200, **params})
+    if reply.get("links", {}).get("next"):
+        raise AscError("App Store Connect вернул неполный список заявок или элементов App Review")
+    return reply["data"]
+
+
 def review_items(asc: Asc, review_id: str) -> list[dict]:
-    return asc.get(f"/v1/reviewSubmissions/{review_id}/items", limit=200, include="appStoreVersion")
+    return complete_review_list(asc, f"/v1/reviewSubmissions/{review_id}/items", include="appStoreVersion")
 
 
 def item_version(item: dict) -> str | None:
@@ -319,8 +334,8 @@ def item_version(item: dict) -> str | None:
 
 
 def review_draft(asc: Asc, app_id: str, version_id: str | None) -> tuple[str | None, bool]:
-    drafts = asc.get(f"/v1/apps/{app_id}/reviewSubmissions", limit=200,
-                     **{"filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW"})
+    drafts = complete_review_list(asc, f"/v1/apps/{app_id}/reviewSubmissions",
+                                  **{"filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW"})
     matching, empty = [], []
     for draft in drafts:
         review_id = draft["id"]
@@ -375,6 +390,114 @@ def submit_review(asc: Asc, app_id: str, version_id: str, build_id: str,
     print(f"заявка App Review {review_id}, статус {state}. Выпуск останется ручным")
 
 
+def manual_version_state(version: dict) -> str:
+    attrs = version["attributes"]
+    if attrs.get("releaseType") != "MANUAL":
+        raise AscError("для App Review у существующей версии должен быть ручной выпуск")
+    return attrs.get("appVersionState") or attrs.get("appStoreState") or "UNKNOWN"
+
+
+def replacement_submission(asc: Asc, app_id: str, version_id: str, version_state: str) -> tuple[str, str]:
+    states = "WAITING_FOR_REVIEW,IN_REVIEW,CANCELING"
+    if version_state in {"PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE"}:
+        states += ",COMPLETE"
+    submissions = complete_review_list(
+        asc, f"/v1/apps/{app_id}/reviewSubmissions", include="appStoreVersionForReview",
+        **{"filter[platform]": "IOS", "filter[state]": states},
+    )
+    matching = []
+    for submission in submissions:
+        attrs = submission["attributes"]
+        state = attrs.get("state")
+        if attrs.get("platform") != "IOS" or state not in states.split(","):
+            continue
+        relationship = submission.get("relationships", {}).get("appStoreVersionForReview") or {}
+        target = (relationship.get("data") or {}).get("id")
+        if target and target != version_id:
+            continue
+        items = review_items(asc, submission["id"])
+        if not any(item_version(item) == version_id and item.get("attributes", {}).get("state") != "REMOVED"
+                   for item in items):
+            continue
+        if len(items) != 1:
+            raise AscError("в заявке App Review есть другие материалы; отмена остановлена")
+        matching.append((submission["id"], state))
+    if len(matching) != 1:
+        raise AscError("не найдена единственная заявка App Review для проверенной версии")
+    return matching[0]
+
+
+def wait_for_editable_version(asc: Asc, version_id: str) -> None:
+    for attempt in range(12):
+        version = asc.call("GET", f"/v1/appStoreVersions/{version_id}")["data"]
+        state = manual_version_state(version)
+        if state in REPLACEMENT_EDITABLE_STATES:
+            return
+        if state not in REPLACEMENT_LOCKED_STATES:
+            raise AscError(f"после отмены версия перешла в неожиданное состояние {state}")
+        if attempt < 11:
+            time.sleep(5)
+    raise AscError("App Store Connect ещё обрабатывает отмену. Повтори проверку после смены состояния версии")
+
+
+def replace_review_build(asc: Asc, app_id: str, version: dict, old_build_id: str, new_build_id: str,
+                         group: dict, expected_deploy_sha: str | None, text: str) -> None:
+    version_id = version["id"]
+    state = manual_version_state(version)
+    linked = attached_build(asc, version_id)
+    if linked not in {old_build_id, new_build_id}:
+        raise AscError("к версии привязана другая сборка или сборка отсутствует")
+    if state not in REPLACEMENT_LOCKED_STATES | REPLACEMENT_EDITABLE_STATES:
+        raise AscError(f"замена сборки недоступна в состоянии версии {state}")
+    if needs_review_details(review_details(asc, version_id)):
+        raise AscError("контакты и демо-вход для App Review отсутствуют")
+    group_id = group["id"]
+    if (not group["attributes"].get("hasAccessToAllBuilds")
+            and not beta_group_contains(asc, f"/v1/betaGroups/{group_id}/relationships/builds", new_build_id)):
+        raise AscError("новая сборка недоступна выбранной внутренней группе TestFlight")
+    verify_internal_beta_state(asc, new_build_id, group_id)
+
+    if linked == new_build_id and state in REPLACEMENT_LOCKED_STATES:
+        print(f"новая сборка уже в заявке App Review ({state}). Выпуск остаётся ручным")
+        return
+    if state in REPLACEMENT_LOCKED_STATES:
+        review_id, review_state = replacement_submission(asc, app_id, version_id, state)
+        if asc.dry:
+            print(f"[dry-run] проверена заявка {review_id}: {review_state}")
+        else:
+            assert expected_deploy_sha is not None
+            require_deploy(expected_deploy_sha)
+            current = asc.call("GET", f"/v1/appStoreVersions/{version_id}")["data"]
+            if manual_version_state(current) != state or attached_build(asc, version_id) != old_build_id:
+                raise AscError("версия или её сборка изменилась во время проверки App Review")
+            if replacement_submission(asc, app_id, version_id, state) != (review_id, review_state):
+                raise AscError("заявка App Review изменилась во время проверки")
+            if review_state != "CANCELING":
+                asc.call("PATCH", f"/v1/reviewSubmissions/{review_id}", json={"data": {
+                    "type": "reviewSubmissions", "id": review_id, "attributes": {"canceled": True},
+                }})
+            wait_for_editable_version(asc, version_id)
+    if asc.dry:
+        if state in REPLACEMENT_EDITABLE_STATES:
+            review_draft(asc, app_id, version_id)
+        print("[dry-run] новая сборка будет привязана и подана на App Review с ручным выпуском")
+        return
+
+    assert expected_deploy_sha is not None
+    draft = review_draft(asc, app_id, version_id)
+    require_deploy(expected_deploy_sha)
+    current = asc.call("GET", f"/v1/appStoreVersions/{version_id}")["data"]
+    if (manual_version_state(current) not in REPLACEMENT_EDITABLE_STATES
+            or attached_build(asc, version_id) not in {old_build_id, new_build_id}):
+        raise AscError("версия или её сборка изменилась перед привязкой")
+    attach_build(asc, version_id, new_build_id)
+    if attached_build(asc, version_id) != new_build_id:
+        raise AscError("App Store Connect не подтвердил привязку новой сборки")
+    set_whats_new(asc, version_id, text)
+    require_deploy(expected_deploy_sha)
+    submit_review(asc, app_id, version_id, new_build_id, *draft)
+
+
 def screenshot_sets(screens: Path) -> list[tuple[str, str, list[Path]]]:
     sets = []
     for folder, (display_type, size) in SETS.items():
@@ -414,12 +537,18 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--whats-new", required=True, type=Path)
     ap.add_argument("--screens", required=True, type=Path)
     ap.add_argument("--build-number")
+    ap.add_argument("--replace-build-number", help="номер прежней сборки для её замены")
     ap.add_argument("--beta-group-id", help="ID внутренней группы TestFlight или auto")
     ap.add_argument("--submit-for-review", action="store_true")
     ap.add_argument("--expected-deploy-sha", type=str.lower)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     distribution = a.beta_group_id or a.submit_for_review
+    if a.replace_build_number and (not a.submit_for_review or not a.build_number
+                                   or not re.fullmatch(r"[1-9][0-9]*", a.replace_build_number)
+                                   or not re.fullmatch(r"[1-9][0-9]*", a.build_number)
+                                   or int(a.build_number) <= int(a.replace_build_number)):
+        ap.error("для замены нужны --submit-for-review и номер новой сборки больше прежнего")
     if distribution and not a.build_number:
         ap.error("для TestFlight и App Review нужен --build-number")
     if distribution and not a.dry_run and not a.expected_deploy_sha:
@@ -435,21 +564,27 @@ def main(argv: list[str]) -> int:
         print("«Что нового»: пусто или длиннее 4000 знаков", file=sys.stderr)
         return 2
     try:
-        sets = screenshot_sets(a.screens)
+        sets = screenshot_sets(a.screens) if not a.replace_build_number else []
         if a.expected_deploy_sha:
             require_deploy(a.expected_deploy_sha)
         asc = Asc(make_token(key_id, issuer, p8), a.dry_run)
         app_id = find_app(asc)
         version = find_version(asc, app_id, a.version)
         build_id = find_build(asc, app_id, a.version, a.build_number) if a.build_number else None
+        if a.replace_build_number:
+            if not version or not build_id:
+                raise AscError("для замены нужна существующая версия iOS и готовая сборка")
+            old_build_id = find_build(asc, app_id, a.version, a.replace_build_number)
+            if old_build_id == build_id:
+                raise AscError("App Store Connect вернул одну сборку для обоих номеров")
+            group = internal_group(asc, app_id, a.beta_group_id or "auto")
+            replace_review_build(asc, app_id, version, old_build_id, build_id, group, a.expected_deploy_sha, text)
+            return 0
         group = internal_group(asc, app_id, a.beta_group_id) if a.beta_group_id else None
         already_submitted = False
         version_id = version["id"] if version else None
         if version and a.submit_for_review:
-            attrs = version["attributes"]
-            if attrs.get("releaseType") != "MANUAL":
-                raise AscError("для App Review у существующей версии должен быть ручной выпуск")
-            state = attrs.get("appVersionState") or attrs.get("appStoreState")
+            state = manual_version_state(version)
             already_submitted = state in SUBMITTED_STATES
             if already_submitted and attached_build(asc, version["id"]) != build_id:
                 raise AscError("в App Review уже передана версия с другой сборкой")
