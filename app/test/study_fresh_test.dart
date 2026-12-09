@@ -52,6 +52,8 @@ void main() {
     // полночь по Москве — уже «сегодня», хотя по UTC ещё вчера
     expect(updatedText(unix('2026-10-08T00:30:00+03:00'), at), 'сегодня\u00A0в\u00A000:30');
     expect(updatedText(unix('2026-10-07T21:10:00+03:00'), at), 'вчера\u00A0в\u00A021:10');
+    final afterMidnight = DateTime.parse('2026-10-08T00:05:00+03:00');
+    expect(updatedText(unix('2026-10-07T23:55:00+03:00'), afterMidnight), 'вчера\u00A0в\u00A023:55');
     expect(updatedText(unix('2026-10-05T09:05:00+03:00'), at), '5\u00A0октября\u00A0в\u00A009:05');
     expect(workDue('четверг, 8 октября 2026, 23:59', at), 'сегодня до 23:59');
     expect(workDue('пятница, 9 октября 2026, 9:00', at), 'завтра до 09:00');
@@ -232,7 +234,9 @@ void main() {
     expect(find.byKey(const Key('goal:fresh')), findsOneWidget);
     expect(find.text('По текущим данным: впритык'), findsOneWidget);
     expect(find.text('Открыто 4 работы, они дают до 41 балла'), findsOneWidget);
-    expect(find.textContaining('Расчёт по баллам из СДО, обновлено сегодня'), findsOneWidget);
+    // Штамп на десять минут раньше может относиться ко вчерашнему дню
+    // в первые минуты после полуночи; разницу дат проверяет updatedText выше.
+    expect(find.textContaining('Расчёт по баллам из СДО, обновлено '), findsOneWidget);
     expect(find.textContaining('работы: открыто'), findsNothing); // прежние строки значками
     final list = find.byType(Scrollable).first;
     await t.scrollUntilVisible(find.text('Посещения лекций · был на 3 из 6'), 300, scrollable: list);

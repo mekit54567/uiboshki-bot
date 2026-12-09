@@ -335,7 +335,7 @@ class _NowCard extends StatelessWidget {
     final p = s.p;
     // инициалы не отрываются от фамилии: «Сиганьков\u00A0А.\u00A0А.»
     final teacher = lesson.teacher.replaceAll(RegExp(r' (?=[А-ЯЁ]\.)'), '\u00A0');
-    final sub = [if (lesson.kind.isNotEmpty) lesson.kind.toLowerCase(), if (teacher.isNotEmpty) teacher];
+    final sub = [if (lesson.kind.isNotEmpty) lesson.kindLabel, if (teacher.isNotEmpty) teacher];
     return Tile(
       key: const Key('today:now'),
       radius: Radii.card,
