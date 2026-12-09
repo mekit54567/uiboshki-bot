@@ -28,6 +28,8 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   String? _busy;
   // ChatGPT исключает такие ссылки из Universal Links на iOS.
   static const _chatGptPluginsUrl = 'https://chatgpt.com/plugins?no_universal_links=1';
+  // Claude исключает из Universal Links ссылки с этим фрагментом.
+  static const _claudeSettingsUrl = 'https://claude.ai/customize/connectors#no_universal_links';
   static const selectableClients = ['chatgpt', 'claude'];
   static const clientNames = {
     'chatgpt': 'ChatGPT',
@@ -274,10 +276,17 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   }
 
   List<Widget> _claudeManualSetup(BuildContext context, String address) => [
-    const Text('1. Нажми + Add → Add custom connector. Назови его «Капибара».'),
+    const Text(
+      '1. Открой настройки в веб-версии Claude. Нажми Add, выбери свой веб-коннектор и назови его «Капибара».',
+    ),
     TextButton(
-      onPressed: () => _openLink('https://claude.ai/plugins'),
+      onPressed: () => _openLink(_claudeSettingsUrl),
       child: const Text('Открыть настройки Claude'),
+    ),
+    const SelectableText(_claudeSettingsUrl, key: PageStorageKey('my-ai-settings-url:claude')),
+    TextButton(
+      onPressed: () => _copy(context, _claudeSettingsUrl, 'Ссылка на настройки Claude скопирована'),
+      child: const Text('Скопировать ссылку на настройки Claude'),
     ),
     const Text(
       '2. Вставь адрес MCP. В OAuth client выбери Use your own OAuth client. '

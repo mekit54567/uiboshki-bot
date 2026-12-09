@@ -81,6 +81,9 @@ callback. Добавить в `PERSONAL_AI_CLIENTS` только после по
 
 ### Ручное подключение Claude
 
+Открой [настройки коннекторов Claude](https://claude.ai/customize/connectors#no_universal_links)
+в браузере. На iPhone фрагмент ссылки сохраняет переход в веб-версию.
+
 Для Claude Free в браузере проверен ручной OAuth с публичным Client ID `claude`
 и пустым Client Secret. На тестовом стенде #421 (`e6798e8`) Claude прочитал
 тестовое задание через `find_deadlines`. После отзыва доступа данные больше
