@@ -26,6 +26,8 @@ class MyAiScreen extends StatefulWidget {
 class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   late Future<dynamic> _data;
   String? _busy;
+  // ChatGPT исключает такие ссылки из Universal Links на iOS.
+  static const _chatGptPluginsUrl = 'https://chatgpt.com/plugins?no_universal_links=1';
   static const selectableClients = ['chatgpt', 'claude'];
   static const clientNames = {
     'chatgpt': 'ChatGPT',
@@ -300,12 +302,17 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
       const SizedBox(height: Space.s),
     ],
     const Text(
-      '1. Открой плагины ChatGPT в браузере. Нажми «Добавить» и выбери '
+      '1. Открой плагины в веб-версии ChatGPT. Нажми «Добавить» и выбери '
       '«Добавить пользовательский сервер MCP».',
     ),
     TextButton(
-      onPressed: () => _openLink('https://chatgpt.com/plugins'),
+      onPressed: () => _openLink(_chatGptPluginsUrl),
       child: const Text('Открыть плагины ChatGPT'),
+    ),
+    const SelectableText(_chatGptPluginsUrl, key: PageStorageKey('my-ai-plugins-url:chatgpt')),
+    TextButton(
+      onPressed: () => _copy(context, _chatGptPluginsUrl, 'Ссылка на плагины скопирована'),
+      child: const Text('Скопировать ссылку на плагины'),
     ),
     const Text('2. Скопируй адрес ниже. Назови плагин «Капибара», вставь адрес, выбери OAuth и создай плагин.'),
     SelectableText(address, key: const PageStorageKey('my-ai-address:chatgpt')),
