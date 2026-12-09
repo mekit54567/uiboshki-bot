@@ -1,6 +1,8 @@
 "use strict";
 // ChatGPT исключает такие ссылки из Universal Links на iOS.
 const CHATGPT_PLUGINS_URL = "https://chatgpt.com/plugins?no_universal_links=1";
+// Claude использует фрагмент для исключения из Universal Links.
+const CLAUDE_SETTINGS_URL = "https://claude.ai/customize/connectors#no_universal_links";
 
 window.showMyAI = async function (root, api, params = null, focusClient = null) {
   const rights = {"study.read":"Расписание, дедлайны и баллы","files.read":"Материалы и файлы работ",
@@ -271,7 +273,8 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     if (claudeAddress) {
       const steps = add("ol", "", row);
       const first = add("li", "", steps);
-      link("Открыть настройки Claude", "https://claude.ai/plugins", first).className = "my-ai-settings-link";
+      link("Открыть настройки Claude", CLAUDE_SETTINGS_URL, first).className = "my-ai-settings-link";
+      copyValue(CLAUDE_SETTINGS_URL, "Скопировать ссылку на настройки Claude", "Ссылка на настройки Claude скопирована.", first);
       add("p", "Нажми + Add → Add custom connector. Назови его «Капибара».", first);
       const second = add("li", "", steps);
       add("p", "Вставь адрес MCP. В OAuth client выбери Use your own OAuth client.", second);
