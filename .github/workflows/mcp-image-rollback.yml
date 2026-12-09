@@ -1,9 +1,9 @@
 name: Проверка отката образа MCP
 
-# Отдельная репетиция #429. Не двигает ветку deploy и не запускает бота.
+# Репетиция точного кандидата на синтетической SQLite. Не двигает ветку deploy и не запускает бота.
 on:
   pull_request:
-    branches: [main]
+    branches: [qa/release-426-432-20261209]
     types: [opened, reopened, synchronize]
     paths:
       - ".github/workflows/mcp-image-rollback.yml"
@@ -14,25 +14,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: mcp-image-rollback-429
+  group: mcp-image-rollback-release-434
   cancel-in-progress: true
 
 jobs:
   replay:
     if: >-
-      github.event.pull_request.number == 429 &&
+      github.event.pull_request.base.sha == '6c27be0034dd8d9882beddb98cfff8293fd50df9' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'review/combined-mcp-426-428'
+      github.event.pull_request.head.ref == 'qa/release-426-432-evidence-20261209'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       LEGACY_SHA: 038bb59b0bf312e05439ceb72bc3c3afc345a7e4
       BRIDGE_SHA: 8c57ef3030fe07a659249fe085988552833119df
-      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+      CANDIDATE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
           persist-credentials: false
 
