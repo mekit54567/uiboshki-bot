@@ -389,6 +389,29 @@ def test_browser_approves_one_real_mcp_staged_file(
 
 @pytest.mark.consent_real
 @pytest.mark.parametrize("theme", ["light"])
+def test_prepare_upload_retry_updates_receipt(browser_pilot):
+    client, _, _, origin, token, moodle = browser_pilot
+    allowed = moodle.edit.replace('"itemid":555', '"accepted_types":[".docx"],"itemid":555')
+    operation_id = str(uuid4())
+    args = {"cmid": CMID, "name": NAME, "operation_id": operation_id}
+
+    for form, state in (
+        ("<html></html>", "rejected"), (allowed, "awaiting_upload"), ("<html></html>", "rejected"),
+    ):
+        moodle.edit = form
+        result = rpc(client, token, "tools/call", {"name": "prepare_upload", "arguments": args}).json()["result"]
+        if state == "awaiting_upload":
+            ticket = json.loads(result["content"][0]["text"])
+            assert ticket["upload_url"].startswith(origin + "/ai/upload/")
+        else:
+            assert result["isError"]
+        assert call(client, token, "operation_status", operation_id=operation_id)["state"] == state
+
+    assert not moodle.mutations
+
+
+@pytest.mark.consent_real
+@pytest.mark.parametrize("theme", ["light"])
 @pytest.mark.parametrize(("case", "ext"), [
     ("zip", "zip"), ("tar", "tar"), ("docx", "docx"), ("changed", "docx"), ("changed_missing", "zip"),
     ("missing_form", "zip"), ("missing_metadata", "zip"), ("empty", "docx"), ("star", "docx"), ("list_star", "docx"),

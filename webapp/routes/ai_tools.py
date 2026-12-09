@@ -452,11 +452,11 @@ async def call_tool(ctx, name, arguments):
     if not created:
         if row[0] != fingerprint:
             raise HTTPException(409, "Номер операции уже занят")
-        if name == "prepare_upload":
-            return dict(await fn(ctx, **values), operation_id=key)
-        if row[2]:
-            return json.loads(row[2])
-        return {"operation_id": key, "state": "unknown", "detail": "Проверь статус задания перед новой сдачей"}
+        # Подготовку ссылки можно повторить. Сохраняем итог новой проверки формы.
+        if name != "prepare_upload":
+            if row[2]:
+                return json.loads(row[2])
+            return {"operation_id": key, "state": "unknown", "detail": "Проверь статус задания перед новой сдачей"}
     try:
         result = await fn(ctx, **values)
     except HTTPException as e:
