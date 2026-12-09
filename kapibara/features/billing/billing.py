@@ -277,10 +277,10 @@ async def paid(pid: str, bot=None) -> bool:
     return True
 
 
-async def notify(bot, uid: int, text: str):
+async def notify(bot, uid: int, text: str, *, reply_markup=None):
     from kapibara.features.notifications import delivery
     with aside(logger, f"подписка: не написать {uid}", level=logging.INFO):
-        await delivery.deliver(bot, uid, text, kind="plus", tab="more", always_tg=True)
+        await delivery.deliver(bot, uid, text, kind="plus", tab="more", always_tg=True, reply_markup=reply_markup)
 
 
 def fmt_day(iso: str) -> str:
