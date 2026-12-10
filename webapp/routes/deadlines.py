@@ -17,6 +17,7 @@ async def api_deadlines(include_done: bool = False, user: dict = CurrentUser):
     from database import get_active_deadlines, get_deadline_stats, is_shared_deadline
     from database import is_editor
     from kapibara.features.sdo.submit import can_submit
+    from kapibara.features.sdo.parser import deadline_activity
     from database import get_user_deadline_reminders
     from kapibara.features.deadlines.reminders import label as dl_label
     from kapibara.features.social import ugc
@@ -34,9 +35,12 @@ async def api_deadlines(include_done: bool = False, user: dict = CurrentUser):
         d["edit_scope"] = "all" if (d["personal"] and d["mine"]) or (not d["personal"] and editor) else "me"
         d["mine_changed"] = bool(d.get("mine_changed"))
         d["can_submit"] = can_submit(d)
+        imported_from_sdo = (d.get("external_id") or "").startswith("sdo:")
+        if imported_from_sdo and (activity := deadline_activity(d.get("description") or "")):
+            d["sdo_activity"] = activity
         # общий срок, который завёл человек (не СДО и не сам) — «Пожаловаться» (ugc.py)
         d["reportable"] = (not d["personal"] and not d["mine"] and bool(d.get("created_by"))
-                           and not (d.get("external_id") or "").startswith("sdo:"))
+                           and not imported_from_sdo)
         d["reminders"] = [{"at": at, "label": dl_label(at)} for at in reminders.get(d["id"], [])]
         d.pop("created_by", None)       # чужой id группе не отдаём (152-ФЗ): хватает mine/reportable
     from kapibara.features.deadlines import quiz_time    # у тестов — ограничение по времени из СДО (минуты или None)

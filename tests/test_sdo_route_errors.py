@@ -15,12 +15,16 @@ async def _raise(e):
 
 @pytest.mark.asyncio
 async def test_from_sdo_codes(db):
+    from kapibara.features.sdo.pages import TaskUnavailable
     from kapibara.features.sdo.parser import SdoSessionExpired
     for exc, code in [(LookupError(), 404), (SdoSessionExpired("кука"), 403),
-                      (httpx.ConnectError("нет"), 502), (KeyError("баг"), 502)]:
+                      (httpx.ConnectError("нет"), 502), (KeyError("баг"), 502),
+                      (TaskUnavailable("другая страница"), 404), (TaskUnavailable("нет доступа", 403), 403)]:
         with pytest.raises(HTTPException) as e:
             await sdo._from_sdo(1, "проба", _raise(exc))
         assert e.value.status_code == code
+        if isinstance(exc, TaskUnavailable):
+            assert e.value.detail == str(exc)
     assert await sdo._from_sdo(1, "проба", _ok()) == {"ok": 1}
 
 

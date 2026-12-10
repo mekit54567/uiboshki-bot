@@ -90,6 +90,22 @@ async def test_calendar_error_means_fallback():
 
 
 @pytest.mark.asyncio
+async def test_deadlines_keep_moodle_forum_type_and_activity_id(db):
+    from webapp.routes.deadlines import api_deadlines
+
+    event = _event(31, "Кейс 2", "mod_forum", "due", 5)
+    event["url"] = f"{BASE}/mod/forum/view.php?id=481"
+    item = sdo_parser.parse_calendar_events([event])[0]
+    await db.add_deadline(item["subject"], item["description"], "2099-12-01", "10:00", 222,
+                          external_id=item["external_id"])
+    await db.add_deadline("Чужая ссылка", "https://example.test/mod/assign/view.php?id=482",
+                          "2099-12-01", "10:00", 222, external_id="sdo:32")
+    rows = {row["external_id"]: row for row in (await api_deadlines(False, {"id": 222}))["items"]}
+    assert rows["sdo:31"]["sdo_activity"] == {"module": "forum", "cmid": 481, "url": event["url"]}
+    assert not rows["sdo:31"]["can_submit"] and "sdo_activity" not in rows["sdo:32"]
+
+
+@pytest.mark.asyncio
 async def test_sync_uses_calendar_and_keeps_ids(db, monkeypatch):
     calls = []
     monkeypatch.setattr(sdo_parser, "SDO_SESSION_COOKIE", "x")
