@@ -26,6 +26,10 @@ class MyAiScreen extends StatefulWidget {
 class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   late Future<dynamic> _data;
   String? _busy;
+  // ChatGPT исключает такие ссылки из Universal Links на iOS.
+  static const _chatGptPluginsUrl = 'https://chatgpt.com/plugins?no_universal_links=1';
+  // Claude исключает из Universal Links ссылки с этим фрагментом.
+  static const _claudeSettingsUrl = 'https://claude.ai/customize/connectors#no_universal_links';
   static const selectableClients = ['chatgpt', 'claude'];
   static const clientNames = {
     'chatgpt': 'ChatGPT',
@@ -272,10 +276,17 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   }
 
   List<Widget> _claudeManualSetup(BuildContext context, String address) => [
-    const Text('1. Нажми + Add → Add custom connector. Назови его «Капибара».'),
+    const Text(
+      '1. Открой настройки в веб-версии Claude. Нажми Add, выбери свой веб-коннектор и назови его «Капибара».',
+    ),
     TextButton(
-      onPressed: () => _openLink('https://claude.ai/plugins'),
+      onPressed: () => _openLink(_claudeSettingsUrl),
       child: const Text('Открыть настройки Claude'),
+    ),
+    const SelectableText(_claudeSettingsUrl, key: PageStorageKey('my-ai-settings-url:claude')),
+    TextButton(
+      onPressed: () => _copy(context, _claudeSettingsUrl, 'Ссылка на настройки Claude скопирована'),
+      child: const Text('Скопировать ссылку'),
     ),
     const Text(
       '2. Вставь адрес MCP. В OAuth client выбери Use your own OAuth client. '
@@ -300,12 +311,17 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
       const SizedBox(height: Space.s),
     ],
     const Text(
-      '1. Открой плагины ChatGPT в браузере. Нажми «Добавить» и выбери '
+      '1. Открой плагины в веб-версии ChatGPT. Нажми «Добавить» и выбери '
       '«Добавить пользовательский сервер MCP».',
     ),
     TextButton(
-      onPressed: () => _openLink('https://chatgpt.com/plugins'),
+      onPressed: () => _openLink(_chatGptPluginsUrl),
       child: const Text('Открыть плагины ChatGPT'),
+    ),
+    const SelectableText(_chatGptPluginsUrl, key: PageStorageKey('my-ai-plugins-url:chatgpt')),
+    TextButton(
+      onPressed: () => _copy(context, _chatGptPluginsUrl, 'Ссылка на плагины скопирована'),
+      child: const Text('Скопировать ссылку на плагины'),
     ),
     const Text('2. Скопируй адрес ниже. Назови плагин «Капибара», вставь адрес, выбери OAuth и создай плагин.'),
     SelectableText(address, key: const PageStorageKey('my-ai-address:chatgpt')),
