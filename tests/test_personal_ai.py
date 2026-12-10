@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import time
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from zipfile import ZipFile
@@ -27,7 +28,7 @@ CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
 
 async def test_iphone_management_without_provider_configuration(db, monkeypatch):
-    for name in ("PERSONAL_AI_CLIENTS", "PERSONAL_AI_LAUNCH_AT", "PERSONAL_AI_REVIEWERS"):
+    for name in ("PERSONAL_AI_CLIENTS", "PERSONAL_AI_LAUNCH_AT", "PERSONAL_AI_PROMO_END_AT", "PERSONAL_AI_REVIEWERS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(ai_connect.deps, "WEBAPP_URL", "https://www.uiboshki.ru/app?from=bot")
     await db.upsert_user(222, "student", "Студент")
@@ -330,6 +331,36 @@ async def test_refresh_rotates_and_promo_ends_for_existing_grant(linked, monkeyp
 
     monkeypatch.setattr(ai_connect, "has_plus", plus)
     assert rpc(c, renewed, "tools/list", {}).is_success
+
+
+async def test_public_promo_opens_second_account_until_exact_cutoff(linked, db, monkeypatch):
+    c, _, first_token = linked
+    await db.upsert_user(333, "second", "Второй студент")
+    await privacy.give(333, "pd", "test")
+    headers = {"Authorization": "Bearer " + await create_session(333, "test browser")}
+    end = 1801429200  # 1 февраля 2027, 00:00 МСК.
+    clock = SimpleNamespace(now=end - 1)
+    monkeypatch.setattr(ai_connect, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.delenv("PERSONAL_AI_LAUNCH_AT", raising=False)
+    monkeypatch.delenv("PERSONAL_AI_PROMO_END_AT", raising=False)
+
+    def overview():
+        return c.get("/api/v1/my-ai", headers=headers).json()
+
+    assert overview()["eligible"] is False
+    monkeypatch.setenv("PERSONAL_AI_PROMO_END_AT", str(end))
+    assert overview()["eligible"] is True and overview()["promo_end"] == end
+    assert rpc(c, first_token, "tools/list", {}).is_success
+
+    clock.now = end
+    assert overview()["eligible"] is False
+    assert rpc(c, first_token, "tools/list", {}).is_success
+
+    async def plus(uid):
+        return uid == 333
+
+    monkeypatch.setattr(ai_connect, "has_plus", plus)
+    assert overview()["eligible"] is True
 
 
 async def test_parallel_retries_claim_one_write(db):

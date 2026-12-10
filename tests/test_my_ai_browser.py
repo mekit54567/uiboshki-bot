@@ -60,6 +60,7 @@ def chromium(account):
 @pytest.fixture
 async def account(db, monkeypatch):
     monkeypatch.delenv("PERSONAL_AI_LAUNCH_AT", raising=False)
+    monkeypatch.delenv("PERSONAL_AI_PROMO_END_AT", raising=False)
     monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222")
     monkeypatch.setenv("DESIGN3", "new")
     await db.upsert_user(222, "student", "Александра-Константинопольская")
@@ -631,10 +632,15 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     plugins = card.get_by_role("link", name="Открыть плагины ChatGPT")
     assert plugins.get_attribute("href") == plugins_url
     assert plugins.get_attribute("target") == "_blank"
-    card.get_by_role("button", name="Скопировать ссылку на плагины").click()
-    assert page.evaluate("navigator.clipboard.readText()") == plugins_url
-    card.get_by_role("button", name="Скопировать адрес").click()
+    browser_copy = card.get_by_role("button", name="Скопировать ссылку для браузера")
+    assert not browser_copy.is_visible()
+    assert card.get_by_text("URL-адрес сервера MCP", exact=True).is_visible()
+    card.get_by_role("button", name="Скопировать адрес MCP").click()
     assert page.evaluate("navigator.clipboard.readText()") == origin + "/mcp"
+    card.get_by_text("Если открылось приложение", exact=True).click()
+    browser_copy.click()
+    assert page.evaluate("navigator.clipboard.readText()") == plugins_url
+    card.get_by_text("Если открылось приложение", exact=True).click()
     assert_ai_model_selection(page)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, f"chatgpt-card-{width}-{theme}-{'fresh' if fresh else 'classic'}")
@@ -671,7 +677,8 @@ def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
     assert_ai_model_selection(dialog)
     capture(page, "mini-app-selection-320-dark")
     chatgpt.click()
-    dialog.get_by_role("button", name="Скопировать адрес").wait_for()
+    dialog.get_by_role("button", name="Скопировать адрес MCP").wait_for()
+    assert not dialog.get_by_role("button", name="Скопировать ссылку для браузера").is_visible()
     plugins = dialog.get_by_role("link", name="Открыть плагины ChatGPT")
     assert plugins.get_attribute("href") == "https://chatgpt.com/plugins?no_universal_links=1"
     assert_ai_model_selection(dialog)
@@ -973,11 +980,12 @@ def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand,
     card.click()
     assert "Подключено" in card.inner_text()
     guide = page.get_by_text("Как подключить ещё раз", exact=True)
-    copy = page.get_by_role("button", name="Скопировать адрес")
+    copy = page.get_by_role("button", name="Скопировать адрес MCP")
     assert not copy.is_visible()
     capture(page, "oauth-existing-chatgpt-fixture")
     guide.click()
     assert copy.is_visible()
+    page.get_by_text(re.compile("Повторное подключение заменит предыдущий доступ")).wait_for()
     open_consent(page, issuer, scopes=("study.read", "settings.write"), provider="chatgpt")
     assert page.get_by_role("checkbox").count() == 2
     assert page.get_by_text(re.compile("читать файлы и сохранять копии|включена сдача")).count() == 0

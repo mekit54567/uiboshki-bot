@@ -112,8 +112,12 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     add("p", params ? "Подключение для этого аккаунта сейчас недоступно."
       : "Для этого аккаунта подключение пока недоступно.");
   }
-  if (data.promo_end && Date.now() < data.promo_end*1000)
-    add("p","Общий период доступа заканчивается "+new Date(data.promo_end*1000).toLocaleDateString("ru-RU")+".");
+  if (data.promo_end && Date.now() < data.promo_end * 1000) {
+    const end = new Date(data.promo_end * 1000).toLocaleString("ru-RU", {
+      dateStyle: "long", timeStyle: "short", timeZone: "Europe/Moscow",
+    });
+    add("p", `Общий доступ до ${end} МСК.`).className = "bd mut my-ai-hint";
+  }
   if (params) {
     const provider = data.clients.find(p => p.id === params.client_id);
     if (!provider) return;
@@ -276,20 +280,25 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       if (grant) {
         guide.className = "my-ai-reconnect";
         add("summary", "Как подключить ещё раз", guide);
+        add("p", "В новом чате того же аккаунта ChatGPT выбери уже подключённый плагин. Повторное подключение заменит предыдущий доступ ChatGPT к Капибаре.", guide);
       }
       const steps = add("ol", "", guide);
       steps.className = "my-ai-setup";
       const first = setupStep(steps, "Настройки в браузере");
       link("Открыть плагины ChatGPT", CHATGPT_PLUGINS_URL, first).className = "my-ai-settings-link";
-      copyValue("Ссылка на плагины", CHATGPT_PLUGINS_URL, "Скопировать ссылку на плагины",
-        "Ссылка на плагины скопирована.", first);
       const second = setupStep(steps, "Добавь Капибару",
-        "Нажми «Добавить» → «Добавить пользовательский сервер MCP». Назови плагин «Капибара», вставь адрес MCP и выбери OAuth.");
-      copyValue("Адрес MCP", address, "Скопировать адрес", "Адрес скопирован.", second);
+        "Нажми «Добавить» → «Добавить пользовательский сервер MCP». Назови плагин «Капибара». Вставь адрес ниже в поле «URL-адрес сервера» и выбери OAuth.");
+      copyValue("URL-адрес сервера MCP", address, "Скопировать адрес MCP", "Адрес скопирован.", second);
       setupStep(steps, "Разреши доступ",
         "Подтверди предупреждение и нажми «Создать как плагин». Войди в Капибару и выбери, что разрешить ChatGPT.");
       link("Справка OpenAI", "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt",
         guide).className = "my-ai-secondary-link";
+      const browserFallback = add("details", "", guide);
+      browserFallback.className = "my-ai-reconnect";
+      add("summary", "Если открылось приложение", browserFallback);
+      add("p", "Открой Safari или другой браузер и вставь эту ссылку в адресную строку.", browserFallback);
+      copyValue("Ссылка на плагины ChatGPT", CHATGPT_PLUGINS_URL, "Скопировать ссылку для браузера",
+        "Ссылка на плагины скопирована.", browserFallback);
     }
     if (claudeAddress) {
       const steps = add("ol", "", row);
