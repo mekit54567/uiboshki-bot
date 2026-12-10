@@ -131,7 +131,11 @@ def _deadline_search_text(text: str) -> str:
 
 @tool("study.read")
 async def find_deadlines(ctx, query: str = "", include_done: bool = False):
-    """Найти свои задания по предмету, тексту или дате. Уточни неоднозначные совпадения."""
+    """Найти сроки по предмету, тексту или дате. Уточни неоднозначные совпадения.
+
+    Для assignment бери cmid и module из sdo_activity, если module равен assign или quiz.
+    Для форума и других модулей покажи sdo_activity.url. ID дедлайна и external_id не являются cmid.
+    """
     data = await deadlines.api_deadlines(include_done, ctx.user)
     needle = _deadline_search_text(query)
     if not needle:
@@ -157,7 +161,10 @@ async def grades(ctx, course_id: int = 0):
 
 @tool("study.read", moodle=True)
 async def assignment(ctx, cmid: int, module: Literal["assign", "quiz"] = "assign"):
-    """Описание и статус работы. files — исходники преподавателя, mine — свой ответ."""
+    """Описание и статус задания или теста из sdo_activity. files — исходники, mine — свой ответ.
+
+    Если есть submission_unavailable_reason, покажи причину отдельно от статуса ответа.
+    """
     page = await sdo.api_sdo_task(cmid, ctx.request, module, ctx.user)
     for group in ("files", "mine"):
         for item in page[group]:
@@ -340,7 +347,7 @@ async def submit_file(ctx, cmid: int, name: str, file: HostFile, replace: bool =
         await ai_pilot.check_upload_format(cookie, cmid, name)
     try:
         data = await provider_bytes(ctx.grant["client"], file, confirmed=staged)
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         raise HTTPException(400, "Не удалось получить файл от провайдера") from None
     if staged:
         operation = attached_file_operation(ctx.request.state.ai_operation)
@@ -487,6 +494,9 @@ async def call_tool(ctx, name, arguments):
                     return {"state": staged["state"], "operation_id": operation,
                             "confirmation_url": issuer() + "/my-ai/submission/#" + operation}
                 return {"state": staged["state"], "operation_id": operation}
+            receipt = await store.operation_status(ctx.user["id"], ctx.grant["client"], operation)
+            if receipt and receipt["cmid"] == args.cmid:
+                return {"state": receipt["state"], "operation_id": operation}
             if row[1] == "awaiting_confirmation":
                 raise HTTPException(410, "Время подтверждения истекло. Подготовь файл заново")
         # Подготовку ссылки можно повторить. Сохраняем итог новой проверки формы.

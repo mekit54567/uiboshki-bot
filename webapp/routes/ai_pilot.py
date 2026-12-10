@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from database import ai_connections, ai_submission_pilot as slots, get_sdo_session
 from kapibara.features.ai import submission_pilot as pilot
-from kapibara.features.sdo import accounts, grades, pilot_preflight, submit
+from kapibara.features.sdo import accounts, grades, pages, pilot_preflight, submit
 from webapp import deps
 from webapp.routes import sdo
 from webapp.routes.ai_connect import check_access, issuer
@@ -79,9 +79,11 @@ async def task_summary(cmid, cookie):
         try:
             response = await client.get(f"{grades.SDO_BASE_URL}/mod/assign/view.php?id={cmid}", follow_redirects=False)
             response.raise_for_status()
+            task = pages.parse_task_page(response.text, module="assign")
         except httpx.HTTPError:
             raise HTTPException(502, "Не удалось открыть задание с личным входом в СДО") from None
-    task = grades.parse_task_page(response.text)
+        except pages.TaskUnavailable as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
     if not task.get("title"):
         raise HTTPException(409, "Не удалось проверить название задания в СДО")
     return task

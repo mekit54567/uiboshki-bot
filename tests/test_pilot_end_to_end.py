@@ -241,6 +241,11 @@ def test_chatgpt_attachment_writes_to_moodle_only_after_browser_confirmation(bro
     assert descriptor["_meta"]["openai/fileParams"] == ["file"]
     file = {"file_id": "file-synthetic", "file_name": NAME,
             "download_url": "https://files.oaiusercontent.com/file-synthetic"}
+    untrusted = dict(file, download_url="https://files.oaiusercontent.com.fixture.invalid/file-synthetic")
+    denied = rpc(client, token, "tools/call", {"name": "submit_file", "arguments": {
+        "cmid": CMID, "name": NAME, "file": untrusted, "operation_id": str(uuid4()),
+    }})
+    assert denied.json()["result"]["isError"] and not moodle.mutations
     staged = call(client, token, "submit_file", cmid=CMID, name=NAME, file=file, operation_id=str(uuid4()))
     assert staged["state"] == "awaiting_confirmation" and not moodle.mutations
 

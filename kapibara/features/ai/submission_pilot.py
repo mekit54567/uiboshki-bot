@@ -58,7 +58,8 @@ def submission_expires_at(grant: dict | None, cmid: int | None = None) -> int | 
     if not grant or (cmid is not None and cmid <= 0):
         return None
     if confirmed_grant(grant):
-        return grant["refresh_until"]
+        expires = grant["refresh_until"]
+        return expires if expires and expires > time.time() else None
     permit = current()
     if permit and (cmid is None or permit.cmid == cmid) and permit.permits(grant):
         return permit.expires_at
