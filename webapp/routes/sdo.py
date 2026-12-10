@@ -24,12 +24,15 @@ async def _from_sdo(user_id: int, what: str, call):
     """Запрос в СДО входом человека — граница (ADR 0004) для всех экранов СДО:
     курса нет — 404, вход протух — 403 и экран «Подключить заново», СДО не
     ответил — 502 одной строкой в лог, баг у нас — 502 с traceback."""
+    from kapibara.features.sdo.pages import TaskUnavailable
     from kapibara.features.sdo.parser import SdoSessionExpired
     try:
         return await call
     except (KeyError, IndexError) as e:     # тоже LookupError, но это баг разбора, а не «курса нет»
         log_failure(logger, what, e)
         raise HTTPException(status_code=502, detail=SDO_DOWN) from e
+    except TaskUnavailable as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from None
     except LookupError:
         raise HTTPException(status_code=404, detail="курс не найден") from None
     except SdoSessionExpired:

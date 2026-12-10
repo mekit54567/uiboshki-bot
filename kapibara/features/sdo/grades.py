@@ -15,6 +15,7 @@ import httpx
 from kapibara.core import forget as forget_hooks
 from kapibara.core.config import SDO_BASE_URL
 from kapibara.features.sdo import gradebook
+from kapibara.features.sdo.pages import WRONG_ACTIVITY, TaskUnavailable
 from kapibara.features.sdo.pages import (  # noqa: F401 — их брали отсюда
     _activity_dates, _clean, parse_assign_page, parse_quiz_page, parse_task_page, parse_time_limit,
 )
@@ -256,14 +257,29 @@ async def _course_detail(user_id: int, cookie: str, course_id: int) -> dict:
 
 # ── задание целиком: описание, файлы преподавателя ───────────────────────────
 
+def _matches_task(response: httpx.Response, target: httpx.URL) -> bool:
+    actual = response.url
+    return (actual.copy_with(query=None, fragment=None) == target.copy_with(query=None, fragment=None)
+            and actual.params.get_list("id") == target.params.get_list("id"))
+
+
 async def task_detail(cookie: str, cmid: int, module: str = "assign") -> dict:
     from kapibara.features.sdo.net import make_client
     from kapibara.features.sdo.net import get_checked
     from kapibara.features.sdo import submit as sdo_submit
     url = f"{SDO_BASE_URL}/mod/{module}/view.php?id={cmid}"
+    target = httpx.URL(url)
     async with make_client(cookie) as client:
-        html = (await get_checked(client, url)).text
-        page = parse_task_page(html)
+        response = await get_checked(client, url)
+        if response.status_code in (401, 403):
+            raise TaskUnavailable("СДО не разрешает открыть это задание для твоего аккаунта.", 403)
+        if response.status_code == 404:
+            raise TaskUnavailable("СДО не нашла это задание. Проверь ссылку на работу.")
+        response.raise_for_status()
+        if not _matches_task(response, target):
+            raise TaskUnavailable(WRONG_ACTIVITY)
+        html = response.text
+        page = parse_task_page(html, module=module)
         page["maxfiles"] = 0
         if module == "quiz":
             page.update(parse_quiz_page(html), can_submit=False)
@@ -271,11 +287,17 @@ async def task_detail(cookie: str, cmid: int, module: str = "assign") -> dict:
             await quiz_time.remember({cmid: page})
         if page["can_submit"]:
             try:
-                edit = sdo_submit.parse_edit_page((await get_checked(client, url + "&action=editsubmission")).text)
+                form = await get_checked(client, url + "&action=editsubmission")
+                if form.status_code in (401, 403):
+                    raise sdo_submit.SubmitError("СДО не разрешает прикреплять файлы к этой работе.")
+                if not form.is_success or not _matches_task(form, target):
+                    raise sdo_submit.SubmitError("СДО не открыла форму прикрепления файлов к этой работе.")
+                edit = sdo_submit.parse_edit_page(form.text)
                 page["maxfiles"] = edit["maxfiles"]
                 page["maxbytes"] = edit["maxbytes"]
-            except sdo_submit.SubmitError:
+            except sdo_submit.SubmitError as e:
                 page["can_submit"] = page["can_edit"] = False
+                page["submission_unavailable_reason"] = str(e) or "СДО не открыла форму прикрепления файлов к этой работе."
         if module == "assign":
             # комментарии к ответу, как в СДО (карточка задания, Никита 18.11);
             # не вышло — задание всё равно показываем, без переписки

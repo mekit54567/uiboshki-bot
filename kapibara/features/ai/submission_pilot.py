@@ -1,4 +1,4 @@
-"""Временный допуск одного заново подключённого ChatGPT к одному заданию."""
+"""Доступ ChatGPT к подготовке файла с личным подтверждением сдачи."""
 
 import hashlib
 import json
@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 
 ENV = "PERSONAL_AI_SUBMIT_PILOT"
+CONFIRMED_TAG = "chatgpt-confirmed-v1"
 MAX_WINDOW = 24 * 3600
 FILE_TTL = 600
 
@@ -36,9 +37,33 @@ def configured() -> bool:
     return bool(os.getenv(ENV))
 
 
+def confirmation_enabled() -> bool:
+    return os.getenv("PERSONAL_AI_CHATGPT_CONFIRM_SUBMISSION") == "1" and not configured()
+
+
 def restricted(grant: dict) -> bool:
     # После снятия пилота ранее ограниченный грант не становится общим.
-    return grant["client"] == "chatgpt" and (configured() or bool(grant.get("pilot_tag")))
+    return grant["client"] == "chatgpt" and (
+        configured() or confirmation_enabled() or bool(grant.get("pilot_tag"))
+    )
+
+
+def confirmed_grant(grant: dict) -> bool:
+    return (confirmation_enabled() and grant.get("client") == "chatgpt"
+            and grant.get("pilot_tag") == CONFIRMED_TAG and grant.get("scope_chosen_at") is not None
+            and "submit.write" in grant["scopes"].split())
+
+
+def submission_expires_at(grant: dict | None, cmid: int | None = None) -> int | None:
+    if not grant or (cmid is not None and cmid <= 0):
+        return None
+    if confirmed_grant(grant):
+        expires = grant["refresh_until"]
+        return expires if expires and expires > time.time() else None
+    permit = current()
+    if permit and (cmid is None or permit.cmid == cmid) and permit.permits(grant):
+        return permit.expires_at
+    return None
 
 
 def current() -> Permit | None:

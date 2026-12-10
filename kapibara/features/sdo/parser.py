@@ -32,6 +32,7 @@ import html as html_lib
 import re
 import logging
 from datetime import datetime
+from urllib.parse import parse_qs, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -61,6 +62,25 @@ DEADLINE_EVENTS = {
     ("mod_workshop", "submissionend"),  # семинар: конец приёма работ
     ("mod_forum", "due"),               # форум с оценкой: срок
 }
+
+
+def deadline_activity(value: str) -> dict | None:
+    """Каноническая ссылка и тип активности по ссылке из календаря СДО."""
+    base = SDO_BASE_URL.rstrip("/")
+    origin = urlsplit(base)
+    try:
+        candidate = urlsplit(urljoin(base + "/", value))
+        if (candidate.scheme, candidate.netloc) != (origin.scheme, origin.netloc):
+            return None
+        match = re.fullmatch(re.escape(origin.path) + r"/mod/([a-z][a-z0-9_]*)/view\.php", candidate.path)
+        ids = parse_qs(candidate.query).get("id", [])
+        if not match or len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]*", ids[0]):
+            return None
+        cmid = int(ids[0])
+    except ValueError:
+        return None
+    module = match.group(1)
+    return {"module": module, "cmid": cmid, "url": f"{base}/mod/{module}/view.php?id={cmid}"}
 
 
 IDLE_TIMEOUT: int | None = None     # сек: сколько сессия живёт без запросов (для /status)

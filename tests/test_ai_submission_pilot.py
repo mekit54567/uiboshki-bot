@@ -29,6 +29,7 @@ BODY = b"Synthetic fixture bytes for the one-file pilot."
 DIGEST = hashlib.sha256(BODY).hexdigest()
 SCOPES = ["study.read", "files.read", "submit.write"]
 PILOT = "PERSONAL_AI_SUBMIT_PILOT"
+CONFIRMED_SUBMISSION = "PERSONAL_AI_CHATGPT_CONFIRM_SUBMISSION"
 APPROVALS = "/api/v1/my-ai/submission"
 WRITE_TOOLS = {"prepare_upload", "submit_bytes", "submit_file"}
 
@@ -146,6 +147,7 @@ class PilotHarness:
 async def pilot(db, monkeypatch):
     monkeypatch.setattr(ai_connect.deps, "WEBAPP_URL", ISSUER)
     monkeypatch.delenv(PILOT, raising=False)
+    monkeypatch.delenv(CONFIRMED_SUBMISSION, raising=False)
     monkeypatch.delenv("PERSONAL_AI_LAUNCH_AT", raising=False)
     monkeypatch.setenv("PERSONAL_AI_REVIEWERS", f"{REVIEWER},{OTHER}")
     sessions = {}
@@ -201,6 +203,50 @@ def assert_call_denied(pilot, token, tool, **arguments):
         assert "error" in message or message["result"].get("isError") is True
     else:
         assert_http_denied(response)
+
+
+def test_confirmed_submission_requires_new_opt_in_and_blocks_direct_writes(pilot):
+    pilot.configure_providers(chatgpt_submit=True)
+    legacy = pilot.authorize()
+    old_upload = pilot.prepare(legacy)
+    pilot.monkeypatch.setenv(CONFIRMED_SUBMISSION, "1")
+    assert pilot.list_writes(legacy) == set()
+    assert_http_denied(pilot.put(old_upload))
+
+    read_only = pilot.authorize(requested=SCOPES[:-1])
+    assert pilot.list_writes(read_only) == set()
+    confirmed = pilot.authorize(requested=SCOPES[:-1], chosen=SCOPES)
+    assert set(confirmed["scope"].split()) == set(SCOPES)
+    assert pilot.list_writes(confirmed) == {"prepare_upload", "submit_file"}
+    assert_call_denied(pilot, confirmed, "submit_bytes", cmid=CMID, operation_id=str(uuid4()),
+                       files=[{"name": NAME, "data": base64.b64encode(BODY).decode()}])
+    file = {"file_id": "file-test", "download_url": "https://files.oaiusercontent.com/file-test"}
+    assert_call_denied(pilot, confirmed, "submit_file", cmid=CMID, name=NAME, file=file,
+                       replace=True, operation_id=str(uuid4()))
+
+    path = pilot.stage(confirmed)
+    pilot.monkeypatch.delenv(CONFIRMED_SUBMISSION)
+    assert pilot.list_writes(confirmed) == set()
+    assert_http_denied(pilot.confirm(path))
+    assert pilot.writes == []
+
+
+def test_confirmed_chatgpt_can_prepare_another_assignment_after_finishing(pilot, monkeypatch):
+    async def formats(cookie, cmid, name):
+        assert cookie == f"synthetic-personal-{REVIEWER}" and cmid in (CMID, CMID + 1)
+
+    monkeypatch.setattr(ai_tools.ai_pilot.submit, "check_pilot_upload", formats)
+    pilot.monkeypatch.setenv(CONFIRMED_SUBMISSION, "1")
+    token = pilot.authorize(requested=SCOPES[:-1], chosen=SCOPES)
+    path = pilot.stage(token)
+    next_assignment = pilot.prepare(token, cmid=CMID + 1)
+    assert_http_denied(pilot.put(next_assignment))
+    assert pilot.confirm(path).json()["state"] == "submitted"
+    assert_http_denied(pilot.put(pilot.prepare(token)))
+    second = pilot.put(next_assignment)
+    assert second.status_code == 200 and second.json()["state"] == "awaiting_confirmation"
+    assert call(pilot.client, token, "operation_status", operation_id=path.rsplit("/", 1)[-1])["state"] == "submitted"
+    assert pilot.writes == [REVIEWER]
 
 
 @pytest.mark.consent_real

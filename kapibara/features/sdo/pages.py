@@ -9,6 +9,15 @@ import re
 from bs4 import BeautifulSoup
 
 
+class TaskUnavailable(Exception):
+    def __init__(self, detail: str, status: int = 404):
+        super().__init__(detail)
+        self.status = status
+
+
+WRONG_ACTIVITY = "СДО открыла другую страницу вместо задания. Проверь ссылку на работу в СДО."
+
+
 def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
@@ -140,10 +149,14 @@ def _file_name(a) -> str:
     return unquote(urlparse(a["href"]).path.rsplit("/", 1)[-1]) or text or "файл"
 
 
-def parse_task_page(html: str) -> dict:
+def parse_task_page(html: str, *, module: str | None = None) -> dict:
     """Страница задания: название, описание (текстом), файлы преподавателя
     (introattachment и вложенные в описание) и свои уже сданные файлы."""
     soup = BeautifulSoup(html, "html.parser")
+    if module and soup.body:
+        page_id = str(soup.body.get("id", ""))
+        if page_id.startswith("page-mod-") and page_id.split("-", 3)[2] != module:
+            raise TaskUnavailable(WRONG_ACTIVITY)
     main = soup.find(None, {"role": "main"}) or soup
     # В Moodle 4 описание и файлы задания — в шапке активности (activity-header),
     # она стоит в #region-main ПЕРЕД <div role="main">, а не внутри него.

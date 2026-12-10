@@ -85,10 +85,13 @@ def test_comments_clean_and_order():
 class Moodle:
     def __init__(self, error=None):
         self.calls, self.added, self.error = [], [], error
+        self.activity = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         self.calls.append((request.method, url))
+        if self.activity is not None:
+            return self.activity(request)
         if "comment_ajax.php" in url:
             form = parse_qs(request.content.decode())
             assert form["sesskey"] == ["SK777"] and form["client_id"] == ["6a1b2c3d4e5f"]
@@ -145,3 +148,36 @@ async def test_task_detail_survives_comment_failure(moodle):
     moodle.error = "что-то сломалось"
     t = await sdo_grades.task_detail(COOKIE, 4242)
     assert t["comments"] is None and t["title"] == "Аудиторная контрольная работа №3"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", [True, False])
+async def test_task_detail_refuses_forum_as_assignment(moodle, redirect):
+    # В форуме есть такой же контейнер activity-description, как в задании.
+    forum = ('<html><body id="page-mod-forum-view"><div role="main"><h2>Кейс 2</h2>'
+             '<div class="activity-description">Комментарий форума.</div></div></body></html>')
+
+    def activity(request):
+        if redirect and request.url.path == "/mod/assign/view.php":
+            return httpx.Response(302, headers={"Location": "/mod/forum/view.php?id=4242"})
+        return httpx.Response(200, text=forum)
+
+    moodle.activity = activity
+    with pytest.raises(sdo_grades.TaskUnavailable, match="другую страницу") as exc:
+        await sdo_grades.task_detail(COOKIE, 4242)
+    assert exc.value.status == 404
+
+
+@pytest.mark.asyncio
+async def test_task_detail_explains_why_upload_form_is_forbidden(moodle):
+    def activity(request):
+        if request.url.params.get("action") == "editsubmission":
+            return httpx.Response(403, text="Нет прав")
+        html = ('<div role="main"><h2>Кейс 2</h2><form><input type="hidden" name="action" '
+                'value="editsubmission"></form><div class="activity-description">Условие задания.</div></div>')
+        return httpx.Response(200, text=html)
+
+    moodle.activity = activity
+    task = await sdo_grades.task_detail(COOKIE, 4242)
+    assert task["description"] == "Условие задания." and not task["can_submit"] and not task["can_edit"]
+    assert task["submission_unavailable_reason"] == "СДО не разрешает прикреплять файлы к этой работе."

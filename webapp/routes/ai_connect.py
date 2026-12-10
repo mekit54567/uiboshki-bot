@@ -75,9 +75,8 @@ async def check_access(grant, scope=None):
     if scope and scope not in grant["scopes"].split():
         raise HTTPException(403, "Разрешение не выдано")
     if scope == "submit.write" and pilot.restricted(grant):
-        permit = pilot.current()
-        if not permit or not permit.permits(grant):
-            raise HTTPException(403, "Временный допуск к сдаче недоступен")
+        if pilot.submission_expires_at(grant) is None:
+            raise HTTPException(403, "Сдача недоступна для этого подключения. Подключи ChatGPT заново и проверь разрешения.")
     elif scope == "submit.write" and not clients()[grant["client"]].get("submit", False):
         raise HTTPException(403, "Сдача через этот клиент выключена")
 
@@ -186,13 +185,21 @@ async def consent(body: Consent, user: dict = CurrentUser):
         raise HTTPException(400, "Недействительный запрос OAuth")
     if not body.scopes:
         return {"redirect": _authorization_response(p, error="access_denied")}
-    if set(body.scopes) - set(requested) or not await eligible(user["id"]):
+    selectable = set(requested)
+    confirmed = p["client_id"] == "chatgpt" and pilot.confirmation_enabled()
+    if confirmed:
+        # Сервер может добавить право только по явному выбору владельца данных.
+        # Ответ /ai/token возвращает фактически выданный список scope.
+        selectable.add("submit.write")
+    if set(body.scopes) - selectable or not await eligible(user["id"]):
         raise HTTPException(403, "Доступ не выдан")
     tag = None
     if p["client_id"] == "chatgpt" and "submit.write" in body.scopes and (pilot.configured() or body.pilot_tag):
         tag = pilot.enrollment(user["id"]).get("tag")
         if not tag or tag != body.pilot_tag:
             raise HTTPException(403, "Открой новое подключение и подтверди временный допуск")
+    elif confirmed and "submit.write" in body.scopes:
+        tag = pilot.CONFIRMED_TAG
     code = await store.issue(
         user["id"], p["client_id"], p["redirect_uri"], p["code_challenge"], " ".join(sorted(set(body.scopes))),
         scope_chosen_at=int(time.time()) if tag else None, pilot_tag=tag,
@@ -240,6 +247,7 @@ async def manage(user: dict = CurrentUser):
         "eligible": await eligible(user["id"]),
         "mcp_url": issuer() + "/mcp",
         **({"submission_pilot": pilot.enrollment(user["id"])} if pilot.configured() else {}),
+        **({"submission_confirmation": True} if pilot.confirmation_enabled() else {}),
         "promo_end": promo_window()[1],
         "connections": grants,
         "history": history,
