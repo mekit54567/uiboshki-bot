@@ -128,7 +128,7 @@ jobs:
           retention-days: 30
 
   ios:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     defaults:
       run:
         working-directory: app
