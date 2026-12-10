@@ -1,4 +1,4 @@
-"""Личная проверка файла перед единственной пилотной сдачей."""
+"""Личная проверка файла и подтверждение отправки в СДО."""
 
 import base64
 import hashlib
@@ -31,11 +31,10 @@ def file_cipher():
 
 
 def require_permit(grant, cmid=None):
-    permit = pilot.current()
-    if (not grant or not permit or not permit.permits(grant)
-            or (cmid is not None and cmid != permit.cmid)):
-        raise HTTPException(403, "Временный допуск к этому заданию недоступен")
-    return permit
+    expires = pilot.submission_expires_at(grant, cmid)
+    if expires is None:
+        raise HTTPException(403, "Сдача для этого задания недоступна с текущим подключением")
+    return expires
 
 
 def check_name(name):
@@ -62,6 +61,14 @@ async def check_upload_format(cookie, cmid, name):
         await submit.check_pilot_upload(cookie, cmid, name)
     except submit.PilotFileRejected as exc:
         raise HTTPException(400, str(exc)) from exc
+    except submit.NoForm as exc:
+        raise HTTPException(409, "В СДО сейчас нет формы прикрепления файла для этого задания. Проверь его карточку.") from exc
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            raise HTTPException(403, "СДО не разрешила прикрепить файл. Проверь личный вход и срок сдачи в карточке задания.") from exc
+        if exc.response.status_code == 404:
+            raise HTTPException(404, "СДО не нашла форму сдачи. Проверь ссылку на настоящее задание.") from exc
+        raise HTTPException(503, submit.RULES_UNAVAILABLE) from exc
     except (httpx.HTTPError, submit.SubmitError, pilot_preflight.UnverifiedSubmission) as exc:
         raise HTTPException(503, submit.RULES_UNAVAILABLE) from exc
 
@@ -81,25 +88,35 @@ async def task_summary(cmid, cookie):
 
 
 async def receive(request, grant, cmid, name, operation, binding):
-    permit = require_permit(grant, cmid)
+    require_permit(grant, cmid)
     check_name(name)
     await personal_login(grant["user_id"], binding)
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > MAX_FILE:
-            raise HTTPException(413, "Для пробной сдачи можно выбрать один файл до 5 МБ")
+            raise HTTPException(413, "Можно подготовить один файл до 5 МБ")
         content.extend(chunk)
-    if not content:
+    return await stage_file(grant, cmid, name, operation, binding, bytes(content))
+
+
+async def stage_file(grant, cmid, name, operation, binding, payload: bytes):
+    grant = await ai_connections.grant(grant_id=grant["id"])
+    expires = require_permit(grant, cmid)
+    await check_access(grant, "submit.write")
+    check_name(name)
+    await personal_login(grant["user_id"], binding)
+    if len(payload) > MAX_FILE:
+        raise HTTPException(413, "Можно подготовить один файл до 5 МБ")
+    if not payload:
         raise HTTPException(400, "Файл пуст")
-    require_permit(grant, cmid)
-    payload = bytes(content)
     staged = await slots.stage(
         grant, cmid, operation, name, file_cipher().encrypt(payload),
-        min(permit.expires_at, int(time.time()) + pilot.FILE_TTL),
+        min(expires, int(time.time()) + pilot.FILE_TTL),
         size=len(payload), sha256=hashlib.sha256(payload).hexdigest(), moodle_binding=binding,
+        allow_next=pilot.confirmed_grant(grant),
     )
     if not staged:
-        raise HTTPException(409, "Для этого подключения файл уже выбран или допуск закончился")
+        raise HTTPException(409, "Файл уже подготовлен или время подготовки закончилось. Открой последнее подтверждение.")
     return {"state": staged["state"], "operation_id": operation,
             "confirmation_url": issuer() + "/my-ai/submission/#" + operation}
 

@@ -156,15 +156,19 @@ def assert_mobile_layout(page, selectors):
 
 
 @pytest.fixture
-def browser_pilot(db, stand, monkeypatch, theme):  # noqa: F811 - imported pytest fixture
+def browser_pilot(db, stand, monkeypatch, theme, request):  # noqa: F811 - imported pytest fixture
     from playwright.sync_api import expect
 
     client, new_page, browser_token, origin = stand
     callback = origin + CALLBACK_PATH
     monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({"chatgpt": {"redirects": [callback]}}))
+    confirmed = getattr(request, "param", False)
     now = int(time.time())
     permit = {"user_id": UID, "cmid": CMID, "starts_at": now - 5, "expires_at": now + 300}
-    monkeypatch.setenv("PERSONAL_AI_SUBMIT_PILOT", json.dumps(permit))
+    if confirmed:
+        monkeypatch.setenv("PERSONAL_AI_CHATGPT_CONFIRM_SUBMISSION", "1")
+    else:
+        monkeypatch.setenv("PERSONAL_AI_SUBMIT_PILOT", json.dumps(permit))
     run_async(db.save_sdo_session, UID, accounts.encrypt(COOKIE))
     monkeypatch.setattr(accounts, "SDO_SESSION_COOKIE", SHARED_COOKIE)
     monkeypatch.setattr(accounts, "is_starosta", lambda user_id: user_id == UID)
@@ -174,22 +178,32 @@ def browser_pilot(db, stand, monkeypatch, theme):  # noqa: F811 - imported pytes
         monkeypatch.setattr(module, "SDO_BASE_URL", MOODLE)
     original_client = httpx.AsyncClient
 
+    async def transport(req):
+        if confirmed and req.url == httpx.URL("https://files.oaiusercontent.com/file-synthetic"):
+            assert req.method == "GET" and "cookie" not in req.headers and "authorization" not in req.headers
+            return httpx.Response(200, content=b"Synthetic file supplied by the ChatGPT attachment picker.")
+        return await moodle.request(req)
+
     def local_moodle(*args, **kwargs):
-        return original_client(*args, **(kwargs | {"transport": httpx.MockTransport(moodle.request)}))
+        return original_client(*args, **(kwargs | {"transport": httpx.MockTransport(transport)}))
 
     monkeypatch.setattr(httpx, "AsyncClient", local_moodle)
 
     page = new_page(320, theme)
     params = {
         "client_id": "chatgpt", "redirect_uri": callback, "response_type": "code",
-        "scope": "study.read files.read submit.write", "code_challenge_method": "S256",
+        "scope": "study.read files.read" if confirmed else "study.read files.read submit.write",
+        "code_challenge_method": "S256",
         "code_challenge": CHALLENGE, "state": "synthetic-browser",
     }
     page.goto(origin + "/ai/authorize?" + urlencode(params))
     submit_right = page.locator('input[type="checkbox"][value="submit.write"]')
     expect(submit_right).to_be_visible()
     expect(submit_right).not_to_be_checked()
-    expect(page.get_by_text(f"Только для задания №{CMID}.", exact=False)).to_be_visible()
+    if confirmed:
+        expect(page.get_by_text("Отправку в СДО ты подтверждаешь в Капибаре.", exact=False)).to_be_visible()
+    else:
+        expect(page.get_by_text(f"Только для задания №{CMID}.", exact=False)).to_be_visible()
     submit_right.check()
     page.locator('input[type="checkbox"][value="files.read"]').check()
     page.get_by_role("button", name="Привязать", exact=True).click()
@@ -203,12 +217,45 @@ def browser_pilot(db, stand, monkeypatch, theme):  # noqa: F811 - imported pytes
     })
     assert exchange.status_code == 200, exchange.text
     token = exchange.json()
-    assert set(token["scope"].split()) == set(params["scope"].split())
+    assert set(token["scope"].split()) == {"study.read", "files.read", "submit.write"}
     grant = run_async(ai_connections.grant, token=token["access_token"])
     assert grant["pilot_tag"] and grant["scope_chosen_at"]
-    monkeypatch.setenv("PERSONAL_AI_SUBMIT_PILOT", json.dumps(dict(permit, grant_id=grant["id"])))
+    if not confirmed:
+        monkeypatch.setenv("PERSONAL_AI_SUBMIT_PILOT", json.dumps(dict(permit, grant_id=grant["id"])))
 
     return client, page, browser_token, origin, token, moodle
+
+
+@pytest.mark.consent_real
+@pytest.mark.parametrize("theme", ["dark"])
+@pytest.mark.parametrize("browser_pilot", [True], indirect=True)
+def test_chatgpt_attachment_writes_to_moodle_only_after_browser_confirmation(browser_pilot):
+    from playwright.sync_api import expect
+
+    client, page, _, origin, token, moodle = browser_pilot
+    moodle.edit = moodle.edit.replace('"itemid":555', '"accepted_types":"*","itemid":555')
+    tools = rpc(client, token, "tools/list", {}).json()["result"]["tools"]
+    names = {tool["name"] for tool in tools}
+    assert {"submit_file", "prepare_upload"} <= names and "submit_bytes" not in names
+    descriptor = next(tool for tool in tools if tool["name"] == "submit_file")
+    assert descriptor["_meta"]["openai/fileParams"] == ["file"]
+    file = {"file_id": "file-synthetic", "file_name": NAME,
+            "download_url": "https://files.oaiusercontent.com/file-synthetic"}
+    staged = call(client, token, "submit_file", cmid=CMID, name=NAME, file=file, operation_id=str(uuid4()))
+    assert staged["state"] == "awaiting_confirmation" and not moodle.mutations
+
+    page.goto(staged["confirmation_url"])
+    expect(page.get_by_text(TITLE, exact=True)).to_be_visible()
+    expect(page.get_by_text(NAME, exact=True)).to_be_visible()
+    assert not moodle.mutations
+    approval = origin + "/api/v1/my-ai/submission/" + staged["operation_id"] + "/confirm"
+    with page.expect_response(lambda response: response.url == approval) as confirmed:
+        page.get_by_role("button", name="Сдать этот файл", exact=True).click()
+    assert confirmed.value.ok, confirmed.value.text()
+    assert confirmed.value.json()["state"] == "submitted"
+    expect(page.get_by_role("heading", level=1)).to_have_text("Работа сдана")
+    assert moodle.uploads == [(NAME, b"Synthetic file supplied by the ChatGPT attachment picker.")]
+    assert len(moodle.saves) == 1 and not moodle.unexpected
 
 
 @pytest.mark.consent_real

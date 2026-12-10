@@ -124,18 +124,23 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     heading.textContent = provider.name;
     const choices = [];
     const pilot = provider.id === "chatgpt" ? data.submission_pilot : null;
+    const confirmedSubmission = provider.id === "chatgpt" && data.submission_confirmation === true;
     let fieldset;
     if (data.eligible) {
       add("p", "Выбери, что разрешить при подключении к Капибаре.");
       const hints = {
         "study.read": "Только чтение. Выбрано по умолчанию.",
         "files.read": "Отметь отдельно, чтобы сервис мог читать файлы и сохранять копии.",
-        "submit.write": "Работы можно отправлять, только если для сервиса включена сдача.",
+        "submit.write": confirmedSubmission
+          ? "ChatGPT подготовит файл. Отправку в СДО ты подтверждаешь в Капибаре."
+          : "Работы можно отправлять, только если для сервиса включена сдача.",
       };
       fieldset = add("fieldset", "");
       fieldset.className = "my-ai-rights";
       add("legend", "Разрешения", fieldset);
-      for (const scope of (params.scope || Object.keys(rights).join(" ")).split(" ")) {
+      const requestedScopes = new Set((params.scope || Object.keys(rights).join(" ")).split(" "));
+      if (confirmedSubmission) requestedScopes.add("submit.write");
+      for (const scope of requestedScopes) {
         if (!rights[scope]) continue;
         if (scope === "submit.write" && pilot && !pilot.tag) continue;
         const label = add("label", "", fieldset);

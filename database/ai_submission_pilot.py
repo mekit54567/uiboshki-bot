@@ -73,6 +73,7 @@ async def _get(db, where, args, with_data, now):
 
 async def stage(
     grant, cmid, operation, name, data: bytes, expires: int, *, size: int, sha256: str, moodle_binding: str,
+    allow_next: bool = False,
 ):
     """Выделить слот гранту. Повтор с теми же данными сохраняет первый TTL."""
     binding = _BINDING.fullmatch(moodle_binding)
@@ -94,10 +95,16 @@ async def stage(
             values = (gid, uid, client, cmid, operation, name, size, sha256, moodle_binding, expires)
             fields = dict(zip(_METADATA, values, strict=True))
             existing = await _get(db, "p.grant_id=? OR (p.user_id=? AND p.operation=?)", (gid, uid, operation), False, now)
-            if existing:
-                if all(existing[key] == fields[key] for key in _METADATA[:-1]):
-                    result = existing
-            elif not await _blocked(db, uid, gid, client, cmid, operation):
+            same_file = existing and all(existing[key] == fields[key] for key in _METADATA[:-1])
+            finished_previous = (allow_next and existing and existing["grant_id"] == gid
+                                 and existing["cmid"] != cmid
+                                 and existing["state"] in {"submitted", "draft", "rejected"})
+            if same_file:
+                result = existing
+            elif (not existing or finished_previous) and not await _blocked(db, uid, gid, client, cmid, operation):
+                if finished_previous:
+                    # Итог остаётся в ai_operations. Освобождаем слот для другого задания.
+                    await db.execute("DELETE FROM ai_submission_pilot WHERE grant_id=?", (gid,))
                 await db.execute(
                     f"INSERT INTO ai_submission_pilot({_COLUMNS},data) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (*fields.values(), data),
