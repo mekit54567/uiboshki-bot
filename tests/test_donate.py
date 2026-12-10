@@ -238,7 +238,11 @@ async def test_roadmap_for_supporters(db, bot, dp, client, robokassa):  # noqa: 
     inv = parse_qs(urlparse(await donate.create_donation(ME, 50, "https://x")).query)["InvId"][0]
     assert not (await roadmap.can_see(ME))                                            # ещё не оплачен
     assert await settlement.settle(inv, bot)
-    assert "/roadmap" in _to(bot, ME)[-1]                                             # в спасибо — где роадмап
+    thanks = [m for m in bot.session.named("SendMessage") if m.chat_id == ME][-1]
+    assert "/roadmap" in thanks.text
+    link = urlparse(thanks.reply_markup.inline_keyboard[0][0].url)
+    page = c.get(f"{link.path}?{link.query}")
+    assert page.status_code == 200 and f"Роадмап №{roadmap.load()['edition']}" in page.text
     d = c.get("/api/roadmap", headers=h).json()
     assert not d["locked"] and d["items"] and set(d["statuses"]) == {"now", "next", "idea", "done", "failed"}
     assert d["page_url"].startswith(billing.site() + "/roadmap?k=")                  # красивая страница
@@ -248,7 +252,28 @@ async def test_roadmap_for_supporters(db, bot, dp, client, robokassa):  # noqa: 
     assert "Роадмап Капибары" in bot.session.texts()[-1] and "Делаю сейчас" in bot.session.texts()[-1]
     m = bot.session.named("SendMessage")[-1]
     assert "/roadmap?k=" in m.reply_markup.inline_keyboard[0][0].url                  # кнопка на страницу
+    assert roadmap.bot_link() in c.get("/roadmap").text
+    await send(dp, bot, "/start roadmap", uid=ME)
+    m = bot.session.named("SendMessage")[-1]
+    assert m.text == roadmap.text() and "/roadmap?k=" in m.reply_markup.inline_keyboard[0][0].url
     assert await roadmap.can_see(STAROSTA_ID)                                         # Никите — всегда
+
+
+@pytest.mark.asyncio
+async def test_group_roadmap_links_to_the_bot_without_a_personal_key(db, bot, dp):  # noqa: F811
+    from aiogram.types import Chat, Message, Update, User
+    from database.billing import add_donation, mark_donation_paid
+    from kapibara.features.content import roadmap
+
+    await db.upsert_user(ME, "", "u")
+    await add_donation("roadmap-group", "robokassa", ME, 50)
+    assert await mark_donation_paid("roadmap-group")
+    message = Message(message_id=7, date=0, chat=Chat(id=-1007, type="supergroup"),
+                      from_user=User(id=ME, is_bot=False, first_name="X"), text="/roadmap")
+    await dp.feed_update(bot, Update(update_id=7, message=message))
+    answer = bot.session.named("SendMessage")[-1]
+    assert answer.chat_id == -1007
+    assert answer.reply_markup.inline_keyboard[0][0].url == roadmap.bot_link()
 
 
 def test_roadmap_file_is_valid():
@@ -399,13 +424,15 @@ def _run_done_script(html: str, answer: dict) -> dict:
         pytest.skip("нет node")
     script = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
     harness = """
-var els={s:{textContent:"",innerHTML:""},h:{removed:false,remove:function(){this.removed=true}}};
+var els={s:{textContent:"",innerHTML:""},h:{removed:false,remove:function(){this.removed=true}},
+         cl:HAS_ROADMAP?{hidden:true}:null};
 var document={getElementById:function(i){return els[i]}};
 function fetch(){return Promise.resolve({json:function(){return ANSWER}})}
 function setTimeout(){}
 SCRIPT
-setImmediate(function(){setImmediate(function(){console.log(JSON.stringify({s:els.s.innerHTML||els.s.textContent,h:els.h.removed}))})});
-""".replace("ANSWER", json.dumps(answer)).replace("SCRIPT", script)
+setImmediate(function(){setImmediate(function(){console.log(JSON.stringify(
+  {s:els.s.innerHTML||els.s.textContent,h:els.h.removed,roadmap:!!els.cl&&!els.cl.hidden}))})});
+""".replace("HAS_ROADMAP", json.dumps('id="cl" hidden' in html)).replace("ANSWER", json.dumps(answer)).replace("SCRIPT", script)
     out = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=20, check=True).stdout
     return json.loads(out)
 
@@ -415,9 +442,11 @@ def test_done_pages_hide_hint_after_payment(client):  # noqa: F811
     страницу: когда оплата пройдёт, бот напишет». Прошла — подсказку убираем."""
     c, _ = client
     page = c.get("/donate/done?k=K").text
+    assert 'href="/roadmap?k=K"' in page
     assert _run_done_script(page, {"paid": True, "amount": 50}) == {
-        "s": "Спасибо за поддержку! <b>50&nbsp;₽</b> дошли до Капибары.", "h": True}
-    assert _run_done_script(page, {"paid": False, "amount": 0})["h"] is False   # ещё ждём — подсказка нужна
+        "s": "Спасибо за поддержку! <b>50&nbsp;₽</b> дошли до Капибары.", "h": True, "roadmap": True}
+    pending = _run_done_script(page, {"paid": False, "amount": 0})
+    assert not pending["h"] and not pending["roadmap"]
     page = c.get("/plus/done?k=K").text
     got = _run_done_script(page, {"active": True, "until_text": "5 декабря 2026"})
     assert "5 декабря 2026" in got["s"] and got["h"] is True
@@ -447,6 +476,7 @@ async def test_anonymous_donation_and_claim(db, bot, dp, client, monkeypatch, ro
     await settlement.settle(don["id"], bot)
     assert "без аккаунта" in _to(bot, STAROSTA_ID)[-1]
     assert c.get(f"/donate/state?c={claim}").json() == {"paid": True, "amount": 300, "claimed": False}
+    assert _run_done_script(done, {"paid": True, "amount": 300, "claimed": False})["roadmap"]
 
     from kapibara.features.content import roadmap
     await db.upsert_user(ME, "", "u")

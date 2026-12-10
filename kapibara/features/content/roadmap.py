@@ -18,6 +18,9 @@ M». post — пост в канале разработки, как сделан
 """
 
 import json
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from kapibara.core.paths import ROOT
 
 PATH = ROOT / "roadmap.json"   # от корня проекта (kapibara/core/paths.py)
@@ -65,6 +68,17 @@ def page_link(uid: int) -> str:
     """Личная ссылка на страницу роадмапа — тот же ключ, что у /plus и /donate."""
     from kapibara.features.billing import billing
     return f"{billing.site()}/roadmap?k={billing.make_key(uid)}"
+
+
+def bot_link() -> str:
+    from kapibara.core import config
+    return f"https://t.me/{config.BOT_USERNAME}?start=roadmap"
+
+
+def open_keyboard(url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🗺 Открыть роадмап", url=url),
+    ]])
 
 
 async def can_see(uid: int) -> bool:

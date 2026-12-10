@@ -9,7 +9,7 @@
 
 import logging
 from html import escape
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
@@ -418,17 +418,21 @@ async def donate_done(k: str = "", c: str = ""):
     после оплаты кнопка в бота: привязать и открыть роадмап."""
     from kapibara.features.billing import billing
     q = f"k={escape(k)}" if k else (f"c={escape(c)}" if c else "")
-    later = ("Когда оплата пройдёт, бот напишет." if k else
+    later = ("Обнови страницу чуть позже, чтобы увидеть ссылку на роадмап." if k else
              "Спасибо! Если оплата прошла — она дошла, даже если эта страница не успела это показать.")
-    claim = ""
-    if c and not k:
-        claim = (f'<p id="cl" hidden><a class="btn" href="{escape(billing.claim_link(c))}">Открыть роадмап '
-                 f'в Telegram</a></p><p class="small" id="cn" hidden>Кнопка привяжет спасибо к твоему аккаунту '
-                 f'в боте — и откроется роадмап: что я делаю сейчас и что дальше.</p>')
+    roadmap_link = ""
+    if k:
+        url = "/roadmap?" + urlencode({"k": k})
+        roadmap_link = f'<p id="cl" hidden><a class="btn" href="{escape(url)}">Открыть роадмап</a></p>'
+    elif c:
+        roadmap_link = (f'<p id="cl" hidden><a class="btn" href="{escape(billing.claim_link(c))}">Открыть роадмап '
+                        'в Telegram</a></p><p class="small" id="cn" hidden>Кнопка привяжет спасибо к твоему аккаунту '
+                        'в боте и откроет роадмап. Если бот попросит согласие на обработку данных, дай его '
+                        'и нажми кнопку ещё раз.</p>')
     return _donate_page(
         f'<p class="state" id="s">Проверяем оплату…</p>'
-        f'<p class="small" id="h">Можно закрыть страницу: {"когда оплата пройдёт, бот напишет." if k else "оплата не пропадёт."}</p>'
-        f'{claim}'
+        f'<p class="small" id="h">{"Здесь появится кнопка роадмапа после оплаты." if k else "Можно закрыть страницу: оплата не пропадёт."}</p>'
+        f'{roadmap_link}'
         f'<script>(function(){{var q="{q}",n=0,s=document.getElementById("s");if(!q){{s.textContent='
         f'"Спасибо! Когда оплата пройдёт, бот напишет.";return}}function t(){{fetch("/donate/state?"+q)'
         f'.then(function(r){{return r.json()}}).then(function(d){{if(d.paid)'

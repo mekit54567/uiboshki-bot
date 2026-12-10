@@ -104,6 +104,10 @@ async def cmd_start_deeplink(message: Message, command: CommandObject, state: FS
         from handlers.plus import claim_donation
         await claim_donation(message, message.chat.id, payload[3:])
         return
+    if payload == "roadmap":
+        from handlers.plus import cmd_roadmap
+        await cmd_roadmap(message)
+        return
     if payload == "donate" and existed:         # с сайта /donate без ссылки — «Поддержать проект»
         from handlers.plus import send_donate
         await send_donate(message, user.id)

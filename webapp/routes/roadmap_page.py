@@ -104,14 +104,13 @@ def render(data: dict) -> str:
 @router.get("/roadmap", response_class=HTMLResponse, include_in_schema=False)
 async def roadmap_page(k: str = ""):
     from kapibara.features.billing import billing, donate
-    from kapibara.core import config
     from kapibara.features.content import roadmap
     uid = billing.read_key(k)
     if not uid:
         return _page(_head("Роадмап", "Что я делаю сейчас и что дальше")
                      + f'<p class="note">Роадмап открывается по личной ссылке — она живёт сутки. Её дают бот '
                        f'(команда /roadmap) и приложение: «Ещё → Роадмап».</p><p class="note">'
-                       f'<a class="btn" href="https://t.me/{escape(config.BOT_USERNAME)}?start=roadmap">Открыть бота</a></p>',
+                       f'<a class="btn" href="{escape(roadmap.bot_link())}">Открыть бота</a></p>',
                      status=403)
     if not await roadmap.can_see(uid):
         url = billing.donate_link(uid) if billing.provider(uid=uid) else ""

@@ -69,7 +69,9 @@ async def donation_paid(pid: str, bot=None) -> bool:
     logger.info(f"поддержка проекта: {pid} — {amount} ₽")
     if bot is not None:
         if uid:
-            await billing.notify(bot, uid, donate_thanks(amount))
+            from kapibara.features.content import roadmap
+            await billing.notify(bot, uid, donate_thanks(amount),
+                                 reply_markup=roadmap.open_keyboard(roadmap.page_link(uid)))
         if config.STAROSTA_ID and uid != config.STAROSTA_ID:
             n, total = await donation_totals()
             await billing.notify(bot, config.STAROSTA_ID,

@@ -159,8 +159,7 @@ async def claim_donation(message: Message, uid: int, claim: str):
         await message.answer("💛 Платёж привязан к тебе. Как только касса подтвердит оплату, я напишу "
                              "и открою роадмап.")
         return
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text="🗺 Открыть роадмап", url=roadmap.page_link(uid))]])
+    kb = roadmap.open_keyboard(roadmap.page_link(uid))
     await message.answer(donate.donate_thanks(don["amount"]), reply_markup=kb, disable_web_page_preview=True)
 
 
@@ -173,12 +172,16 @@ async def cmd_donate(message: Message):
 async def cmd_roadmap(message: Message):
     """Роадмап — тем, кто поддержал проект (roadmap.py), остальным — как его открыть."""
     from kapibara.features.content import roadmap
-    if await roadmap.can_see(sender(message).id):
-        link_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="🗺 Открыть роадмап", url=roadmap.page_link(sender(message).id))]])
+    if message.chat.type != "private":
+        await message.answer("Роадмап открывается в личке с ботом.",
+                             reply_markup=roadmap.open_keyboard(roadmap.bot_link()))
+        return
+    uid = sender(message).id
+    if await roadmap.can_see(uid):
+        link_kb = roadmap.open_keyboard(roadmap.page_link(uid))
         await message.answer(roadmap.text(), parse_mode="HTML", reply_markup=link_kb, disable_web_page_preview=True)
         return
-    text, kb = donate_text(sender(message).id)
+    text, kb = donate_text(uid)
     await message.answer("🗺 Роадмап — что я делаю сейчас и что дальше — открывается тем, кто поддержал "
                          "проект любой суммой. Это спасибо, а не покупка.\n\n" + text,
                          parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
