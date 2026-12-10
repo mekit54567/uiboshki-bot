@@ -1,9 +1,7 @@
 name: Карточка версии в App Store Connect
 
-# Ручной запуск: кладёт «Что нового» и скрины (docs/store/screens/framed) в версию
-# iOS через API App Store Connect. НА ПРОВЕРКУ НЕ ОТПРАВЛЯЕТ — это делает владелец
-# в App Store Connect. Ключ — те же секреты, что у загрузки в TestFlight.
-# Сначала можно прогнать «dry_run»: покажет, что бы сделал, ничего не меняя.
+# Ручной запуск. Готовит карточку iOS; группу TestFlight и App Review включают
+# отдельные поля. Выпуск версии остаётся ручным. dry_run делает только чтение.
 
 on:
   workflow_dispatch:
@@ -18,10 +16,37 @@ on:
       build_number:
         description: "Номер готовой iOS-сборки для этой версии (необязательно)"
         required: false
+      build_run_id:
+        description: "ID успешного app-build с загрузкой этой сборки в TestFlight"
+        required: false
+      build_source_sha:
+        description: "Полный SHA исходников app-build, если отличается от SHA этого workflow"
+        required: false
+      replace_build_number:
+        description: "Номер ранее поданной сборки для её замены и повторного App Review"
+        required: false
+      beta_group_id:
+        description: "ID внутренней группы TestFlight или auto (необязательно)"
+        required: false
+      submit_for_review:
+        description: "Отправить на App Review с ручным выпуском"
+        type: boolean
+        default: false
+      expected_deploy_sha:
+        description: "Полный SHA уже проверенной выкладки для TestFlight и App Review"
+        required: false
       dry_run:
         description: "Только показать, что будет сделано"
         type: boolean
         default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: asc-listing
+  cancel-in-progress: false
 
 jobs:
   listing:
@@ -32,6 +57,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -q "pyjwt[crypto]" httpx pillow
+      - name: Сверить номер и исходники загруженной IPA
+        if: ${{ inputs.replace_build_number != '' || (!inputs.dry_run && (inputs.beta_group_id != '' || inputs.submit_for_review)) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          BUILD_SOURCE_SHA: ${{ inputs.build_source_sha }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: bash tools/check_app_store_build.sh
       - name: Выгрузка
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -40,9 +74,17 @@ jobs:
           VERSION: ${{ inputs.version }}
           WHATS_NEW: ${{ inputs.whats_new }}
           BUILD_NUMBER: ${{ inputs.build_number }}
+          BETA_GROUP_ID: ${{ inputs.beta_group_id }}
+          SUBMIT_FOR_REVIEW: ${{ inputs.submit_for_review }}
+          REPLACE_BUILD_NUMBER: ${{ inputs.replace_build_number }}
+          EXPECTED_DEPLOY_SHA: ${{ inputs.expected_deploy_sha }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           ARGS=(--version "$VERSION" --whats-new "$WHATS_NEW" --screens docs/store/screens/framed)
           if [ -n "$BUILD_NUMBER" ]; then ARGS+=(--build-number "$BUILD_NUMBER"); fi
+          if [ -n "$BETA_GROUP_ID" ]; then ARGS+=(--beta-group-id "$BETA_GROUP_ID"); fi
+          if [ "$SUBMIT_FOR_REVIEW" = "true" ]; then ARGS+=(--submit-for-review); fi
+          if [ -n "$REPLACE_BUILD_NUMBER" ]; then ARGS+=(--replace-build-number "$REPLACE_BUILD_NUMBER"); fi
+          if [ -n "$EXPECTED_DEPLOY_SHA" ]; then ARGS+=(--expected-deploy-sha "$EXPECTED_DEPLOY_SHA"); fi
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
           python tools/asc_listing.py "${ARGS[@]}"

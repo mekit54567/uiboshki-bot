@@ -1,7 +1,10 @@
 """Сборки для магазинов (docs/store/): подпись iPhone для App Store только в
 CI и только с секретами, «Вход через Apple» — только в магазинной сборке,
 Android — APK и AAB с номером сборки из запуска."""
+import json
 import plistlib
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -88,3 +91,102 @@ def test_notify_extension_is_built_and_embedded():
     assert info["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.usernotifications.service"
     wf = WF.read_text(encoding="utf-8")
     assert "PlugIns/KapibaraNotify.appex" in wf and "IOS_PROFILE_NOTIFY" in wf
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="для проверки shell-шага нужен jq")
+@pytest.mark.parametrize(("expected", "ready_commit", "ready_db", "api_status", "tree_matches", "success"), [
+    ("508bc96" + "0" * 33, "508bc96", True, 401, True, True),
+    ("508bc96" + "0" * 33, "038bb59", True, 401, True, False),
+    ("508bc96" + "0" * 33, "508bc96", False, 401, True, False),
+    ("508bc96" + "0" * 33, "508bc96", True, 503, True, False),
+    ("508bc96", "508bc96", True, 401, True, False),
+    ("508bc96" + "0" * 33, None, True, 401, True, False),
+    ("508bc96" + "0" * 33, "508bc96", True, 401, False, False),
+])
+def test_testflight_requires_expected_deployment(tmp_path, monkeypatch, expected, ready_commit, ready_db,
+                                                api_status, tree_matches, success):
+    job = yaml.safe_load(WF.read_text(encoding="utf-8"))["jobs"]["ios"]
+    assert job["env"]["EXPECTED_DEPLOY_SHA"] == "${{ inputs.expected_deploy_sha }}"
+    guard, upload = [step for step in job["steps"] if "check_app_store_deploy.sh" in step.get("run", "")]
+    assert guard["if"] == "inputs.testflight"
+    assert upload["run"].index("check_app_store_deploy.sh") < upload["run"].index("xcrun altool")
+    curl = tmp_path / "curl"
+    curl.write_text("""#!/bin/bash
+case " $* " in
+  *"/ready "*) printf '%s' "$READY" ;;
+  *"/api/v1/my-ai "*) printf '%s' '{"detail":"Not authenticated"}' >"$RUNNER_TEMP/my-ai.json"
+                       printf '%s' "$API_STATUS" ;;
+  *) exit 2 ;;
+esac
+""", encoding="utf-8")
+    curl.chmod(0o700)
+    git = tmp_path / "git"
+    git.write_text("""#!/bin/bash
+case "$1:$2:$3" in
+  cat-file:-e:*) exit 0 ;;
+  rev-parse:--verify:HEAD:app) echo "$LOCAL_TREE" ;;
+  rev-parse:--verify:"$EXPECTED_DEPLOY_SHA:app") echo 'deployed-tree' ;;
+  *) exit 2 ;;
+esac
+""", encoding='utf-8')
+    git.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("READY", json.dumps({"ok": True, "db": ready_db, "commit": ready_commit}))
+    monkeypatch.setenv("API_STATUS", str(api_status))
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("EXPECTED_DEPLOY_SHA", expected)
+    monkeypatch.setenv("LOCAL_TREE", "deployed-tree" if tree_matches else "different-tree")
+    result = subprocess.run(["bash", ROOT / "tools/check_app_store_deploy.sh"], capture_output=True, text=True)
+    assert (result.returncode == 0) == success, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="для проверки shell-шага нужен jq")
+@pytest.mark.parametrize(("source", "sha_matches", "same_tree", "number", "upload", "success"), [
+    ("", True, True, 123, "success", True),
+    ("", False, True, 123, "success", False),
+    ("", True, True, 124, "success", False),
+    ("", True, True, 123, "skipped", False),
+    ("b" * 40, True, True, 123, "success", True),
+    ("b" * 40, False, True, 123, "success", False),
+    ("b" * 40, True, False, 123, "success", False),
+    ("unexpected", True, True, 123, "success", False),
+])
+def test_app_review_requires_matching_testflight_upload(tmp_path, monkeypatch, source, sha_matches,
+                                                        same_tree, number, upload, success):
+    sha = "a" * 40
+    expected = source or sha
+    run = {"path": ".github/workflows/app-build.yml", "event": "workflow_dispatch", "status": "completed",
+           "conclusion": "success", "head_sha": expected if sha_matches else "c" * 40, "run_number": number}
+    jobs = {"jobs": [{"name": "ios", "conclusion": "success",
+                      "steps": [{"name": "Загрузка в TestFlight", "conclusion": upload}]}]}
+    gh = tmp_path / "gh"
+    gh.write_text("""#!/bin/bash
+case "$2" in
+  repos/example/kapibara/actions/runs/400) printf '%s' "$RUN" ;;
+  repos/example/kapibara/actions/runs/400/jobs?filter=latest) printf '%s' "$JOBS" ;;
+  *) exit 2 ;;
+esac
+""", encoding='utf-8')
+    git = tmp_path / "git"
+    git.write_text("""#!/bin/bash
+case "$1:$2:$3" in
+  cat-file:-e:*) exit 0 ;;
+  cat-file:-t:build-tree) echo tree ;;
+  rev-parse:--verify:"$BUILD_SOURCE_SHA:app") echo build-tree ;;
+  rev-parse:--verify:"$GITHUB_SHA:app") echo "$LISTING_TREE" ;;
+  *) exit 2 ;;
+esac
+""", encoding='utf-8')
+    git.chmod(0o700)
+    gh.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("RUN", json.dumps(run))
+    monkeypatch.setenv("JOBS", json.dumps(jobs, ensure_ascii=False))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/kapibara")
+    monkeypatch.setenv("GITHUB_SHA", sha)
+    monkeypatch.setenv("BUILD_RUN_ID", "400")
+    monkeypatch.setenv("BUILD_NUMBER", "123")
+    monkeypatch.setenv("BUILD_SOURCE_SHA", source)
+    monkeypatch.setenv("LISTING_TREE", "build-tree" if same_tree else "different-tree")
+    result = subprocess.run(["bash", ROOT / "tools/check_app_store_build.sh"], capture_output=True, text=True)
+    assert (result.returncode == 0) == success, result.stdout + result.stderr
