@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api.dart';
+import '../api/models.dart' show monthsGen;
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
@@ -84,6 +85,14 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   String date(dynamic seconds) =>
       DateTime.fromMillisecondsSinceEpoch((seconds as int) * 1000).toLocal().toString().substring(0, 16);
 
+  String _publicAccessDeadline(int seconds) {
+    final moscowTime = DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true).add(const Duration(hours: 3));
+    final hours = moscowTime.hour.toString().padLeft(2, '0');
+    final minutes = moscowTime.minute.toString().padLeft(2, '0');
+    return 'Общий доступ до ${moscowTime.day} ${monthsGen[moscowTime.month - 1]} ${moscowTime.year} г. '
+        'в $hours:$minutes МСК.';
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: Backdrop(
@@ -133,6 +142,7 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     final otherGrants = grants.keys.where((id) => !selectableClients.contains(id)).toList();
     final eligible = data['eligible'] == true;
     final mcpUrl = MyAiScreen._address(data['mcp_url']);
+    final promoEnd = data['promo_end'];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Space.l),
       child: Column(
@@ -153,8 +163,10 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
           Text('Аккаунт: ${data['account']}', style: s.body(13, color: s.p.muted)),
           if (!eligible)
             Text('Для этого аккаунта подключение пока недоступно.', style: s.body(14)),
-          if (data['promo_end'] != null && data['promo_end'] * 1000 > DateTime.now().millisecondsSinceEpoch)
-            Text('Общий период доступа до ${date(data['promo_end'])}'),
+          if (promoEnd is int && promoEnd * 1000 > DateTime.now().millisecondsSinceEpoch) ...[
+            const SizedBox(height: Space.xs),
+            Text(_publicAccessDeadline(promoEnd), style: s.body(14, color: s.p.muted)),
+          ],
           for (final id in selectableClients) ...[
             const SizedBox(height: Space.m),
             _clientTile(context, id, clients[id], grants[id], eligible: eligible, mcpUrl: mcpUrl),
@@ -254,7 +266,14 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
               collapsedShape: const Border(),
               expandedCrossAxisAlignment: CrossAxisAlignment.start,
               title: Text('Как подключить ещё раз', style: s.body(15, weight: FontWeight.w600)),
-              children: _chatGptManualSetup(context, address),
+              children: [
+                Text(
+                  'В новом чате того же аккаунта ChatGPT выбери уже подключённый плагин. '
+                  'Повторное подключение заменит предыдущий доступ ChatGPT к Капибаре.',
+                  style: s.body(14),
+                ),
+                ..._chatGptManualSetup(context, address),
+              ],
             ),
         ],
       ),
@@ -391,30 +410,24 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   }
 
   List<Widget> _chatGptManualSetup(BuildContext context, String address) {
-    final body = AppStyle.of(context).body(14);
+    final style = AppStyle.of(context);
+    final body = style.body(14);
     return [
       _setupHeading(context, '1. Настройки в браузере'),
       _openInBrowser(context, _chatGptPluginsUrl, 'Открыть плагины ChatGPT'),
-      _setupValue(
-        context,
-        label: 'Ссылка на плагины',
-        value: _chatGptPluginsUrl,
-        valueKey: const PageStorageKey('my-ai-plugins-url:chatgpt'),
-        copyLabel: 'Скопировать ссылку на плагины',
-        success: 'Ссылка на плагины скопирована',
-      ),
       _setupHeading(context, '2. Добавь Капибару'),
       Text(
         'Нажми «Добавить» → «Добавить пользовательский сервер MCP». '
-        'Назови плагин «Капибара», вставь адрес MCP и выбери OAuth.',
+        'Назови плагин «Капибара». Вставь адрес ниже в поле «URL-адрес сервера» '
+        'и выбери OAuth в поле «Аутентификация».',
         style: body,
       ),
       _setupValue(
         context,
-        label: 'Адрес MCP',
+        label: 'URL-адрес сервера MCP',
         value: address,
         valueKey: const PageStorageKey('my-ai-address:chatgpt'),
-        copyLabel: 'Скопировать адрес',
+        copyLabel: 'Скопировать адрес MCP',
         success: 'Адрес скопирован',
       ),
       _setupHeading(context, '3. Разреши доступ'),
@@ -428,6 +441,25 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
           'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt',
         ),
         child: const Text('Справка OpenAI'),
+      ),
+      ExpansionTile(
+        key: const PageStorageKey('my-ai:chatgpt-browser-fallback'),
+        tilePadding: EdgeInsets.zero,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        title: Text('Если открылось приложение', style: style.body(15, weight: FontWeight.w600)),
+        children: [
+          Text('Открой Safari или другой браузер и вставь эту ссылку в адресную строку.', style: body),
+          _setupValue(
+            context,
+            label: 'Ссылка для браузера',
+            value: _chatGptPluginsUrl,
+            valueKey: const PageStorageKey('my-ai-plugins-url:chatgpt'),
+            copyLabel: 'Скопировать ссылку для браузера',
+            success: 'Ссылка на плагины скопирована',
+          ),
+        ],
       ),
     ];
   }

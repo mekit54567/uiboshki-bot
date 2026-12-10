@@ -82,7 +82,7 @@ void main() {
     for (final name in ['Gemini', 'Qwen', 'Kimi']) {
       expect(find.text(name), findsNothing);
     }
-    expect(find.text('Скопировать адрес'), findsNothing);
+    expect(find.text('Скопировать адрес MCP'), findsNothing);
     expect(find.text('Подключить'), findsNothing);
   });
 
@@ -107,9 +107,30 @@ void main() {
     expect(find.text('Для этого аккаунта подключение пока недоступно.'), findsOneWidget);
     expect(find.text('Доступ пока закрыт'), findsNWidgets(2));
     expect(find.byType(ExpansionTile), findsNothing);
-    expect(find.text('Скопировать адрес'), findsNothing);
+    expect(find.text('Скопировать адрес MCP'), findsNothing);
     expect(find.text('Открыть плагины ChatGPT'), findsNothing);
     expect(find.text('Подключить'), findsNothing);
+  });
+
+  testWidgets('срок общего доступа показывается по московскому времени', (t) async {
+    phone(t);
+    final nextYear = DateTime.now().year + 1;
+    final deadline = DateTime.utc(nextYear, 1, 31, 21);
+    final api = fakeApi(
+      overrides: {
+        'GET /api/my-ai': {
+          'account': 'Студент',
+          'eligible': true,
+          'promo_end': deadline.millisecondsSinceEpoch ~/ 1000,
+          'clients': [],
+          'connections': [],
+          'history': [],
+        },
+      },
+    );
+    await t.pumpWidget(screen(api));
+    await settle(t);
+    expect(find.text('Общий доступ до 1 февраля $nextYear г. в 00:00 МСК.'), findsOneWidget);
   });
 
   testWidgets('гранты Claude и клиента без метаданных доступны для управления', (t) async {
@@ -235,16 +256,25 @@ void main() {
       expect(primary.hitTestable(), findsOneWidget);
       expect(t.getSize(primary).height, greaterThanOrEqualTo(48));
       expect(t.getTopRight(primary).dx, lessThanOrEqualTo(320));
-      for (final action in [
-        'Скопировать ссылку на плагины',
-        'Скопировать адрес',
-        'Справка OpenAI',
-      ]) {
+      expect(find.text('URL-адрес сервера MCP'), findsOneWidget);
+      expect(find.textContaining('в поле «URL-адрес сервера»'), findsOneWidget);
+      final browserFallback = find.text('Если открылось приложение');
+      final browserCopy = find.widgetWithText(TextButton, 'Скопировать ссылку для браузера');
+      expect(browserCopy, findsNothing);
+      for (final action in ['Скопировать адрес MCP', 'Справка OpenAI']) {
         final button = find.widgetWithText(TextButton, action);
         await t.ensureVisible(button);
         await t.pumpAndSettle();
         expect(button.hitTestable(), findsOneWidget);
       }
+      await t.ensureVisible(browserFallback);
+      await settle(t);
+      await t.tap(browserFallback.hitTestable());
+      await settle(t);
+      await t.ensureVisible(browserCopy);
+      await settle(t);
+      expect(browserCopy.hitTestable(), findsOneWidget);
+      expect(t.getTopRight(browserCopy).dx, lessThanOrEqualTo(320));
 
       final claude = find.text('Claude');
       await t.scrollUntilVisible(claude, 180, scrollable: find.byType(Scrollable).first);
@@ -434,15 +464,24 @@ void main() {
     expect(find.text('Отключить: Сдача работ').hitTestable(), findsOneWidget);
     expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
     final reconnect = find.text('Как подключить ещё раз');
+    final warning = find.textContaining('Повторное подключение заменит предыдущий доступ');
     final setup = find.widgetWithText(FilledButton, 'Открыть плагины ChatGPT');
     expect(reconnect.hitTestable(), findsOneWidget);
     expect(setup, findsNothing);
+    expect(warning, findsNothing);
     expect(find.text('Справка OpenAI'), findsNothing);
 
     await t.tap(reconnect.hitTestable());
     await settle(t);
     expect(setup, findsOneWidget);
-    expect(find.text('Скопировать адрес'), findsOneWidget);
+    expect(warning, findsOneWidget);
+    final copyAddress = find.widgetWithText(TextButton, 'Скопировать адрес MCP');
+    final browserFallback = find.text('Если открылось приложение');
+    final copyBrowser = find.widgetWithText(TextButton, 'Скопировать ссылку для браузера');
+    final browserUrl = find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == pluginsUrl);
+    expect(copyAddress, findsOneWidget);
+    expect(copyBrowser, findsNothing);
+    expect(browserUrl, findsNothing);
     expect(find.text('Справка OpenAI'), findsOneWidget);
     expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
 
@@ -455,14 +494,22 @@ void main() {
     expect(launches.single.arguments, containsPair('url', pluginsUrl));
     expect(launches.single.arguments, containsPair('useSafariVC', false));
 
-    for (final label in ['Скопировать ссылку на плагины', 'Скопировать адрес']) {
-      final button = find.widgetWithText(TextButton, label);
-      await t.ensureVisible(button);
-      await settle(t);
-      await t.tap(button.hitTestable());
-      await settle(t);
-    }
-    expect(copied, [pluginsUrl, mcpUrl]);
+    await t.ensureVisible(copyAddress);
+    await settle(t);
+    await t.tap(copyAddress.hitTestable());
+    await settle(t);
+    expect(copied, [mcpUrl]);
+
+    await t.ensureVisible(browserFallback);
+    await settle(t);
+    await t.tap(browserFallback.hitTestable());
+    await settle(t);
+    expect(browserUrl, findsOneWidget);
+    await t.ensureVisible(copyBrowser);
+    await settle(t);
+    await t.tap(copyBrowser.hitTestable());
+    await settle(t);
+    expect(copied, [mcpUrl, pluginsUrl]);
     await t.ensureVisible(reconnect);
     await settle(t);
     await t.tap(reconnect.hitTestable());
