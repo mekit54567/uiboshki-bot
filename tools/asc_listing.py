@@ -397,7 +397,7 @@ def manual_version_state(version: dict) -> str:
     return attrs.get("appVersionState") or attrs.get("appStoreState") or "UNKNOWN"
 
 
-def replacement_submission(asc: Asc, app_id: str, version_id: str, version_state: str) -> tuple[str, str]:
+def replacement_submission(asc: Asc, app_id: str, version_id: str, version_state: str) -> tuple[str, str, str, str | None]:
     states = "WAITING_FOR_REVIEW,IN_REVIEW,CANCELING"
     if version_state in {"PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE"}:
         states += ",COMPLETE"
@@ -421,7 +421,8 @@ def replacement_submission(asc: Asc, app_id: str, version_id: str, version_state
             continue
         if len(items) != 1:
             raise AscError("в заявке App Review есть другие материалы; отмена остановлена")
-        matching.append((submission["id"], state))
+        item = items[0]
+        matching.append((submission["id"], state, item["id"], item.get("attributes", {}).get("state")))
     if len(matching) != 1:
         raise AscError("не найдена единственная заявка App Review для проверенной версии")
     return matching[0]
@@ -441,7 +442,8 @@ def wait_for_editable_version(asc: Asc, version_id: str) -> None:
 
 
 def replace_review_build(asc: Asc, app_id: str, version: dict, old_build_id: str, new_build_id: str,
-                         group: dict, expected_deploy_sha: str | None, text: str) -> None:
+                         group: dict, expected_deploy_sha: str | None, text: str, *,
+                         remove_approved_item: bool = False) -> None:
     version_id = version["id"]
     state = manual_version_state(version)
     linked = attached_build(asc, version_id)
@@ -449,6 +451,8 @@ def replace_review_build(asc: Asc, app_id: str, version: dict, old_build_id: str
         raise AscError("к версии привязана другая сборка или сборка отсутствует")
     if state not in REPLACEMENT_LOCKED_STATES | REPLACEMENT_EDITABLE_STATES:
         raise AscError(f"замена сборки недоступна в состоянии версии {state}")
+    if remove_approved_item and (state != "PENDING_DEVELOPER_RELEASE" or linked != old_build_id):
+        raise AscError("снятие элемента доступно только для одобренной прежней сборки с ручным выпуском")
     if needs_review_details(review_details(asc, version_id)):
         raise AscError("контакты и демо-вход для App Review отсутствуют")
     group_id = group["id"]
@@ -461,18 +465,28 @@ def replace_review_build(asc: Asc, app_id: str, version: dict, old_build_id: str
         print(f"новая сборка уже в заявке App Review ({state}). Выпуск остаётся ручным")
         return
     if state in REPLACEMENT_LOCKED_STATES:
-        review_id, review_state = replacement_submission(asc, app_id, version_id, state)
+        review = replacement_submission(asc, app_id, version_id, state)
+        review_id, review_state, item_id, item_state = review
+        if remove_approved_item and (review_state != "COMPLETE" or item_state not in {"ACCEPTED", "APPROVED"}):
+            raise AscError("найденный элемент должен быть одобрен и входить в завершённую заявку App Review")
         if asc.dry:
             print(f"[dry-run] проверена заявка {review_id}: {review_state}")
+            if remove_approved_item:
+                print(f"[dry-run] будет снят единственный одобренный элемент версии {item_id}")
         else:
             assert expected_deploy_sha is not None
             require_deploy(expected_deploy_sha)
             current = asc.call("GET", f"/v1/appStoreVersions/{version_id}")["data"]
             if manual_version_state(current) != state or attached_build(asc, version_id) != old_build_id:
                 raise AscError("версия или её сборка изменилась во время проверки App Review")
-            if replacement_submission(asc, app_id, version_id, state) != (review_id, review_state):
+            if replacement_submission(asc, app_id, version_id, state) != review:
                 raise AscError("заявка App Review изменилась во время проверки")
-            if review_state != "CANCELING":
+            if remove_approved_item:
+                require_deploy(expected_deploy_sha)
+                asc.call("PATCH", f"/v1/reviewSubmissionItems/{item_id}", json={"data": {
+                    "type": "reviewSubmissionItems", "id": item_id, "attributes": {"removed": True},
+                }})
+            elif review_state != "CANCELING":
                 asc.call("PATCH", f"/v1/reviewSubmissions/{review_id}", json={"data": {
                     "type": "reviewSubmissions", "id": review_id, "attributes": {"canceled": True},
                 }})
@@ -538,12 +552,15 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--screens", required=True, type=Path)
     ap.add_argument("--build-number")
     ap.add_argument("--replace-build-number", help="номер прежней сборки для её замены")
+    ap.add_argument("--remove-approved-item", action="store_true", help="снять одобренный элемент версии после отказа отмены заявки")
     ap.add_argument("--beta-group-id", help="ID внутренней группы TestFlight или auto")
     ap.add_argument("--submit-for-review", action="store_true")
     ap.add_argument("--expected-deploy-sha", type=str.lower)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     distribution = a.beta_group_id or a.submit_for_review
+    if a.remove_approved_item and not a.replace_build_number:
+        ap.error("для снятия одобренного элемента нужен --replace-build-number")
     if a.replace_build_number and (not a.submit_for_review or not a.build_number
                                    or not re.fullmatch(r"[1-9][0-9]*", a.replace_build_number)
                                    or not re.fullmatch(r"[1-9][0-9]*", a.build_number)
@@ -578,7 +595,8 @@ def main(argv: list[str]) -> int:
             if old_build_id == build_id:
                 raise AscError("App Store Connect вернул одну сборку для обоих номеров")
             group = internal_group(asc, app_id, a.beta_group_id or "auto")
-            replace_review_build(asc, app_id, version, old_build_id, build_id, group, a.expected_deploy_sha, text)
+            replace_review_build(asc, app_id, version, old_build_id, build_id, group, a.expected_deploy_sha, text,
+                                 remove_approved_item=a.remove_approved_item)
             return 0
         group = internal_group(asc, app_id, a.beta_group_id) if a.beta_group_id else None
         already_submitted = False

@@ -559,3 +559,70 @@ def test_replacement_does_not_cancel_when_review_item_changes_during_preflight(r
     routes[path] = [original, {"data": [*original["data"], {"id": "added"}]}]
     assert asc_listing.main(options) == 1
     assert all(key[0] == "GET" for key, _ in requests)
+
+
+@pytest.fixture
+def approved_replacement(replacement):
+    options, routes, requests, version, review, link = replacement
+    version["appVersionState"] = "PENDING_DEVELOPER_RELEASE"
+    review["state"] = "COMPLETE"
+    items = routes[("GET", "/v1/reviewSubmissions/old-review/items")]["data"]
+    items[0]["attributes"] = {"state": "APPROVED"}
+
+    def remove(request):
+        assert json.loads(request.content) == {"data": {
+            "type": "reviewSubmissionItems", "id": "one", "attributes": {"removed": True},
+        }}
+        version["appVersionState"] = "DEVELOPER_REJECTED"
+        items[0]["attributes"]["state"] = "REMOVED"
+        return {"data": items[0]}
+
+    routes[("PATCH", "/v1/reviewSubmissionItems/one")] = remove
+    return options + ["--remove-approved-item"], routes, requests, version, review, link
+
+
+def test_approved_item_fallback_dry_run_never_writes(approved_replacement, capsys):
+    options, _, requests, *_ = approved_replacement
+    assert asc_listing.main(options + ["--dry-run"]) == 0
+    assert all(key[0] == "GET" for key, _ in requests)
+    assert "будет снят единственный одобренный элемент версии one" in capsys.readouterr().out
+
+
+def test_approved_item_fallback_only_removes_exact_item_and_resubmits(approved_replacement):
+    options, _, requests, version, _, link = approved_replacement
+    assert asc_listing.main(options) == 0
+    writes = [key for key, _ in requests if key[0] != "GET"]
+    assert writes[0] == ("PATCH", "/v1/reviewSubmissionItems/one")
+    assert ("PATCH", "/v1/reviewSubmissions/old-review") not in writes
+    assert writes[-1] == ("PATCH", "/v1/reviewSubmissions/new-review")
+    assert version["appVersionState"] == "WAITING_FOR_REVIEW"
+    assert version["releaseType"] == "MANUAL"
+    assert link["id"] == "build"
+
+
+@pytest.mark.parametrize("problem", ["state", "not-approved", "other-item", "different-item", "different-build", "deploy"])
+def test_approved_item_fallback_stops_if_target_or_deploy_changes(approved_replacement, problem):
+    options, routes, requests, _, review, link = approved_replacement
+    items_path = ("GET", "/v1/reviewSubmissions/old-review/items")
+    reply = routes[items_path]
+    item = reply["data"][0]
+    if problem == "state":
+        review["state"] = "WAITING_FOR_REVIEW"
+    elif problem == "not-approved":
+        item["attributes"]["state"] = "REJECTED"
+    elif problem == "other-item":
+        reply["data"].append({"id": "unexpected"})
+    elif problem == "different-item":
+        routes[items_path] = [reply, {"data": [{**item, "id": "another-item"}]}]
+    elif problem == "different-build":
+        def recheck_build(_):
+            if [key for key, _ in requests].count(link_path) > 1:
+                return {"data": {"id": "another-build"}}
+            return {"data": link}
+
+        link_path = ("GET", "/v1/appStoreVersions/version/relationships/build")
+        routes[link_path] = recheck_build
+    else:
+        asc_listing.require_deploy.side_effect = [None, None, asc_listing.AscError("сервер обновился")]
+    assert asc_listing.main(options) == 1
+    assert all(key[0] == "GET" for key, _ in requests)
