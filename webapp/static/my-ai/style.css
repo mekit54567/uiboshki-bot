@@ -110,8 +110,8 @@ html.my-ai-doc, .my-ai-page { height: auto; min-height: 100%; overflow: auto; }
 }
 summary.my-ai-client-heading { cursor: pointer; list-style: none; }
 .my-ai-client > summary::-webkit-details-marker { display: none; }
-.my-ai-client-heading > strong { font-size: 1.125rem; }
-.my-ai-client-heading > small { grid-column: 1; color: var(--muted, var(--hint)); font-size: .9375rem; }
+.my-ai-client-heading > strong { font-size: 1rem; }
+.my-ai-client-heading > small { grid-column: 1; color: var(--muted, var(--hint)); font-size: .875rem; }
 .my-ai-client > summary::after {
   content: "";
   grid-column: 2;
@@ -130,27 +130,80 @@ summary.my-ai-client-heading { cursor: pointer; list-style: none; }
 .my-ai-client li + li { margin-top: .75rem; }
 .my-ai-copy-status { display: block; color: var(--muted, var(--hint)); }
 .my-ai-client details > summary { padding: .625rem 0; cursor: pointer; }
-.my-ai-model-note { color: var(--muted, var(--hint)); }
-.my-ai-copy-value { user-select: text; }
-.my-ai-client .my-ai-copy-status { color: var(--text); }
-.my-ai-client a.my-ai-settings-link {
+.my-ai-reconnect { width: 100%; }
+.my-ai-client .my-ai-setup { width: 100%; padding-inline-start: 1.25rem; }
+.my-ai-setup > li::marker { color: var(--muted, var(--hint)); font-weight: 600; }
+.my-ai-setup > li + li {
+  margin-block-start: 1rem;
+  padding-block-start: .875rem;
+  border-block-start: 1px solid var(--line, var(--border));
+}
+.my-ai-step-title { display: block; margin-block-end: .375rem; font-weight: 600; }
+.my-ai-setup p { font-size: .875rem; }
+.my-ai-copy-field {
+  padding: .625rem .75rem .125rem;
+  margin-block: .5rem .75rem;
+  border: 1px solid var(--line, var(--border));
+  border-radius: .75rem;
+  background: var(--bg);
+}
+.my-ai-copy-label {
+  display: block;
+  color: var(--muted, var(--hint));
+  font-size: .8125rem;
+  margin-block-end: .125rem;
+}
+.my-ai-copy-value { font-size: .875rem; user-select: text; }
+.my-ai-client .my-ai-copy-status { color: var(--text); font-size: .875rem; }
+.my-ai-copy-status:not(:empty) { padding-block-end: .375rem; }
+.my-ai-client .my-ai-secondary-link {
   display: inline-flex;
   align-items: center;
-  box-sizing: border-box;
   min-height: 44px;
-  max-width: 100%;
-  padding: .375rem .75rem;
-  border: 1px solid currentColor;
-  border-radius: var(--r-btn, var(--radius));
+  padding: .25rem 0;
+  margin: 0;
+  font-size: .875rem;
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: normal;
+}
+.my-ai-client a.my-ai-settings-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 50px;
+  width: 100%;
+  padding: .5rem .75rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+  font-weight: 600;
+  text-align: center;
   text-decoration: none;
+  overflow-wrap: normal;
 }
 @media (max-width: 360px) {
   #my-ai-dialog { padding-inline: .5rem; }
+  #my-ai-dialog h1 { font-size: clamp(1.5rem, 8.5vw, 2rem); }
   .my-ai-client .my-ai-client-body { padding-inline: .5rem; }
   .my-ai-client li :is(a, button) { padding-inline: .25rem; }
 }
 
 .my-ai .my-ai-intro { --sz: 15px; }
+.my-ai .my-ai-hint { --sz: 14px; }
+.my-ai .my-ai-account-summary { color: var(--muted, var(--hint)); font-size: .875rem; }
+#my-ai-dialog :is(.my-ai-hint, .my-ai-account-summary, .my-ai-client-heading > small, .my-ai-copy-label),
+#my-ai-dialog .my-ai-setup > li::marker {
+  color: color-mix(in srgb, var(--text) 80%, var(--bg));
+}
+#my-ai-dialog .my-ai-secondary-link {
+  color: color-mix(in srgb, var(--link) 40%, var(--text));
+}
+#my-ai-dialog a.my-ai-settings-link {
+  background: color-mix(in srgb, var(--accent) 48%, white);
+  color: #17172b;
+}
 .my-ai-granted { margin: .25rem 0 .75rem; padding-inline-start: 1.35em; }
 .my-ai-granted li + li { margin-top: .25rem; }
 .my-ai-page > .my-ai:has(#my-ai-back:not([hidden])) {

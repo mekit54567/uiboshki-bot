@@ -577,16 +577,15 @@ def assert_model_entry_fits_at_double_font(entry):
 def assert_ai_model_selection(root):
     paragraphs = root.locator("p.my-ai-intro")
     assert paragraphs.count() == 2
-    assert "Ты выбираешь, что ему доступно." in paragraphs.nth(0).inner_text()
-    assert "Чтение файлов и сдачу работ выбираешь отдельно." in paragraphs.nth(1).inner_text()
+    assert "спрашивать про расписание, дедлайны и баллы" in paragraphs.nth(0).inner_text()
+    assert "Файлы разрешаешь отдельно." in paragraphs.nth(1).inner_text()
     intro, hint = (paragraph.bounding_box() for paragraph in paragraphs.all())
     assert intro["y"] + intro["height"] <= hint["y"]
     cards = root.locator(".my-ai-client[data-client]")
     cards.nth(1).wait_for()
     assert cards.evaluate_all("cards => cards.map(card => card.dataset.client)") == ["chatgpt", "claude"]
     claude = root.locator('.my-ai-client[data-client="claude"]')
-    caption = root.locator('.my-ai-client[data-client="claude"] + p')
-    assert caption.inner_text() == "Тестируем доступ к другим моделям"
+    assert root.get_by_text("Тестируем доступ к другим моделям", exact=True).count() == 0
     assert "Проверяем подключение" in claude.inner_text()
     assert claude.locator("summary, button, a, code, [tabindex]").count() == 0
 
@@ -660,6 +659,14 @@ def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
     capture(page, "mini-app-entry-320-dark")
     entry.click()
     dialog = page.get_by_role("dialog", name="Подключение AI-агента")
+    heading = dialog.get_by_role("heading", level=1)
+    assert heading.evaluate("""el => {
+      const word = el.firstChild;
+      const range = document.createRange();
+      range.setStart(word, 0);
+      range.setEnd(word, word.textContent.trimEnd().length);
+      return range.getClientRects().length === 1;
+    }""")
     chatgpt = dialog.locator('details[data-client="chatgpt"] > summary')
     assert_ai_model_selection(dialog)
     capture(page, "mini-app-selection-320-dark")
@@ -686,11 +693,11 @@ def configure_claude_only(monkeypatch, ready=True):
     }))
 
 
-def feedback_contrast(status):
+def text_contrast(element):
     # Классическая карточка полупрозрачна: берём итоговый фон с реального рендера.
-    with Image.open(BytesIO(status.screenshot())) as image:
+    with Image.open(BytesIO(element.screenshot())) as image:
         background = max(image.convert("RGB").getcolors(image.width * image.height))[1]
-    foreground = ImageColor.getrgb(status.evaluate("el => getComputedStyle(el).color"))
+    foreground = ImageColor.getrgb(element.evaluate("el => getComputedStyle(el).color"))
 
     def luminance(rgb):
         channels = [v / 255 for v in rgb]
@@ -732,12 +739,17 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     panel = page.get_by_role("dialog", name="Подключение AI-агента") if surface == "mini" else page.locator("#panel")
     claude = panel.locator('details[data-client="claude"]')
     claude.get_by_text("Можно подключить", exact=True).click()
-    panel.get_by_text(re.compile("По умолчанию отмечено только чтение этих данных")).wait_for()
-    panel.get_by_text(re.compile("Чтение файлов и сдачу работ выбираешь отдельно")).wait_for()
+    panel.get_by_text(re.compile("При подключении уже отмечено чтение этих данных")).wait_for()
+    panel.get_by_text(re.compile("Файлы разрешаешь отдельно")).wait_for()
     panel.get_by_text(re.compile("если её включили для сервиса")).wait_for()
     assert claude.locator("ol > li").count() == 3
     settings = claude.get_by_role("link", name="Открыть настройки Claude", exact=True)
+    copy_settings = claude.get_by_role("button", name="Скопировать ссылку", exact=True)
     assert settings.get_attribute("href") == CLAUDE_SETTINGS_URL
+    assert settings.evaluate("el => getComputedStyle(el).backgroundColor") != copy_settings.evaluate(
+        "el => getComputedStyle(el).backgroundColor"
+    )
+    assert text_contrast(settings) >= 4.5
     assert "Use your own OAuth client" in claude.inner_text()
     assert "Client Secret оставь пустым" in claude.inner_text()
     assert claude.locator("code").all_text_contents() == [CLAUDE_SETTINGS_URL, origin + "/mcp", "claude"]
@@ -781,7 +793,7 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
         status = claude.get_by_role("status").filter(has_text=feedback)
         status.wait_for()
         assert page.evaluate("navigator.clipboard.readText()") == value
-        assert feedback_contrast(status) >= 4.5
+        assert text_contrast(status) >= 4.5
     capture(page, f"claude-manual-320-{surface}-{theme}-200")
 
 
