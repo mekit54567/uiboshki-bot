@@ -46,15 +46,21 @@ def _claude_manual_ready(cfg):
     )
 
 
-def promo_start():
-    return int(os.getenv("PERSONAL_AI_LAUNCH_AT") or 0)
+def promo_window():
+    start = int(os.getenv("PERSONAL_AI_LAUNCH_AT") or 0)
+    end = os.getenv("PERSONAL_AI_PROMO_END_AT")
+    if end:
+        return start, int(end)
+    return start, start + 30 * 86400 if start else None
 
 
 async def eligible(uid):
-    now = time.time()
-    start = promo_start()
     reviewers = (os.getenv("PERSONAL_AI_REVIEWERS") or "").split(",")
-    return str(uid) in reviewers or bool(start and now >= start and (now < start + 30 * 86400 or await has_plus(uid)))
+    if str(uid) in reviewers:
+        return True
+    now = time.time()
+    start, end = promo_window()
+    return end is not None and now >= start and (now < end or await has_plus(uid))
 
 
 async def check_access(grant, scope=None):
@@ -234,7 +240,7 @@ async def manage(user: dict = CurrentUser):
         "eligible": await eligible(user["id"]),
         "mcp_url": issuer() + "/mcp",
         **({"submission_pilot": pilot.enrollment(user["id"])} if pilot.configured() else {}),
-        "promo_end": promo_start() + 30 * 86400 if promo_start() else None,
+        "promo_end": promo_window()[1],
         "connections": grants,
         "history": history,
         "clients": [

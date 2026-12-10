@@ -35,6 +35,7 @@ from tests.test_webapp_auth import _make_init_data
 from tests.test_webapp_smoke_browser import TG_STUB
 
 CALLBACK_PATH = "/test-oauth-client/done"
+CLAUDE_SETTINGS_URL = "https://claude.ai/customize/connectors#no_universal_links"
 VERIFIER = "a" * 64
 CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode().rstrip("=")
 PROVIDER = "qwen"
@@ -59,6 +60,7 @@ def chromium(account):
 @pytest.fixture
 async def account(db, monkeypatch):
     monkeypatch.delenv("PERSONAL_AI_LAUNCH_AT", raising=False)
+    monkeypatch.delenv("PERSONAL_AI_PROMO_END_AT", raising=False)
     monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222")
     monkeypatch.setenv("DESIGN3", "new")
     await db.upsert_user(222, "student", "Александра-Константинопольская")
@@ -576,16 +578,15 @@ def assert_model_entry_fits_at_double_font(entry):
 def assert_ai_model_selection(root):
     paragraphs = root.locator("p.my-ai-intro")
     assert paragraphs.count() == 2
-    assert "Ты выбираешь, что ему доступно." in paragraphs.nth(0).inner_text()
-    assert "Чтение файлов и сдачу работ выбираешь отдельно." in paragraphs.nth(1).inner_text()
+    assert "спрашивать про расписание, дедлайны и баллы" in paragraphs.nth(0).inner_text()
+    assert "Файлы разрешаешь отдельно." in paragraphs.nth(1).inner_text()
     intro, hint = (paragraph.bounding_box() for paragraph in paragraphs.all())
     assert intro["y"] + intro["height"] <= hint["y"]
     cards = root.locator(".my-ai-client[data-client]")
     cards.nth(1).wait_for()
     assert cards.evaluate_all("cards => cards.map(card => card.dataset.client)") == ["chatgpt", "claude"]
     claude = root.locator('.my-ai-client[data-client="claude"]')
-    caption = root.locator('.my-ai-client[data-client="claude"] + p')
-    assert caption.inner_text() == "Тестируем доступ к другим моделям"
+    assert root.get_by_text("Тестируем доступ к другим моделям", exact=True).count() == 0
     assert "Проверяем подключение" in claude.inner_text()
     assert claude.locator("summary, button, a, code, [tabindex]").count() == 0
 
@@ -627,9 +628,19 @@ def test_ai_entry_from_pwa_settings(stand, monkeypatch, width, theme, fresh):
     capture(page, f"selection-{width}-{theme}-{'fresh' if fresh else 'classic'}")
     card.locator(":scope > summary").click()
     assert card.locator("ol li").count() == 3
-    card.get_by_role("button", name="Скопировать адрес").click()
+    plugins_url = "https://chatgpt.com/plugins?no_universal_links=1"
+    plugins = card.get_by_role("link", name="Открыть плагины ChatGPT")
+    assert plugins.get_attribute("href") == plugins_url
+    assert plugins.get_attribute("target") == "_blank"
+    browser_copy = card.get_by_role("button", name="Скопировать ссылку для браузера")
+    assert not browser_copy.is_visible()
+    assert card.get_by_text("URL-адрес сервера MCP", exact=True).is_visible()
+    card.get_by_role("button", name="Скопировать адрес MCP").click()
     assert page.evaluate("navigator.clipboard.readText()") == origin + "/mcp"
-    assert card.get_by_role("link", name="Открыть плагины ChatGPT").get_attribute("href") == "https://chatgpt.com/plugins"
+    card.get_by_text("Если открылось приложение", exact=True).click()
+    browser_copy.click()
+    assert page.evaluate("navigator.clipboard.readText()") == plugins_url
+    card.get_by_text("Если открылось приложение", exact=True).click()
     assert_ai_model_selection(page)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, f"chatgpt-card-{width}-{theme}-{'fresh' if fresh else 'classic'}")
@@ -654,11 +665,22 @@ def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
     capture(page, "mini-app-entry-320-dark")
     entry.click()
     dialog = page.get_by_role("dialog", name="Подключение AI-агента")
+    heading = dialog.get_by_role("heading", level=1)
+    assert heading.evaluate("""el => {
+      const word = el.firstChild;
+      const range = document.createRange();
+      range.setStart(word, 0);
+      range.setEnd(word, word.textContent.trimEnd().length);
+      return range.getClientRects().length === 1;
+    }""")
     chatgpt = dialog.locator('details[data-client="chatgpt"] > summary')
     assert_ai_model_selection(dialog)
     capture(page, "mini-app-selection-320-dark")
     chatgpt.click()
-    dialog.get_by_role("button", name="Скопировать адрес").wait_for()
+    dialog.get_by_role("button", name="Скопировать адрес MCP").wait_for()
+    assert not dialog.get_by_role("button", name="Скопировать ссылку для браузера").is_visible()
+    plugins = dialog.get_by_role("link", name="Открыть плагины ChatGPT")
+    assert plugins.get_attribute("href") == "https://chatgpt.com/plugins?no_universal_links=1"
     assert_ai_model_selection(dialog)
     capture(page, "mini-app-menu-320-dark")
     dialog.get_by_role("button", name="Закрыть").click()
@@ -678,11 +700,11 @@ def configure_claude_only(monkeypatch, ready=True):
     }))
 
 
-def feedback_contrast(status):
+def text_contrast(element):
     # Классическая карточка полупрозрачна: берём итоговый фон с реального рендера.
-    with Image.open(BytesIO(status.screenshot())) as image:
+    with Image.open(BytesIO(element.screenshot())) as image:
         background = max(image.convert("RGB").getcolors(image.width * image.height))[1]
-    foreground = ImageColor.getrgb(status.evaluate("el => getComputedStyle(el).color"))
+    foreground = ImageColor.getrgb(element.evaluate("el => getComputedStyle(el).color"))
 
     def luminance(rgb):
         channels = [v / 255 for v in rgb]
@@ -716,21 +738,28 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
         page.get_by_role("tab", name="Ещё", exact=True).click()
     entry = page.get_by_role("button", name="Подключить AI-агента", exact=True)
     entry.wait_for()
+    if surface != "mini":
+        page.wait_for_load_state("networkidle")
     assert_model_entry_fits_at_double_font(entry)
     entry.click()
 
     panel = page.get_by_role("dialog", name="Подключение AI-агента") if surface == "mini" else page.locator("#panel")
     claude = panel.locator('details[data-client="claude"]')
     claude.get_by_text("Можно подключить", exact=True).click()
-    panel.get_by_text(re.compile("По умолчанию отмечено только чтение этих данных")).wait_for()
-    panel.get_by_text(re.compile("Чтение файлов и сдачу работ выбираешь отдельно")).wait_for()
+    panel.get_by_text(re.compile("При подключении уже отмечено чтение этих данных")).wait_for()
+    panel.get_by_text(re.compile("Файлы разрешаешь отдельно")).wait_for()
     panel.get_by_text(re.compile("если её включили для сервиса")).wait_for()
     assert claude.locator("ol > li").count() == 3
     settings = claude.get_by_role("link", name="Открыть настройки Claude", exact=True)
-    assert settings.get_attribute("href") == "https://claude.ai/plugins"
+    copy_settings = claude.get_by_role("button", name="Скопировать ссылку", exact=True)
+    assert settings.get_attribute("href") == CLAUDE_SETTINGS_URL
+    assert settings.evaluate("el => getComputedStyle(el).backgroundColor") != copy_settings.evaluate(
+        "el => getComputedStyle(el).backgroundColor"
+    )
+    assert text_contrast(settings) >= 4.5
     assert "Use your own OAuth client" in claude.inner_text()
     assert "Client Secret оставь пустым" in claude.inner_text()
-    assert claude.locator("code").all_text_contents() == [origin + "/mcp", "claude"]
+    assert claude.locator("code").all_text_contents() == [CLAUDE_SETTINGS_URL, origin + "/mcp", "claude"]
     assert panel.get_by_role("link", name="Открыть плагины ChatGPT").count() == 0
 
     panel.evaluate("""root => {
@@ -742,26 +771,28 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
     settings.scroll_into_view_if_needed()
     assert settings.bounding_box()["height"] >= 44
     controls = claude.locator("li a, li button")
-    assert controls.evaluate_all("""controls => controls.length === 3 && controls.every(control => {
+    assert controls.count() == 4
+    assert controls.evaluate_all("""controls => controls.flatMap(control => {
       const text = control.firstChild;
-      return [...text.textContent.matchAll(/[^ ]+/g)].every(word => {
+      return [...text.textContent.matchAll(/[^ ]+/g)].filter(word => {
         const range = new Range();
         range.setStart(text, word.index);
         range.setEnd(text, word.index + word[0].length);
-        return range.getClientRects().length === 1;
-      });
-    })""")
+        return range.getClientRects().length !== 1;
+      }).map(word => [text.textContent, word[0]]);
+    })""") == []
     capture(page, f"claude-open-settings-320-{surface}-{theme}-200")
-    settings_url = "https://claude.ai/plugins"
-    page.context.route(settings_url, lambda route: route.fulfill(status=200, body="Claude settings fixture"))
+    page.context.route(CLAUDE_SETTINGS_URL.split("#")[0],
+                       lambda route: route.fulfill(status=200, body="Claude settings fixture"))
     with page.context.expect_page() as opened:
         settings.click()
     popup = opened.value
-    popup.wait_for_url(settings_url)
+    popup.wait_for_url(CLAUDE_SETTINGS_URL)
     assert popup.locator("body").inner_text() == "Claude settings fixture"
     popup.close()
     page.bring_to_front()
     for label, value, feedback in (
+        ("Скопировать ссылку", CLAUDE_SETTINGS_URL, "Ссылка на настройки Claude скопирована."),
         ("Скопировать адрес", origin + "/mcp", "Адрес скопирован."),
         ("Скопировать Client ID", "claude", "Client ID скопирован."),
     ):
@@ -769,7 +800,7 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
         status = claude.get_by_role("status").filter(has_text=feedback)
         status.wait_for()
         assert page.evaluate("navigator.clipboard.readText()") == value
-        assert feedback_contrast(status) >= 4.5
+        assert text_contrast(status) >= 4.5
     capture(page, f"claude-manual-320-{surface}-{theme}-200")
 
 
@@ -801,6 +832,12 @@ def test_claude_manual_setup_on_direct_url(stand, monkeypatch, ready):
       getSelection().addRange(range);
       return getSelection().toString();
     }""") == "claude"
+    settings_step = claude.locator("ol > li").first
+    settings_step.get_by_role("button", name="Скопировать ссылку", exact=True).click()
+    settings_step.get_by_role("status").filter(has_text="Не удалось скопировать").wait_for()
+    settings_url = settings_step.locator("code")
+    assert settings_url.inner_text() == CLAUDE_SETTINGS_URL
+    assert settings_url.evaluate("el => getComputedStyle(el).userSelect") == "text"
     capture(page, "claude-manual-copy-fallback-320")
 
 
@@ -943,11 +980,12 @@ def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand,
     card.click()
     assert "Подключено" in card.inner_text()
     guide = page.get_by_text("Как подключить ещё раз", exact=True)
-    copy = page.get_by_role("button", name="Скопировать адрес")
+    copy = page.get_by_role("button", name="Скопировать адрес MCP")
     assert not copy.is_visible()
     capture(page, "oauth-existing-chatgpt-fixture")
     guide.click()
     assert copy.is_visible()
+    page.get_by_text(re.compile("Повторное подключение заменит предыдущий доступ")).wait_for()
     open_consent(page, issuer, scopes=("study.read", "settings.write"), provider="chatgpt")
     assert page.get_by_role("checkbox").count() == 2
     assert page.get_by_text(re.compile("читать файлы и сохранять копии|включена сдача")).count() == 0

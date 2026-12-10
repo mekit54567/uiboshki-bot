@@ -1,4 +1,9 @@
 "use strict";
+// ChatGPT исключает такие ссылки из Universal Links на iOS.
+const CHATGPT_PLUGINS_URL = "https://chatgpt.com/plugins?no_universal_links=1";
+// Claude использует фрагмент для исключения из Universal Links.
+const CLAUDE_SETTINGS_URL = "https://claude.ai/customize/connectors#no_universal_links";
+
 window.showMyAI = async function (root, api, params = null, focusClient = null) {
   const rights = {"study.read":"Расписание, дедлайны и баллы","files.read":"Материалы и файлы работ",
     "settings.write":"Изменение личных целей и напоминаний","submit.write":"Сдача работ в СДО"};
@@ -30,9 +35,12 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     };
     return btn;
   }
-  function copyValue(value, label, message, parent) {
-    add("code", value, parent).className = "my-ai-copy-value";
-    button(label, async () => {
+  function copyValue(title, value, label, message, parent) {
+    const field = add("div", "", parent);
+    field.className = "my-ai-copy-field";
+    add("span", title, field).className = "my-ai-copy-label";
+    add("code", value, field).className = "my-ai-copy-value";
+    const copy = button(label, async () => {
       status.textContent = "";
       try {
         await navigator.clipboard.writeText(value);
@@ -40,10 +48,18 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       } catch {
         status.textContent = "Не удалось скопировать. Выдели значение и скопируй вручную.";
       }
-    }, parent);
-    const status = add("span", "", parent);
+    }, field);
+    copy.className = "my-ai-secondary-link";
+    const status = add("span", "", field);
     status.className = "my-ai-copy-status";
     status.setAttribute("role", "status");
+  }
+
+  function setupStep(steps, title, description = "") {
+    const step = add("li", "", steps);
+    add("strong", title, step).className = "my-ai-step-title";
+    if (description) add("p", description, step);
+    return step;
   }
 
   const reload = client => window.showMyAI(root, api, params, client);
@@ -70,8 +86,8 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
   if (!params) add("span", "AI-агента", heading).className = "my-ai-title-word";
   heading.classList.add("ttl");
   if (!params) {
-    add("p", "Подключи свой ИИ, чтобы спрашивать о расписании, дедлайнах и баллах. Ты выбираешь, что ему доступно.").className = "bd mut my-ai-intro";
-    add("p", "По умолчанию отмечено только чтение этих данных. Чтение файлов и сдачу работ выбираешь отдельно. Сдача доступна, если её включили для сервиса.").className = "bd mut my-ai-intro";
+    add("p", "Подключи свой ИИ, чтобы спрашивать про расписание, дедлайны и баллы.").className = "bd my-ai-intro";
+    add("p", "При подключении уже отмечено чтение этих данных. Файлы разрешаешь отдельно. Сдачу работ можно разрешить, если её включили для сервиса.").className = "bd mut my-ai-intro my-ai-hint";
   }
   function showLogin() {
     if (params) heading.textContent = "Доступ";
@@ -91,10 +107,17 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     button("Повторить", reload);
     return;
   }
-  add("p","Аккаунт: "+data.account).className = "my-ai-account";
-  if (!data.eligible) add("p","Подключение для этого аккаунта сейчас недоступно.");
-  if (data.promo_end && Date.now() < data.promo_end*1000)
-    add("p","Общий период доступа заканчивается "+new Date(data.promo_end*1000).toLocaleDateString("ru-RU")+".");
+  add("p","Аккаунт: "+data.account).className = params ? "my-ai-account" : "my-ai-account my-ai-account-summary";
+  if (!data.eligible) {
+    add("p", params ? "Подключение для этого аккаунта сейчас недоступно."
+      : "Для этого аккаунта подключение пока недоступно.");
+  }
+  if (data.promo_end && Date.now() < data.promo_end * 1000) {
+    const end = new Date(data.promo_end * 1000).toLocaleString("ru-RU", {
+      dateStyle: "long", timeStyle: "short", timeZone: "Europe/Moscow",
+    });
+    add("p", `Общий доступ до ${end} МСК.`).className = "bd mut my-ai-hint";
+  }
   if (params) {
     const provider = data.clients.find(p => p.id === params.client_id);
     if (!provider) return;
@@ -215,29 +238,30 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     const claudeAddress = p.id === "claude" && !grant && data.eligible === true &&
       p.manual_ready === true && data.mcp_url?.trim();
     const pending = p.id === "claude" && !grant && !claudeAddress;
-    const status = pending ? "Проверяем подключение"
-      : chatgpt && !data.eligible ? "Доступ пока закрыт"
-      : grant ? "Подключено" : configured || claudeAddress ? "Можно подключить" : "Подключение готовится";
+    const details = chatgpt && p.details && p.details !== "Подключение проходит проверку" ? p.details : "";
+    const staticCard = pending || (chatgpt && !grant && (!data.eligible || !configured) && !details);
+    const status = grant ? "Подключено"
+      : (chatgpt || p.id === "claude") && !data.eligible ? "Доступ пока закрыт"
+      : pending ? "Проверяем подключение"
+      : configured || claudeAddress ? "Можно подключить" : "Подключение готовится";
 
-    const card = add(pending ? "div" : "details", "", parent);
+    const card = add(staticCard ? "div" : "details", "", parent);
     card.classList.add("my-ai-client");
     card.dataset.client = p.id;
-    const summary = add(pending ? "div" : "summary", "", card);
+    const summary = add(staticCard ? "div" : "summary", "", card);
     summary.className = "my-ai-client-heading";
     add("strong",p.name,summary);
     add("small"," " + status,summary);
     if (p.id === focusClient) {
-      if (pending) summary.tabIndex = -1;
+      if (staticCard) summary.tabIndex = -1;
       focusTarget = summary;
     }
-    if (pending) return;
+    if (staticCard) return;
     card.open = expanded.has(p.id);
 
     const row = add("div", "", card);
     row.className = "my-ai-client-body";
-    if (chatgpt && !data.eligible) add("p","Подключение ещё не открыто для этого аккаунта.",row);
-    else if (chatgpt && !configured && !grant) add("p","Настройка этого сервиса ещё не завершена.",row);
-    if (chatgpt && p.details && p.details !== "Подключение проходит проверку") add("p",p.details,row);
+    if (details) add("p", details, row);
     if (grant) {
       const connectionPath = "/my-ai/" + encodeURIComponent(p.id);
       add("strong", "Выданные права", row);
@@ -253,28 +277,42 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
     }
     if (data.eligible && address) {
       const guide = grant ? add("details", "", row) : row;
-      if (grant) add("summary", "Как подключить ещё раз", guide);
+      if (grant) {
+        guide.className = "my-ai-reconnect";
+        add("summary", "Как подключить ещё раз", guide);
+        add("p", "В новом чате того же аккаунта ChatGPT выбери уже подключённый плагин. Повторное подключение заменит предыдущий доступ ChatGPT к Капибаре.", guide);
+      }
       const steps = add("ol", "", guide);
-      const first = add("li", "", steps);
-      link("Открыть плагины ChatGPT", "https://chatgpt.com/plugins", first).className = "my-ai-settings-link";
-      add("p", "В браузере выбери «Добавить» → «Добавить пользовательский сервер MCP».", first);
-      const second = add("li", "", steps);
-      add("p", "Назови плагин «Капибара», вставь адрес ниже, выбери OAuth и создай плагин.", second);
-      copyValue(address, "Скопировать адрес", "Адрес скопирован.", second);
-      add("li", "Когда ChatGPT попросит подключиться, войди в Капибару и выбери, что ему разрешить.", steps);
-      link("Справка OpenAI", "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt", guide);
+      steps.className = "my-ai-setup";
+      const first = setupStep(steps, "Настройки в браузере");
+      link("Открыть плагины ChatGPT", CHATGPT_PLUGINS_URL, first).className = "my-ai-settings-link";
+      const second = setupStep(steps, "Добавь Капибару",
+        "Нажми «Добавить» → «Добавить пользовательский сервер MCP». Назови плагин «Капибара». Вставь адрес ниже в поле «URL-адрес сервера» и выбери OAuth.");
+      copyValue("URL-адрес сервера MCP", address, "Скопировать адрес MCP", "Адрес скопирован.", second);
+      setupStep(steps, "Разреши доступ",
+        "Подтверди предупреждение и нажми «Создать как плагин». Войди в Капибару и выбери, что разрешить ChatGPT.");
+      link("Справка OpenAI", "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt",
+        guide).className = "my-ai-secondary-link";
+      const browserFallback = add("details", "", guide);
+      browserFallback.className = "my-ai-reconnect";
+      add("summary", "Если открылось приложение", browserFallback);
+      add("p", "Открой Safari или другой браузер и вставь эту ссылку в адресную строку.", browserFallback);
+      copyValue("Ссылка на плагины ChatGPT", CHATGPT_PLUGINS_URL, "Скопировать ссылку для браузера",
+        "Ссылка на плагины скопирована.", browserFallback);
     }
     if (claudeAddress) {
       const steps = add("ol", "", row);
-      const first = add("li", "", steps);
-      link("Открыть настройки Claude", "https://claude.ai/plugins", first).className = "my-ai-settings-link";
-      add("p", "Нажми + Add → Add custom connector. Назови его «Капибара».", first);
-      const second = add("li", "", steps);
-      add("p", "Вставь адрес MCP. В OAuth client выбери Use your own OAuth client.", second);
-      copyValue(claudeAddress, "Скопировать адрес", "Адрес скопирован.", second);
-      add("p", "Введи Client ID, а Client Secret оставь пустым.", second);
-      copyValue("claude", "Скопировать Client ID", "Client ID скопирован.", second);
-      add("li", "Нажми Add, затем Connect. В Капибаре подтверди нужные права.", steps);
+      steps.className = "my-ai-setup";
+      const first = setupStep(steps, "Настройки в браузере");
+      link("Открыть настройки Claude", CLAUDE_SETTINGS_URL, first).className = "my-ai-settings-link";
+      copyValue("Ссылка на настройки", CLAUDE_SETTINGS_URL, "Скопировать ссылку",
+        "Ссылка на настройки Claude скопирована.", first);
+      const second = setupStep(steps, "Добавь Капибару",
+        "Нажми Add → Custom → Web (или Add custom connector). Укажи имя «Капибара» и адрес MCP, затем продолжи с OAuth.");
+      copyValue("Адрес MCP", claudeAddress, "Скопировать адрес", "Адрес скопирован.", second);
+      add("p", "В OAuth client выбери Use your own OAuth client, введи Client ID. Client Secret оставь пустым.", second);
+      copyValue("Client ID", "claude", "Скопировать Client ID", "Client ID скопирован.", second);
+      setupStep(steps, "Разреши доступ", "Нажми Add, затем Connect. В Капибаре выбери, что разрешить Claude.");
     }
     if (data.eligible && listing) link(grant ? "Открыть ИИ" : "Подключить", listing, row);
   }
@@ -282,7 +320,6 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
   for (const client of publicClients) {
     renderClient(byClient.get(client.id) || client, byGrant.get(client.id));
   }
-  add("p", "Тестируем доступ к другим моделям").className = "my-ai-model-note";
   const legacyGrants = data.connections.filter(grant => !publicClients.some(client => client.id === grant.client));
   if (legacyGrants.length) {
     const issued = add("section", "");

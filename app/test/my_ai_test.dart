@@ -65,25 +65,24 @@ void main() {
     await settle(t);
     final chatgpt = find.text('ChatGPT');
     final claude = find.text('Claude');
-    final intro = find.textContaining('Ты выбираешь, что ему доступно.');
-    final hint = find.textContaining('По умолчанию отмечено только чтение этих данных');
+    final intro = find.text('Подключи свой ИИ, чтобы спрашивать про расписание, дедлайны и баллы.');
+    final hint = find.textContaining('При подключении уже отмечено чтение этих данных.');
     expect(intro, findsOneWidget);
     expect(hint, findsOneWidget);
     expect(t.widget<Text>(intro).style?.fontSize, 16);
     expect(t.widget<Text>(hint).style?.fontSize, 14);
     expect(t.getBottomLeft(intro).dy, lessThan(t.getTopLeft(hint).dy));
-    expect(find.textContaining('Чтение файлов и сдачу работ выбираешь отдельно'), findsOneWidget);
-    expect(find.textContaining('Сдача доступна, если её включили для сервиса.'), findsOneWidget);
-    final otherModels = find.text('Тестируем доступ к другим моделям');
+    expect(find.textContaining('Файлы разрешаешь отдельно.'), findsOneWidget);
+    expect(find.textContaining('Сдачу работ можно разрешить, если её включили для сервиса.'), findsOneWidget);
     expect(t.getTopLeft(chatgpt).dy, lessThan(t.getTopLeft(claude).dy));
-    expect(t.getTopLeft(claude).dy, lessThan(t.getTopLeft(otherModels).dy));
+    expect(find.text('Тестируем доступ к другим моделям'), findsNothing);
     expect(find.text('Проверяем подключение'), findsOneWidget);
     expect(find.ancestor(of: claude, matching: find.byType(ExpansionTile)), findsNothing);
     expect(find.text('Выданный доступ'), findsNothing);
     for (final name in ['Gemini', 'Qwen', 'Kimi']) {
       expect(find.text(name), findsNothing);
     }
-    expect(find.text('Скопировать адрес'), findsNothing);
+    expect(find.text('Скопировать адрес MCP'), findsNothing);
     expect(find.text('Подключить'), findsNothing);
   });
 
@@ -105,12 +104,33 @@ void main() {
     );
     await t.pumpWidget(screen(api));
     await settle(t);
-    await t.tap(find.text('ChatGPT').hitTestable());
-    await settle(t);
-    expect(find.text('Подключение ещё не открыто для этого аккаунта.'), findsOneWidget);
-    expect(find.text('Скопировать адрес'), findsNothing);
+    expect(find.text('Для этого аккаунта подключение пока недоступно.'), findsOneWidget);
+    expect(find.text('Доступ пока закрыт'), findsNWidgets(2));
+    expect(find.byType(ExpansionTile), findsNothing);
+    expect(find.text('Скопировать адрес MCP'), findsNothing);
     expect(find.text('Открыть плагины ChatGPT'), findsNothing);
     expect(find.text('Подключить'), findsNothing);
+  });
+
+  testWidgets('срок общего доступа показывается по московскому времени', (t) async {
+    phone(t);
+    final nextYear = DateTime.now().year + 1;
+    final deadline = DateTime.utc(nextYear, 1, 31, 21);
+    final api = fakeApi(
+      overrides: {
+        'GET /api/my-ai': {
+          'account': 'Студент',
+          'eligible': true,
+          'promo_end': deadline.millisecondsSinceEpoch ~/ 1000,
+          'clients': [],
+          'connections': [],
+          'history': [],
+        },
+      },
+    );
+    await t.pumpWidget(screen(api));
+    await settle(t);
+    expect(find.text('Общий доступ до 1 февраля $nextYear г. в 00:00 МСК.'), findsOneWidget);
   });
 
   testWidgets('гранты Claude и клиента без метаданных доступны для управления', (t) async {
@@ -159,6 +179,35 @@ void main() {
     expect(find.text('Отозвать подключение'), findsOneWidget);
   });
 
+  testWidgets('сохранённое подключение доступно для управления при закрытом доступе', (t) async {
+    phone(t);
+    final api = fakeApi(
+      overrides: {
+        'GET /api/my-ai': {
+          'account': 'Студент',
+          'eligible': false,
+          'mcp_url': 'https://example.test/mcp',
+          'clients': [
+            {'id': 'chatgpt', 'name': 'ChatGPT', 'manual': true, 'url': 'https://example.test/connect'},
+          ],
+          'connections': [
+            {'client': 'chatgpt', 'scopes': 'study.read submit.write'},
+          ],
+          'history': [],
+        },
+      },
+    );
+    await t.pumpWidget(screen(api));
+    await settle(t);
+    await t.tap(find.text('ChatGPT').hitTestable());
+    await settle(t);
+    expect(find.text('Подключено'), findsOneWidget);
+    expect(find.text('Отключить: Сдача работ').hitTestable(), findsOneWidget);
+    expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    expect(find.text('Как подключить ещё раз'), findsNothing);
+  });
+
   for (final palette in [Palette.paper, Palette.night]) {
     testWidgets('узкий экран и крупный текст: шаги ChatGPT, тема ${palette.dark}', (t) async {
       await loadFonts();
@@ -200,12 +249,32 @@ void main() {
         expect(t.getTopLeft(instruction).dx, greaterThanOrEqualTo(0));
         expect(t.getTopRight(instruction).dx, lessThanOrEqualTo(320));
       }
-      for (final action in ['Открыть плагины ChatGPT', 'Скопировать адрес', 'Справка OpenAI']) {
+      final primary = find.widgetWithText(FilledButton, 'Открыть плагины ChatGPT');
+      expect(find.byType(FilledButton), findsOneWidget);
+      await t.ensureVisible(primary);
+      await t.pumpAndSettle();
+      expect(primary.hitTestable(), findsOneWidget);
+      expect(t.getSize(primary).height, greaterThanOrEqualTo(48));
+      expect(t.getTopRight(primary).dx, lessThanOrEqualTo(320));
+      expect(find.text('URL-адрес сервера MCP'), findsOneWidget);
+      expect(find.textContaining('в поле «URL-адрес сервера»'), findsOneWidget);
+      final browserFallback = find.text('Если открылось приложение');
+      final browserCopy = find.widgetWithText(TextButton, 'Скопировать ссылку для браузера');
+      expect(browserCopy, findsNothing);
+      for (final action in ['Скопировать адрес MCP', 'Справка OpenAI']) {
         final button = find.widgetWithText(TextButton, action);
         await t.ensureVisible(button);
         await t.pumpAndSettle();
         expect(button.hitTestable(), findsOneWidget);
       }
+      await t.ensureVisible(browserFallback);
+      await settle(t);
+      await t.tap(browserFallback.hitTestable());
+      await settle(t);
+      await t.ensureVisible(browserCopy);
+      await settle(t);
+      expect(browserCopy.hitTestable(), findsOneWidget);
+      expect(t.getTopRight(browserCopy).dx, lessThanOrEqualTo(320));
 
       final claude = find.text('Claude');
       await t.scrollUntilVisible(claude, 180, scrollable: find.byType(Scrollable).first);
@@ -222,18 +291,34 @@ void main() {
 
   for (final palette in [Palette.paper, Palette.night]) {
     testWidgets('ручное подключение Claude при 320 и 200%, тёмная: ${palette.dark}', (t) async {
+      const settingsUrl = 'https://claude.ai/customize/connectors#no_universal_links';
+      const mcpUrl = 'https://example.test/mcp';
       await loadFonts();
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(320, 568);
       t.platformDispatcher.textScaleFactorTestValue = 2;
       addTearDown(t.view.reset);
       addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      final messenger = t.binding.defaultBinaryMessenger;
+      final launches = <MethodCall>[];
+      final copied = <String>[];
+      messenger.setMockMethodCallHandler(launcher, (call) async {
+        launches.add(call);
+        return true;
+      });
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
       final api = fakeApi(
         overrides: {
           'GET /api/my-ai': {
             'account': 'Тестовый студент',
             'eligible': true,
-            'mcp_url': 'https://example.test/mcp',
+            'mcp_url': mcpUrl,
             'clients': [
               {'id': 'claude', 'name': 'Claude', 'manual_ready': true, 'url': 'https://example.test/connect'},
             ],
@@ -249,14 +334,28 @@ void main() {
       await settle(t);
       await t.tap(claude.hitTestable());
       await settle(t);
-      for (final label in ['Открыть настройки Claude', 'Скопировать адрес', 'Скопировать Client ID']) {
-        final button = find.widgetWithText(TextButton, label);
+      expect(find.byType(FilledButton), findsOneWidget);
+      for (final (type, label) in [
+        (FilledButton, 'Открыть настройки Claude'),
+        (TextButton, 'Скопировать ссылку'),
+        (TextButton, 'Скопировать адрес'),
+        (TextButton, 'Скопировать Client ID'),
+      ]) {
+        final button = find.widgetWithText(type, label);
         await t.ensureVisible(button);
         await settle(t);
         expect(button.hitTestable(), findsOneWidget);
         expect(t.getSize(button).height, greaterThanOrEqualTo(48));
         expect(t.getTopRight(button).dx, lessThanOrEqualTo(320));
+        await t.tap(button.hitTestable());
+        await settle(t);
       }
+      expect(launches, hasLength(1));
+      expect(launches.single.method, 'launch');
+      expect(launches.single.arguments, containsPair('url', settingsUrl));
+      expect(launches.single.arguments, containsPair('useSafariVC', false));
+      expect(copied, [settingsUrl, mcpUrl, 'claude']);
+      expect(find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == settingsUrl), findsOneWidget);
       expect(find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'claude'), findsOneWidget);
       expect(
         find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'https://example.test/mcp'),
@@ -264,6 +363,7 @@ void main() {
       );
       expect(find.text('Подключить'), findsNothing);
       expect(find.text('Открыть ИИ'), findsNothing);
+      expect(t.takeException(), isNull);
     });
   }
 
@@ -320,14 +420,30 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('повторное подключение ChatGPT свёрнуто под разрешениями', (t) async {
+  testWidgets('повторное подключение ChatGPT открывает веб-версию и копирует отдельные адреса', (t) async {
     phone(t);
+    const pluginsUrl = 'https://chatgpt.com/plugins?no_universal_links=1';
+    const mcpUrl = 'https://example.test/mcp';
+    final messenger = t.binding.defaultBinaryMessenger;
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    final launches = <MethodCall>[];
+    final copied = <String>[];
+    messenger.setMockMethodCallHandler(launcher, (call) async {
+      launches.add(call);
+      return true;
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
     final api = fakeApi(
       overrides: {
         'GET /api/my-ai': {
           'account': 'Студент',
           'eligible': true,
-          'mcp_url': 'https://example.test/mcp',
+          'mcp_url': mcpUrl,
           'clients': [
             {'id': 'chatgpt', 'name': 'ChatGPT', 'manual': true},
           ],
@@ -348,22 +464,61 @@ void main() {
     expect(find.text('Отключить: Сдача работ').hitTestable(), findsOneWidget);
     expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
     final reconnect = find.text('Как подключить ещё раз');
-    final setup = find.text('Открыть плагины ChatGPT');
+    final warning = find.textContaining('Повторное подключение заменит предыдущий доступ');
+    final setup = find.widgetWithText(FilledButton, 'Открыть плагины ChatGPT');
     expect(reconnect.hitTestable(), findsOneWidget);
     expect(setup, findsNothing);
+    expect(warning, findsNothing);
     expect(find.text('Справка OpenAI'), findsNothing);
 
     await t.tap(reconnect.hitTestable());
     await settle(t);
     expect(setup, findsOneWidget);
-    expect(find.text('Скопировать адрес'), findsOneWidget);
+    expect(warning, findsOneWidget);
+    final copyAddress = find.widgetWithText(TextButton, 'Скопировать адрес MCP');
+    final browserFallback = find.text('Если открылось приложение');
+    final copyBrowser = find.widgetWithText(TextButton, 'Скопировать ссылку для браузера');
+    final browserUrl = find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == pluginsUrl);
+    expect(copyAddress, findsOneWidget);
+    expect(copyBrowser, findsNothing);
+    expect(browserUrl, findsNothing);
     expect(find.text('Справка OpenAI'), findsOneWidget);
     expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
 
+    await t.ensureVisible(setup);
+    await settle(t);
+    await t.tap(setup.hitTestable());
+    await settle(t);
+    expect(launches, hasLength(1));
+    expect(launches.single.method, 'launch');
+    expect(launches.single.arguments, containsPair('url', pluginsUrl));
+    expect(launches.single.arguments, containsPair('useSafariVC', false));
+
+    await t.ensureVisible(copyAddress);
+    await settle(t);
+    await t.tap(copyAddress.hitTestable());
+    await settle(t);
+    expect(copied, [mcpUrl]);
+
+    await t.ensureVisible(browserFallback);
+    await settle(t);
+    await t.tap(browserFallback.hitTestable());
+    await settle(t);
+    expect(browserUrl, findsOneWidget);
+    await t.ensureVisible(copyBrowser);
+    await settle(t);
+    await t.tap(copyBrowser.hitTestable());
+    await settle(t);
+    expect(copied, [mcpUrl, pluginsUrl]);
+    await t.ensureVisible(reconnect);
+    await settle(t);
     await t.tap(reconnect.hitTestable());
     await settle(t);
     expect(setup, findsNothing);
-    expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
+    final revoke = find.text('Отозвать подключение');
+    await t.ensureVisible(revoke);
+    await settle(t);
+    expect(revoke.hitTestable(), findsOneWidget);
   });
 
   testWidgets('частичный отзыв сохраняет чтение, полный снимает подключение', (t) async {

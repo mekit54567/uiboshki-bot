@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api.dart';
+import '../api/models.dart' show monthsGen;
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
@@ -26,6 +27,10 @@ class MyAiScreen extends StatefulWidget {
 class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   late Future<dynamic> _data;
   String? _busy;
+  // ChatGPT исключает такие ссылки из Universal Links на iOS.
+  static const _chatGptPluginsUrl = 'https://chatgpt.com/plugins?no_universal_links=1';
+  // Claude исключает из Universal Links ссылки с этим фрагментом.
+  static const _claudeSettingsUrl = 'https://claude.ai/customize/connectors#no_universal_links';
   static const selectableClients = ['chatgpt', 'claude'];
   static const clientNames = {
     'chatgpt': 'ChatGPT',
@@ -80,6 +85,14 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
   String date(dynamic seconds) =>
       DateTime.fromMillisecondsSinceEpoch((seconds as int) * 1000).toLocal().toString().substring(0, 16);
 
+  String _publicAccessDeadline(int seconds) {
+    final moscowTime = DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true).add(const Duration(hours: 3));
+    final hours = moscowTime.hour.toString().padLeft(2, '0');
+    final minutes = moscowTime.minute.toString().padLeft(2, '0');
+    return 'Общий доступ до ${moscowTime.day} ${monthsGen[moscowTime.month - 1]} ${moscowTime.year} г. '
+        'в $hours:$minutes МСК.';
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: Backdrop(
@@ -129,34 +142,35 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     final otherGrants = grants.keys.where((id) => !selectableClients.contains(id)).toList();
     final eligible = data['eligible'] == true;
     final mcpUrl = MyAiScreen._address(data['mcp_url']);
+    final promoEnd = data['promo_end'];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Space.l),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Подключи свой ИИ, чтобы спрашивать о расписании, дедлайнах и баллах. '
-            'Ты выбираешь, что ему доступно.',
+            'Подключи свой ИИ, чтобы спрашивать про расписание, дедлайны и баллы.',
             style: s.body(16),
           ),
           const SizedBox(height: Space.s),
           Text(
-            'По умолчанию отмечено только чтение этих данных. '
-            'Чтение файлов и сдачу работ выбираешь отдельно. '
-            'Сдача доступна, если её включили для сервиса.',
+            'При подключении уже отмечено чтение этих данных. '
+            'Файлы разрешаешь отдельно. '
+            'Сдачу работ можно разрешить, если её включили для сервиса.',
             style: s.body(14),
           ),
           const SizedBox(height: Space.m),
-          Text('Аккаунт: ${data['account']}', style: s.body(15, color: s.p.muted)),
-          if (!eligible) const Text('Подключение сейчас недоступно.'),
-          if (data['promo_end'] != null && data['promo_end'] * 1000 > DateTime.now().millisecondsSinceEpoch)
-            Text('Общий период доступа до ${date(data['promo_end'])}'),
+          Text('Аккаунт: ${data['account']}', style: s.body(13, color: s.p.muted)),
+          if (!eligible)
+            Text('Для этого аккаунта подключение пока недоступно.', style: s.body(14)),
+          if (promoEnd is int && promoEnd * 1000 > DateTime.now().millisecondsSinceEpoch) ...[
+            const SizedBox(height: Space.xs),
+            Text(_publicAccessDeadline(promoEnd), style: s.body(14, color: s.p.muted)),
+          ],
           for (final id in selectableClients) ...[
             const SizedBox(height: Space.m),
             _clientTile(context, id, clients[id], grants[id], eligible: eligible, mcpUrl: mcpUrl),
           ],
-          const SizedBox(height: Space.m),
-          Text('Тестируем доступ к другим моделям', style: s.body(15, color: s.p.muted)),
           if (otherGrants.isNotEmpty) ...[
             const Section('Выданный доступ'),
             for (final id in otherGrants) ...[
@@ -190,21 +204,29 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     final address = isChatGpt && client?['manual'] == true ? mcpUrl : null;
     final configured = address != null || url != null || claudeSetup;
     final title = Text(client?['name'] ?? clientNames[id] ?? id, style: s.name(18));
-    if (!isChatGpt && !claudeSetup && grant == null) {
+    final details = isChatGpt ? MyAiScreen._address(client?['details']) : null;
+    final note = details != null && details != 'Подключение проходит проверку'
+        ? Text(details, style: s.body(14))
+        : null;
+    final status = grant != null
+        ? 'Подключено'
+        : !eligible
+        ? 'Доступ пока закрыт'
+        : configured
+        ? 'Можно подключить'
+        : isChatGpt
+        ? 'Подключение готовится'
+        : 'Проверяем подключение';
+    final subtitle = Text(status, style: s.body(15, color: s.p.muted));
+    if (grant == null && !(eligible && configured)) {
       return Tile(
+        key: PageStorageKey('my-ai:$id'),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          children: [title, Text('Проверяем подключение', style: s.body(15, color: s.p.muted))],
+          children: [title, subtitle, ?note],
         ),
       );
     }
-    final status = isChatGpt && !eligible
-        ? 'Доступ пока закрыт'
-        : grant != null
-        ? 'Подключено'
-        : configured
-        ? 'Можно подключить'
-        : 'Подключение готовится';
     return Tile(
       padding: EdgeInsets.zero,
       child: ExpansionTile(
@@ -214,20 +236,13 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
         shape: const Border(),
         collapsedShape: const Border(),
         title: title,
-        subtitle: Text(status, style: s.body(15, color: s.p.muted)),
+        subtitle: subtitle,
         iconColor: s.p.muted,
         collapsedIconColor: s.p.muted,
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (isChatGpt) ...[
-            if (!eligible)
-              Text('Подключение ещё не открыто для этого аккаунта.', style: s.body(15))
-            else if (!configured && grant == null)
-              Text('Настройка этого сервиса ещё не завершена.', style: s.body(15)),
-            if (client?['details'] case final String details when details != 'Подключение проходит проверку')
-              Text(details, style: s.body(15)),
-          ],
-          if (eligible && address != null && grant == null) ..._chatGptManualSetup(context, address, showHeading: true),
+          ?note,
+          if (eligible && address != null && grant == null) ..._chatGptManualSetup(context, address),
           if (claudeSetup) ..._claudeManualSetup(context, mcpUrl!),
           if (eligible && url != null)
             TextButton(onPressed: () => _openLink(url), child: Text(grant != null ? 'Открыть ИИ' : 'Подключить')),
@@ -251,7 +266,14 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
               collapsedShape: const Border(),
               expandedCrossAxisAlignment: CrossAxisAlignment.start,
               title: Text('Как подключить ещё раз', style: s.body(15, weight: FontWeight.w600)),
-              children: _chatGptManualSetup(context, address, showHeading: false),
+              children: [
+                Text(
+                  'В новом чате того же аккаунта ChatGPT выбери уже подключённый плагин. '
+                  'Повторное подключение заменит предыдущий доступ ChatGPT к Капибаре.',
+                  style: s.body(14),
+                ),
+                ..._chatGptManualSetup(context, address),
+              ],
             ),
         ],
       ),
@@ -271,53 +293,174 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
     if (context.mounted) showToast(context, message);
   }
 
-  List<Widget> _claudeManualSetup(BuildContext context, String address) => [
-    const Text('1. Нажми + Add → Add custom connector. Назови его «Капибара».'),
-    TextButton(
-      onPressed: () => _openLink('https://claude.ai/plugins'),
-      child: const Text('Открыть настройки Claude'),
+  Widget _setupHeading(BuildContext context, String text) => Padding(
+    padding: const EdgeInsets.only(top: Space.m, bottom: Space.s),
+    child: Semantics(
+      header: true,
+      child: Text(text, style: AppStyle.of(context).name(14)),
     ),
-    const Text(
-      '2. Вставь адрес MCP. В OAuth client выбери Use your own OAuth client. '
-      'Введи Client ID, а Client Secret оставь пустым.',
-    ),
-    SelectableText(address, key: const PageStorageKey('my-ai-address:claude')),
-    TextButton(
-      onPressed: () => _copy(context, address, 'Адрес скопирован'),
-      child: const Text('Скопировать адрес'),
-    ),
-    const SelectableText('claude', key: PageStorageKey('my-ai-client-id:claude')),
-    TextButton(
-      onPressed: () => _copy(context, 'claude', 'Client ID скопирован'),
-      child: const Text('Скопировать Client ID'),
-    ),
-    const Text('3. Нажми Add, затем Connect. В Капибаре подтверди нужные права.'),
-  ];
+  );
 
-  List<Widget> _chatGptManualSetup(BuildContext context, String address, {required bool showHeading}) => [
-    if (showHeading) ...[
-      Text('Как подключить в веб-версии ChatGPT', style: AppStyle.of(context).name(16)),
-      const SizedBox(height: Space.s),
-    ],
-    const Text(
-      '1. Открой плагины ChatGPT в браузере. Нажми «Добавить» и выбери '
-      '«Добавить пользовательский сервер MCP».',
-    ),
-    TextButton(
-      onPressed: () => _openLink('https://chatgpt.com/plugins'),
-      child: const Text('Открыть плагины ChatGPT'),
-    ),
-    const Text('2. Скопируй адрес ниже. Назови плагин «Капибара», вставь адрес, выбери OAuth и создай плагин.'),
-    SelectableText(address, key: const PageStorageKey('my-ai-address:chatgpt')),
-    TextButton(
-      onPressed: () => _copy(context, address, 'Адрес скопирован'),
-      child: const Text('Скопировать адрес'),
-    ),
-    const Text('3. Когда ChatGPT попросит подключиться, войди в Капибару и выбери, что ему разрешить.'),
-    TextButton(
-      onPressed: () =>
-          _openLink('https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'),
-      child: const Text('Справка OpenAI'),
-    ),
-  ];
+  Widget _openInBrowser(BuildContext context, String url, String label) {
+    final style = AppStyle.of(context);
+    return SizedBox(
+      width: double.infinity,
+      child: FilledButton(
+        style: FilledButton.styleFrom(
+          backgroundColor: style.p.accent,
+          foregroundColor: style.p.onAccent,
+          shape: const StadiumBorder(),
+          minimumSize: const Size(0, 48),
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.l,
+            vertical: Space.m,
+          ),
+        ),
+        onPressed: () => _openLink(url),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: style.body(14, color: style.p.onAccent),
+        ),
+      ),
+    );
+  }
+
+  Widget _setupValue(
+    BuildContext context, {
+    required String label,
+    required String value,
+    required Key valueKey,
+    required String copyLabel,
+    required String success,
+  }) {
+    final style = AppStyle.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(Space.m),
+            decoration: BoxDecoration(
+              color: style.p.bg,
+              borderRadius: BorderRadius.circular(Radii.chip),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: style.body(13, color: style.p.muted)),
+                const SizedBox(height: Space.xs),
+                SelectableText(value, key: valueKey, style: style.body(13)),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: () => _copy(context, value, success),
+            child: Text(copyLabel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _claudeManualSetup(BuildContext context, String address) {
+    final body = AppStyle.of(context).body(14);
+    return [
+      _setupHeading(context, '1. Настройки в браузере'),
+      _openInBrowser(context, _claudeSettingsUrl, 'Открыть настройки Claude'),
+      _setupValue(
+        context,
+        label: 'Ссылка на настройки',
+        value: _claudeSettingsUrl,
+        valueKey: const PageStorageKey('my-ai-settings-url:claude'),
+        copyLabel: 'Скопировать ссылку',
+        success: 'Ссылка на настройки Claude скопирована',
+      ),
+      _setupHeading(context, '2. Добавь Капибару'),
+      Text(
+        'Нажми Add → Custom → Web (или Add custom connector). '
+        'Укажи имя «Капибара» и адрес MCP, затем продолжи с OAuth. '
+        'В OAuth client выбери Use your own OAuth client, введи Client ID. Client Secret оставь пустым.',
+        style: body,
+      ),
+      _setupValue(
+        context,
+        label: 'Адрес MCP',
+        value: address,
+        valueKey: const PageStorageKey('my-ai-address:claude'),
+        copyLabel: 'Скопировать адрес',
+        success: 'Адрес скопирован',
+      ),
+      _setupValue(
+        context,
+        label: 'Client ID',
+        value: 'claude',
+        valueKey: const PageStorageKey('my-ai-client-id:claude'),
+        copyLabel: 'Скопировать Client ID',
+        success: 'Client ID скопирован',
+      ),
+      _setupHeading(context, '3. Разреши доступ'),
+      Text(
+        'Нажми Add, затем Connect. В Капибаре выбери, что разрешить Claude.',
+        style: body,
+      ),
+    ];
+  }
+
+  List<Widget> _chatGptManualSetup(BuildContext context, String address) {
+    final style = AppStyle.of(context);
+    final body = style.body(14);
+    return [
+      _setupHeading(context, '1. Настройки в браузере'),
+      _openInBrowser(context, _chatGptPluginsUrl, 'Открыть плагины ChatGPT'),
+      _setupHeading(context, '2. Добавь Капибару'),
+      Text(
+        'Нажми «Добавить» → «Добавить пользовательский сервер MCP». '
+        'Назови плагин «Капибара». Вставь адрес ниже в поле «URL-адрес сервера» '
+        'и выбери OAuth в поле «Аутентификация».',
+        style: body,
+      ),
+      _setupValue(
+        context,
+        label: 'URL-адрес сервера MCP',
+        value: address,
+        valueKey: const PageStorageKey('my-ai-address:chatgpt'),
+        copyLabel: 'Скопировать адрес MCP',
+        success: 'Адрес скопирован',
+      ),
+      _setupHeading(context, '3. Разреши доступ'),
+      Text(
+        'Подтверди предупреждение и нажми «Создать как плагин». '
+        'Войди в Капибару и выбери, что разрешить ChatGPT.',
+        style: body,
+      ),
+      TextButton(
+        onPressed: () => _openLink(
+          'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt',
+        ),
+        child: const Text('Справка OpenAI'),
+      ),
+      ExpansionTile(
+        key: const PageStorageKey('my-ai:chatgpt-browser-fallback'),
+        tilePadding: EdgeInsets.zero,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        title: Text('Если открылось приложение', style: style.body(15, weight: FontWeight.w600)),
+        children: [
+          Text('Открой Safari или другой браузер и вставь эту ссылку в адресную строку.', style: body),
+          _setupValue(
+            context,
+            label: 'Ссылка для браузера',
+            value: _chatGptPluginsUrl,
+            valueKey: const PageStorageKey('my-ai-plugins-url:chatgpt'),
+            copyLabel: 'Скопировать ссылку для браузера',
+            success: 'Ссылка на плагины скопирована',
+          ),
+        ],
+      ),
+    ];
+  }
 }

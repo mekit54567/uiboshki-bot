@@ -215,12 +215,12 @@ void main() {
       final steps = [for (var i = 1; i <= 3; i++) find.textContaining(RegExp('^$i[.] '))];
       expect(t.getTopLeft(steps[0]).dy, lessThan(t.getTopLeft(steps[1]).dy));
       expect(t.getTopLeft(steps[1]).dy, lessThan(t.getTopLeft(steps[2]).dy));
-      final settings = find.widgetWithText(TextButton, 'Открыть настройки Claude');
+      final settings = find.widgetWithText(FilledButton, 'Открыть настройки Claude');
       await t.ensureVisible(settings);
       await settle(t);
       await t.tap(settings.hitTestable());
       await settle(t);
-      expect(launched, ['https://claude.ai/plugins']);
+      expect(launched, ['https://claude.ai/customize/connectors#no_universal_links']);
       for (final (action, message) in [
         ('Скопировать адрес', 'Адрес скопирован'),
         ('Скопировать Client ID', 'Client ID скопирован'),
