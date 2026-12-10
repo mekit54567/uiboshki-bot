@@ -176,6 +176,14 @@ def assert_consent_layout(page, provider_name):
         const bounds = el.getBoundingClientRect();
         return lines.length === 1 && lines[0].left >= bounds.left - 1 && lines[0].right <= bounds.right + 1;
     }"""), "Название сервиса должно целиком помещаться на одной строке"
+    if provider_name == "ChatGPT":
+        help_link = page.get_by_role("link", name="О разрешениях ChatGPT", exact=True)
+        assert help_link.evaluate("""el => {
+            const range = document.createRange();
+            range.setStart(el.firstChild, 0);
+            range.setEnd(el.firstChild, 'О разрешениях'.length);
+            return range.getClientRects().length === 1;
+        }"""), "Предлог «О» должен оставаться рядом со словом «разрешениях»"
     for label in page.locator(".my-ai-rights label").all():
         assert label.evaluate("""label => {
             const input = label.querySelector("input").getBoundingClientRect();

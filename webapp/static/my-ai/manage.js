@@ -156,7 +156,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       add("p", `Права можно отозвать в разделе «Подключение AI-агента». Открой «Ещё» → «Подключить AI-агента», выбери ${provider.name} и нажми «Отозвать подключение». Чтобы добавить права, повтори подключение из сервиса.`);
       if (provider.id === "chatgpt") {
         const note = add("p", "С настройкой «Разрешить чтение данных» ChatGPT читает без вопросов и спрашивает перед изменениями. «Разрешить все действия» убирает эти запросы. Доступ к Капибаре задают флажки выше. ");
-        link("О разрешениях ChatGPT", "https://help.openai.com/en/articles/20001495-managing-app-permissions-in-chatgpt", note);
+        link("О\u00a0разрешениях ChatGPT", "https://help.openai.com/en/articles/20001495-managing-app-permissions-in-chatgpt", note);
       }
       if (pilot?.tag && choices.some(box => box.value === "submit.write")) {
         add("p", "Только для задания №" + pilot.cmid + ". Каждый файл ты подтверждаешь в Капибаре перед сдачей.");
