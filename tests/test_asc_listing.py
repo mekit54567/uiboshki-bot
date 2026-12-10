@@ -559,3 +559,75 @@ def test_replacement_does_not_cancel_when_review_item_changes_during_preflight(r
     routes[path] = [original, {"data": [*original["data"], {"id": "added"}]}]
     assert asc_listing.main(options) == 1
     assert all(key[0] == "GET" for key, _ in requests)
+
+
+LEGACY_LOOKUP = ("GET", "/v1/appStoreVersions/version/appStoreVersionSubmission")
+LEGACY_LINK = ("GET", "/v1/appStoreVersions/version/relationships/appStoreVersionSubmission")
+LEGACY_REMOVE = ("DELETE", "/v1/appStoreVersionSubmissions/legacy-id")
+
+
+@pytest.fixture
+def legacy_replacement(replacement):
+    options, routes, requests, version, review, link = replacement
+    version["appVersionState"] = "PENDING_DEVELOPER_RELEASE"
+    review["state"] = "COMPLETE"
+    items = routes[("GET", "/v1/reviewSubmissions/old-review/items")]["data"]
+    items[0]["attributes"] = {"state": "APPROVED"}
+    legacy = {"data": {
+        "type": "appStoreVersionSubmissions", "id": "legacy-id",
+    }}
+
+    def remove(_):
+        version["appVersionState"] = "DEVELOPER_REJECTED"
+        return httpx.Response(204)
+
+    routes[LEGACY_LOOKUP] = legacy
+    routes[LEGACY_LINK] = {"data": dict(legacy["data"])}
+    routes[LEGACY_REMOVE] = remove
+    return options + ["--legacy-version-submission-id", "legacy-id"], routes, requests, version, link, legacy
+
+
+def test_legacy_replacement_dry_run_checks_relation_without_writing(legacy_replacement, capsys):
+    options, _, requests, *_ = legacy_replacement
+    assert asc_listing.main(options + ["--dry-run"]) == 0
+    assert all(key[0] == "GET" for key, _ in requests)
+    assert "будет снята заявка версии legacy-id" in capsys.readouterr().out
+
+
+def test_legacy_replacement_removes_only_exact_relation_and_resubmits(legacy_replacement):
+    options, _, requests, version, link, _ = legacy_replacement
+    assert asc_listing.main(options) == 0
+    writes = [key for key, _ in requests if key[0] != "GET"]
+    assert writes[0] == LEGACY_REMOVE
+    assert ("PATCH", "/v1/reviewSubmissions/old-review") not in writes
+    assert writes[-1] == ("PATCH", "/v1/reviewSubmissions/new-review")
+    assert [key for key, _ in requests].count(LEGACY_LOOKUP) == 2
+    assert [key for key, _ in requests].count(LEGACY_LINK) == 2
+    assert version["releaseType"] == "MANUAL"
+    assert link["id"] == "build"
+
+
+@pytest.mark.parametrize("problem", ["missing", "wrong-link", "wrong-id", "changed-id", "changed-deploy"])
+def test_legacy_replacement_stops_when_identity_or_deploy_is_unconfirmed(legacy_replacement, problem):
+    options, routes, requests, *_, legacy = legacy_replacement
+    if problem == "missing":
+        routes[LEGACY_LOOKUP] = httpx.Response(404)
+    elif problem == "wrong-link":
+        routes[LEGACY_LINK]["data"]["id"] = "other-submission"
+    elif problem == "wrong-id":
+        legacy["data"]["id"] = "other-submission"
+        routes[LEGACY_LINK]["data"]["id"] = "other-submission"
+    elif problem == "changed-id":
+        routes[LEGACY_LOOKUP] = [legacy, {"data": {**legacy["data"], "id": "other-submission"}}]
+    else:
+        asc_listing.require_deploy.side_effect = [None, None, asc_listing.AscError("сервер обновился")]
+    assert asc_listing.main(options) == 1
+    assert all(key[0] == "GET" for key, _ in requests)
+
+
+def test_legacy_replacement_does_not_try_another_write_after_apple_rejection(legacy_replacement, capsys):
+    options, routes, requests, *_ = legacy_replacement
+    routes[LEGACY_REMOVE] = httpx.Response(404, text="fixture review contents")
+    assert asc_listing.main(options) == 1
+    assert [key for key, _ in requests if key[0] != "GET"] == [LEGACY_REMOVE]
+    assert "fixture review contents" not in capsys.readouterr().err

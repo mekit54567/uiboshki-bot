@@ -75,7 +75,7 @@ class Asc:
         if missing_ok and r.status_code == 404:
             return {"data": None}
         if r.status_code >= 300:
-            if "/appStoreReviewDetail" in path or "/reviewSubmission" in path:
+            if any(part in path for part in ("/appStoreReviewDetail", "/reviewSubmission", "appStoreVersionSubmission")):
                 # App Store Connect can include submitted data in its error detail.
                 raise AscError(f"{method} App Review Information → {r.status_code}")
             raise AscError(f"{method} {path} → {r.status_code}: {r.text[:600]}")
@@ -397,7 +397,7 @@ def manual_version_state(version: dict) -> str:
     return attrs.get("appVersionState") or attrs.get("appStoreState") or "UNKNOWN"
 
 
-def replacement_submission(asc: Asc, app_id: str, version_id: str, version_state: str) -> tuple[str, str]:
+def replacement_submission(asc: Asc, app_id: str, version_id: str, version_state: str) -> tuple[str, str, str, str | None]:
     states = "WAITING_FOR_REVIEW,IN_REVIEW,CANCELING"
     if version_state in {"PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE"}:
         states += ",COMPLETE"
@@ -421,10 +421,24 @@ def replacement_submission(asc: Asc, app_id: str, version_id: str, version_state
             continue
         if len(items) != 1:
             raise AscError("в заявке App Review есть другие материалы; отмена остановлена")
-        matching.append((submission["id"], state))
+        item = items[0]
+        matching.append((submission["id"], state, item["id"], item.get("attributes", {}).get("state")))
     if len(matching) != 1:
         raise AscError("не найдена единственная заявка App Review для проверенной версии")
     return matching[0]
+
+
+def legacy_version_submission(asc: Asc, version_id: str) -> str:
+    version_path = f"/v1/appStoreVersions/{version_id}"
+    response = asc.call("GET", f"{version_path}/appStoreVersionSubmission", missing_ok=True)
+    record = response.get("data") or {}
+    submission_id = record.get("id")
+    linkage = asc.call("GET", f"{version_path}/relationships/appStoreVersionSubmission", missing_ok=True).get("data")
+    if (record.get("type") != "appStoreVersionSubmissions" or not isinstance(submission_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", submission_id)
+            or linkage != {"type": "appStoreVersionSubmissions", "id": submission_id}):
+        raise AscError("Apple не подтвердила прежнюю заявку для этой версии через appStoreVersionSubmission")
+    return submission_id
 
 
 def wait_for_editable_version(asc: Asc, version_id: str) -> None:
@@ -441,7 +455,8 @@ def wait_for_editable_version(asc: Asc, version_id: str) -> None:
 
 
 def replace_review_build(asc: Asc, app_id: str, version: dict, old_build_id: str, new_build_id: str,
-                         group: dict, expected_deploy_sha: str | None, text: str) -> None:
+                         group: dict, expected_deploy_sha: str | None, text: str, *,
+                         legacy_submission_id: str | None = None) -> None:
     version_id = version["id"]
     state = manual_version_state(version)
     linked = attached_build(asc, version_id)
@@ -449,6 +464,8 @@ def replace_review_build(asc: Asc, app_id: str, version: dict, old_build_id: str
         raise AscError("к версии привязана другая сборка или сборка отсутствует")
     if state not in REPLACEMENT_LOCKED_STATES | REPLACEMENT_EDITABLE_STATES:
         raise AscError(f"замена сборки недоступна в состоянии версии {state}")
+    if legacy_submission_id and (state != "PENDING_DEVELOPER_RELEASE" or linked != old_build_id):
+        raise AscError("прежний API применим только к одобренной прежней сборке с ручным выпуском")
     if needs_review_details(review_details(asc, version_id)):
         raise AscError("контакты и демо-вход для App Review отсутствуют")
     group_id = group["id"]
@@ -461,18 +478,31 @@ def replace_review_build(asc: Asc, app_id: str, version: dict, old_build_id: str
         print(f"новая сборка уже в заявке App Review ({state}). Выпуск остаётся ручным")
         return
     if state in REPLACEMENT_LOCKED_STATES:
-        review_id, review_state = replacement_submission(asc, app_id, version_id, state)
+        review = replacement_submission(asc, app_id, version_id, state)
+        review_id, review_state, _, item_state = review
+        if legacy_submission_id:
+            if review_state != "COMPLETE" or item_state not in {"ACCEPTED", "APPROVED"}:
+                raise AscError("нужен единственный одобренный элемент завершённой заявки App Review")
+            if legacy_version_submission(asc, version_id) != legacy_submission_id:
+                raise AscError("идентификатор прежней заявки не совпадает с текущей связью в App Store Connect")
         if asc.dry:
             print(f"[dry-run] проверена заявка {review_id}: {review_state}")
+            if legacy_submission_id:
+                print(f"[dry-run] будет снята заявка версии {legacy_submission_id} через appStoreVersionSubmissions")
         else:
             assert expected_deploy_sha is not None
             require_deploy(expected_deploy_sha)
             current = asc.call("GET", f"/v1/appStoreVersions/{version_id}")["data"]
             if manual_version_state(current) != state or attached_build(asc, version_id) != old_build_id:
                 raise AscError("версия или её сборка изменилась во время проверки App Review")
-            if replacement_submission(asc, app_id, version_id, state) != (review_id, review_state):
+            if replacement_submission(asc, app_id, version_id, state) != review:
                 raise AscError("заявка App Review изменилась во время проверки")
-            if review_state != "CANCELING":
+            if legacy_submission_id:
+                if legacy_version_submission(asc, version_id) != legacy_submission_id:
+                    raise AscError("связь прежней заявки изменилась перед снятием версии")
+                require_deploy(expected_deploy_sha)
+                asc.call("DELETE", f"/v1/appStoreVersionSubmissions/{legacy_submission_id}")
+            elif review_state != "CANCELING":
                 asc.call("PATCH", f"/v1/reviewSubmissions/{review_id}", json={"data": {
                     "type": "reviewSubmissions", "id": review_id, "attributes": {"canceled": True},
                 }})
@@ -538,12 +568,16 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--screens", required=True, type=Path)
     ap.add_argument("--build-number")
     ap.add_argument("--replace-build-number", help="номер прежней сборки для её замены")
+    ap.add_argument("--legacy-version-submission-id", help="проверенный ID заявки версии при отказе нового API")
     ap.add_argument("--beta-group-id", help="ID внутренней группы TestFlight или auto")
     ap.add_argument("--submit-for-review", action="store_true")
     ap.add_argument("--expected-deploy-sha", type=str.lower)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     distribution = a.beta_group_id or a.submit_for_review
+    if a.legacy_version_submission_id and (not a.replace_build_number
+                                           or not re.fullmatch(r"[A-Za-z0-9_-]+", a.legacy_version_submission_id)):
+        ap.error("для снятия прежним API нужен --replace-build-number и проверенный ID заявки версии")
     if a.replace_build_number and (not a.submit_for_review or not a.build_number
                                    or not re.fullmatch(r"[1-9][0-9]*", a.replace_build_number)
                                    or not re.fullmatch(r"[1-9][0-9]*", a.build_number)
@@ -578,7 +612,8 @@ def main(argv: list[str]) -> int:
             if old_build_id == build_id:
                 raise AscError("App Store Connect вернул одну сборку для обоих номеров")
             group = internal_group(asc, app_id, a.beta_group_id or "auto")
-            replace_review_build(asc, app_id, version, old_build_id, build_id, group, a.expected_deploy_sha, text)
+            replace_review_build(asc, app_id, version, old_build_id, build_id, group, a.expected_deploy_sha, text,
+                                 legacy_submission_id=a.legacy_version_submission_id)
             return 0
         group = internal_group(asc, app_id, a.beta_group_id) if a.beta_group_id else None
         already_submitted = False
