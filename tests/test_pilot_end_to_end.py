@@ -57,6 +57,7 @@ class Moodle:
         self.mutations = []
         self.existing_text = False
         self.incomplete_draft = False
+        self.edit_status = 200
         self.edit = EDIT_PAGE.replace("https://online-edu.mirea.ru", MOODLE)
 
     def assignment(self):
@@ -108,7 +109,7 @@ class Moodle:
         if method == "GET" and path == "/mod/assign/view.php":
             assert query["id"] == str(CMID)
             if query.get("action") == "editsubmission":
-                return httpx.Response(200, text=self.edit)
+                return httpx.Response(self.edit_status, text=self.edit)
             assert not query.get("action")
             return httpx.Response(200, text=self.assignment())
         if method == "POST" and path == "/repository/repository_ajax.php" and query.get("action") == "upload":
@@ -466,7 +467,8 @@ def test_prepare_upload_retry_updates_receipt(browser_pilot):
 @pytest.mark.parametrize("theme", ["light"])
 @pytest.mark.parametrize(("case", "ext"), [
     ("zip", "zip"), ("tar", "tar"), ("docx", "docx"), ("changed", "docx"), ("changed_missing", "zip"),
-    ("missing_form", "zip"), ("missing_metadata", "zip"), ("empty", "docx"), ("star", "docx"), ("list_star", "docx"),
+    ("missing_form", "zip"), ("forbidden_form", "zip"), ("missing_metadata", "zip"),
+    ("empty", "docx"), ("star", "docx"), ("list_star", "docx"),
     ("mixed", "zip"), ("conflict", "zip"), ("wrong_target", "zip"), ("lost_ack", "zip"),
     ("label_only", "zip"), ("partial_label_only", "zip"), ("partial_conflict", "zip"),
     ("archive_weak_label", "zip"), ("archive_weak_label", "tar"), ("archive_weak_label", "docx"),
@@ -502,15 +504,20 @@ def test_archive_format_through_pilot(browser_pilot, case, ext, monkeypatch):
         "partial_conflict": label(archive_formats, partial.replace(".zip", ".pdf")),
         "archive_weak_label": label(archive_formats, partial),
     }.get(case, archive_formats)
+    if case == "forbidden_form":
+        moodle.edit_status = 403
     name = "synthetic-answer." + ext
     args = {"cmid": CMID, "name": name, "operation_id": str(uuid4())}
     result = rpc(client, token, "tools/call", {"name": "prepare_upload", "arguments": args}).json()["result"]
     bad_format = "Формат файла не подходит. Допустимые форматы: .zip, .tar."
     unavailable = "Не удалось проверить допустимые форматы этого задания в СДО."
-    if case in ("docx", "missing_form", "missing_metadata", "mixed", "conflict", "wrong_target",
+    if case in ("docx", "missing_form", "forbidden_form", "missing_metadata", "mixed", "conflict", "wrong_target",
                 "partial_label_only", "partial_conflict") or (
             case == "archive_weak_label" and ext == "docx"):
-        reason = bad_format if ext == "docx" else unavailable
+        reason = {
+            "missing_form": "В СДО сейчас нет формы прикрепления файла для этого задания. Проверь его карточку.",
+            "forbidden_form": "СДО не разрешила прикрепить файл. Проверь личный вход и срок сдачи в карточке задания.",
+        }.get(case, bad_format if ext == "docx" else unavailable)
         assert result["isError"] and result["content"] == [{"type": "text", "text": reason}]
         assert "structuredContent" not in result
         assert call(client, token, "operation_status", operation_id=args["operation_id"])["state"] == "rejected"
