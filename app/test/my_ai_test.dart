@@ -65,18 +65,17 @@ void main() {
     await settle(t);
     final chatgpt = find.text('ChatGPT');
     final claude = find.text('Claude');
-    final intro = find.textContaining('Ты выбираешь, что ему доступно.');
-    final hint = find.textContaining('По умолчанию отмечено только чтение этих данных');
+    final intro = find.text('Подключи свой ИИ, чтобы спрашивать про расписание, дедлайны и баллы.');
+    final hint = find.textContaining('При подключении уже отмечено чтение этих данных.');
     expect(intro, findsOneWidget);
     expect(hint, findsOneWidget);
     expect(t.widget<Text>(intro).style?.fontSize, 16);
     expect(t.widget<Text>(hint).style?.fontSize, 14);
     expect(t.getBottomLeft(intro).dy, lessThan(t.getTopLeft(hint).dy));
-    expect(find.textContaining('Чтение файлов и сдачу работ выбираешь отдельно'), findsOneWidget);
-    expect(find.textContaining('Сдача доступна, если её включили для сервиса.'), findsOneWidget);
-    final otherModels = find.text('Тестируем доступ к другим моделям');
+    expect(find.textContaining('Файлы разрешаешь отдельно.'), findsOneWidget);
+    expect(find.textContaining('Сдачу работ можно разрешить, если её включили для сервиса.'), findsOneWidget);
     expect(t.getTopLeft(chatgpt).dy, lessThan(t.getTopLeft(claude).dy));
-    expect(t.getTopLeft(claude).dy, lessThan(t.getTopLeft(otherModels).dy));
+    expect(find.text('Тестируем доступ к другим моделям'), findsNothing);
     expect(find.text('Проверяем подключение'), findsOneWidget);
     expect(find.ancestor(of: claude, matching: find.byType(ExpansionTile)), findsNothing);
     expect(find.text('Выданный доступ'), findsNothing);
@@ -105,9 +104,9 @@ void main() {
     );
     await t.pumpWidget(screen(api));
     await settle(t);
-    await t.tap(find.text('ChatGPT').hitTestable());
-    await settle(t);
-    expect(find.text('Подключение ещё не открыто для этого аккаунта.'), findsOneWidget);
+    expect(find.text('Для этого аккаунта подключение пока недоступно.'), findsOneWidget);
+    expect(find.text('Доступ пока закрыт'), findsNWidgets(2));
+    expect(find.byType(ExpansionTile), findsNothing);
     expect(find.text('Скопировать адрес'), findsNothing);
     expect(find.text('Открыть плагины ChatGPT'), findsNothing);
     expect(find.text('Подключить'), findsNothing);
@@ -159,6 +158,35 @@ void main() {
     expect(find.text('Отозвать подключение'), findsOneWidget);
   });
 
+  testWidgets('сохранённое подключение доступно для управления при закрытом доступе', (t) async {
+    phone(t);
+    final api = fakeApi(
+      overrides: {
+        'GET /api/my-ai': {
+          'account': 'Студент',
+          'eligible': false,
+          'mcp_url': 'https://example.test/mcp',
+          'clients': [
+            {'id': 'chatgpt', 'name': 'ChatGPT', 'manual': true, 'url': 'https://example.test/connect'},
+          ],
+          'connections': [
+            {'client': 'chatgpt', 'scopes': 'study.read submit.write'},
+          ],
+          'history': [],
+        },
+      },
+    );
+    await t.pumpWidget(screen(api));
+    await settle(t);
+    await t.tap(find.text('ChatGPT').hitTestable());
+    await settle(t);
+    expect(find.text('Подключено'), findsOneWidget);
+    expect(find.text('Отключить: Сдача работ').hitTestable(), findsOneWidget);
+    expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    expect(find.text('Как подключить ещё раз'), findsNothing);
+  });
+
   for (final palette in [Palette.paper, Palette.night]) {
     testWidgets('узкий экран и крупный текст: шаги ChatGPT, тема ${palette.dark}', (t) async {
       await loadFonts();
@@ -200,8 +228,14 @@ void main() {
         expect(t.getTopLeft(instruction).dx, greaterThanOrEqualTo(0));
         expect(t.getTopRight(instruction).dx, lessThanOrEqualTo(320));
       }
+      final primary = find.widgetWithText(FilledButton, 'Открыть плагины ChatGPT');
+      expect(find.byType(FilledButton), findsOneWidget);
+      await t.ensureVisible(primary);
+      await t.pumpAndSettle();
+      expect(primary.hitTestable(), findsOneWidget);
+      expect(t.getSize(primary).height, greaterThanOrEqualTo(48));
+      expect(t.getTopRight(primary).dx, lessThanOrEqualTo(320));
       for (final action in [
-        'Открыть плагины ChatGPT',
         'Скопировать ссылку на плагины',
         'Скопировать адрес',
         'Справка OpenAI',
@@ -270,13 +304,14 @@ void main() {
       await settle(t);
       await t.tap(claude.hitTestable());
       await settle(t);
-      for (final label in [
-        'Открыть настройки Claude',
-        'Скопировать ссылку',
-        'Скопировать адрес',
-        'Скопировать Client ID',
+      expect(find.byType(FilledButton), findsOneWidget);
+      for (final (type, label) in [
+        (FilledButton, 'Открыть настройки Claude'),
+        (TextButton, 'Скопировать ссылку'),
+        (TextButton, 'Скопировать адрес'),
+        (TextButton, 'Скопировать Client ID'),
       ]) {
-        final button = find.widgetWithText(TextButton, label);
+        final button = find.widgetWithText(type, label);
         await t.ensureVisible(button);
         await settle(t);
         expect(button.hitTestable(), findsOneWidget);
@@ -290,6 +325,7 @@ void main() {
       expect(launches.single.arguments, containsPair('url', settingsUrl));
       expect(launches.single.arguments, containsPair('useSafariVC', false));
       expect(copied, [settingsUrl, mcpUrl, 'claude']);
+      expect(find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == settingsUrl), findsOneWidget);
       expect(find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'claude'), findsOneWidget);
       expect(
         find.byWidgetPredicate((widget) => widget is SelectableText && widget.data == 'https://example.test/mcp'),
@@ -398,7 +434,7 @@ void main() {
     expect(find.text('Отключить: Сдача работ').hitTestable(), findsOneWidget);
     expect(find.text('Отозвать подключение').hitTestable(), findsOneWidget);
     final reconnect = find.text('Как подключить ещё раз');
-    final setup = find.text('Открыть плагины ChatGPT');
+    final setup = find.widgetWithText(FilledButton, 'Открыть плагины ChatGPT');
     expect(reconnect.hitTestable(), findsOneWidget);
     expect(setup, findsNothing);
     expect(find.text('Справка OpenAI'), findsNothing);
