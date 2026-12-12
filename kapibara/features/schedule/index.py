@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from kapibara.core.config import TIMEZONE
+from kapibara.core.config import MIREA_SCHEDULE_API, TIMEZONE
 from database import _conn
 from kapibara.core.errors import NETWORK, aside
 
@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 
 MIRROR = "https://english.mirea.ru/schedule/api"
 
-TYPES = (1, 2, 3)            # группа, преподаватель, аудитория (как в API МИРЭА)
+TARGET_GROUP = 1
+TYPES = (TARGET_GROUP, 2, 3)  # группа, преподаватель, аудитория (как в API МИРЭА)
 STOP_AFTER_MISSES = 300      # столько 404 подряд — дальше id этого типа нет
 GROUP_MAX_AGE_YEARS = 6      # группы старше (по году в названии "УИБО-03-24") в поиске не показываем
 CONCURRENCY = 4
@@ -117,15 +118,13 @@ async def _save(rows: list[tuple[int, int, str]], *, official_groups_at: str | N
 
 async def _official_groups(client: httpx.AsyncClient, years: range) -> list[tuple[int, int, str]]:
     """Загрузить группы по году набора без предположений о диапазоне id."""
-    from kapibara.features.schedule.mirea_api import BASE, TARGET_GROUP
-
     groups: dict[int, str] = {}
     for year in years:
         suffix = f"-{year % 100:02d}"
         params: dict[str, int | str] = {"limit": GROUP_PAGE_SIZE, "match": suffix}
         tokens: set[str] = set()
         for _ in range(GROUP_MAX_PAGES_PER_YEAR):
-            response = await client.get(f"{BASE}/search", params=params)
+            response = await client.get(f"{MIREA_SCHEDULE_API}/search", params=params)
             response.raise_for_status()
             page = response.json()
             if not isinstance(page, dict) or not isinstance(page.get("data"), list):

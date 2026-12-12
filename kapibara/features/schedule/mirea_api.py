@@ -33,9 +33,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+from kapibara.core.config import MIREA_SCHEDULE_API as BASE  # noqa: E402
 from kapibara.core.errors import NETWORK, aside  # noqa: E402
-
-BASE = "https://schedule-of.mirea.ru/schedule/api"
 
 TARGET_GROUP   = 1
 TARGET_TEACHER = 2

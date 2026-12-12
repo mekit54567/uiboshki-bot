@@ -20,6 +20,7 @@ AI_SPARE_MODEL = os.getenv("AI_SPARE_MODEL", "inclusionai/ling-3.0-flash-vl") if
 # переменной).
 AI_MAIN = os.getenv("AI_MAIN", "all").strip().lower()
 ICAL_URL      = os.getenv("ICAL_URL", "https://english.mirea.ru/schedule/api/ical/1/4928")
+MIREA_SCHEDULE_API = "https://schedule-of.mirea.ru/schedule/api"
 
 # ─── БД ───────────────────────────────────────────────────────────────────────
 DATABASE_PATH = os.getenv("DATABASE_PATH", "mirea_bot.db")
