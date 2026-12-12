@@ -67,6 +67,82 @@ async def test_build_index_stops_after_misses_and_search_works(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_official_group_refresh_enables_search_and_selection(db, monkeypatch):
+    import webapp.server as server
+
+    year = datetime.now(TZ).year
+    suffix = f"-{year % 100:02d}"
+    name = f"БСБО-22{suffix}"
+    group_id = 7689443
+    group = {"scheduleTarget": 1, "id": group_id, "fullTitle": name}
+    requests = []
+
+    def handler(request):
+        match = request.url.params["match"]
+        token = request.url.params.get("pageToken")
+        requests.append((match, token))
+        assert request.url.params["limit"] == "100"
+        if match != suffix:
+            return httpx.Response(200, json={"data": []})
+        if token is None:
+            unrelated = [
+                {"scheduleTarget": 3, "id": group_id, "fullTitle": name},
+                {"scheduleTarget": 1, "id": 800001, "fullTitle": "БСБО-22-99"},
+            ]
+            return httpx.Response(200, json={"data": unrelated, "nextPageToken": "second"})
+        assert token == "second"
+        return httpx.Response(200, json={"data": [group], "nextPageToken": None})
+
+    await schedule_index._set_state("built_at", str(int(datetime.now().timestamp())))
+    await schedule_index._save([(2, 100, "Блеко В. В."), (1, 4928, "УИБО-03-24")])
+    official = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(schedule_index.httpx, "AsyncClient", lambda **kw: official)
+    monkeypatch.setattr(schedule_index, "GROUP_PAGE_PAUSE", 0)
+    await schedule_index.ensure_fresh()
+    await schedule_index.ensure_fresh()
+
+    assert requests == [(f"-{y % 100:02d}", None) for y in range(year - 6, year + 1)] + [(suffix, "second")]
+    assert await schedule_index._get_state("official_groups_at")
+    assert await schedule_index.get_title(3, group_id) is None
+    assert await schedule_index.get_title(1, 800001) is None
+    assert await schedule_index.get_title(1, 4928) == "УИБО-03-24"
+    assert await schedule_index.get_title(2, 100) == "Блеко В. В."
+
+    client = TestClient(server.app)
+    headers = {"X-Telegram-Init-Data": _make_init_data()}
+    picked = {"id": group_id, "name": name}
+    assert client.get("/api/v1/groups/search", params={"q": "БСБО-22"}, headers=headers).json() == {"items": [picked]}
+    assert client.get("/api/guest/search", params={"q": name, "type": 1}).json()["items"] == [
+        {"id": group_id, "title": name, "type": 1}
+    ]
+    selected = client.post("/api/v1/me/group", json={"id": group_id}, headers=headers)
+    assert selected.json() == {"group": {**picked, "own": False}}
+    assert client.get("/api/v1/me", headers=headers).json()["group"] == selected.json()["group"]
+
+
+@pytest.mark.parametrize("broken_page", ["repeat", "timeout"])
+@pytest.mark.asyncio
+async def test_unfinished_official_group_refresh_keeps_catalog(db, monkeypatch, broken_page):
+    def handler(request):
+        if request.url.params.get("pageToken") and broken_page == "timeout":
+            raise httpx.ReadTimeout("страница недоступна")
+        return httpx.Response(200, json={"data": [{"scheduleTarget": 1, "id": 7689443,
+                                                   "fullTitle": f"БСБО-22{request.url.params['match']}"}],
+                                         "nextPageToken": "second"})
+
+    await schedule_index._set_state("built_at", str(int(datetime.now().timestamp())))
+    await schedule_index._save([(1, 4928, "УИБО-03-24")], official_groups_at="1")
+    official = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(schedule_index.httpx, "AsyncClient", lambda **kw: official)
+    monkeypatch.setattr(schedule_index, "GROUP_PAGE_PAUSE", 0)
+    await schedule_index.ensure_fresh()
+
+    assert await schedule_index.get_title(1, 4928) == "УИБО-03-24"
+    assert await schedule_index.get_title(1, 7689443) is None
+    assert await schedule_index._get_state("official_groups_at") == "1"
+
+
+@pytest.mark.asyncio
 async def test_interrupted_scan_resumes_where_it_stopped(db, monkeypatch):
     monkeypatch.setattr(schedule_index, "STOP_AFTER_MISSES", 20)
     monkeypatch.setattr(schedule_index.asyncio, "sleep", _no_sleep)

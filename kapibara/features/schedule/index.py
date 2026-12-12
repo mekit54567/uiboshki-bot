@@ -13,8 +13,9 @@ mirea_schedule_api.py) из-за рубежа не отвечает — ни с 
 файла (Range + обрыв потока после заголовка), и складываем имена в SQLite.
 Поиск дальше — мгновенный LIKE по своей таблице. Обход вежливый (несколько
 запросов одновременно), продолжается с места остановки после перезапуска
-бота (прогресс в schedule_index_state) и повторяется раз в месяц — новые
-группы и преподаватели появляются в конце диапазона id.
+бота (прогресс в schedule_index_state) и повторяется раз в месяц. Группы
+активных лет также обновляем через официальный поиск с пагинацией. У новых
+групп появились разрежённые семизначные id, до которых обход не доходит.
 """
 
 import asyncio
@@ -26,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from kapibara.core.config import TIMEZONE
+from kapibara.core.config import MIREA_SCHEDULE_API, TIMEZONE
 from database import _conn
 from kapibara.core.errors import NETWORK, aside
 
@@ -34,14 +35,20 @@ logger = logging.getLogger(__name__)
 
 MIRROR = "https://english.mirea.ru/schedule/api"
 
-TYPES = (1, 2, 3)            # группа, преподаватель, аудитория (как в API МИРЭА)
+TARGET_GROUP = 1
+TYPES = (TARGET_GROUP, 2, 3)  # группа, преподаватель, аудитория (как в API МИРЭА)
 STOP_AFTER_MISSES = 300      # столько 404 подряд — дальше id этого типа нет
 GROUP_MAX_AGE_YEARS = 6      # группы старше (по году в названии "УИБО-03-24") в поиске не показываем
 CONCURRENCY = 4
 REFRESH_DAYS = 30
+GROUP_REFRESH_DAYS = 7
+GROUP_PAGE_SIZE = 100
+GROUP_MAX_PAGES_PER_YEAR = 30
+GROUP_PAGE_PAUSE = 0.1
 
 _NAME_RE = re.compile(rb"X-WR-CALNAME:([^\r\n]+)")
 _build_lock = asyncio.Lock()
+_group_refresh_lock = asyncio.Lock()
 
 
 def _norm(text: str) -> str:
@@ -94,7 +101,7 @@ async def fetch_title(client: httpx.AsyncClient, target_type: int, target_id: in
     return m.group(1).decode("utf-8", "replace").strip() if m else None
 
 
-async def _save(rows: list[tuple[int, int, str]]):
+async def _save(rows: list[tuple[int, int, str]], *, official_groups_at: str | None = None):
     if not rows:
         return
     async with _conn.connect() as db:
@@ -103,7 +110,59 @@ async def _save(rows: list[tuple[int, int, str]]):
             "INSERT OR REPLACE INTO schedule_targets (type, id, title, title_lc) VALUES (?, ?, ?, ?)",
             [(t, i, title, _norm(title)) for t, i, title in rows],
         )
+        if official_groups_at is not None:
+            await db.execute("INSERT OR REPLACE INTO schedule_index_state (key, value) VALUES (?, ?)",
+                             ("official_groups_at", official_groups_at))
         await db.commit()
+
+
+async def _official_groups(client: httpx.AsyncClient, years: range) -> list[tuple[int, int, str]]:
+    """Загрузить группы по году набора без предположений о диапазоне id."""
+    groups: dict[int, str] = {}
+    for year in years:
+        suffix = f"-{year % 100:02d}"
+        params: dict[str, int | str] = {"limit": GROUP_PAGE_SIZE, "match": suffix}
+        tokens: set[str] = set()
+        for _ in range(GROUP_MAX_PAGES_PER_YEAR):
+            response = await client.get(f"{MIREA_SCHEDULE_API}/search", params=params)
+            response.raise_for_status()
+            page = response.json()
+            if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+                raise ValueError(f"Неожиданный ответ поиска групп МИРЭА за {year}")
+            for item in page["data"]:
+                if item.get("scheduleTarget") != TARGET_GROUP:
+                    continue
+                title = item["fullTitle"].strip()
+                group_id = item["id"]
+                if title.endswith(suffix) and type(group_id) is int and group_id > 0:
+                    groups[group_id] = title
+            await asyncio.sleep(GROUP_PAGE_PAUSE)
+            token = page.get("nextPageToken")
+            if token is None or token == "":
+                break
+            if not isinstance(token, str) or token in tokens:
+                raise ValueError(f"Некорректная пагинация поиска групп МИРЭА за {year}")
+            tokens.add(token)
+            params["pageToken"] = token
+        else:
+            raise ValueError(f"Превышено число страниц поиска групп МИРЭА за {year}")
+    if not groups:
+        raise ValueError("Официальный поиск МИРЭА не вернул ни одной группы")
+    return [(TARGET_GROUP, group_id, title) for group_id, title in groups.items()]
+
+
+async def _refresh_official_groups():
+    if _group_refresh_lock.locked():
+        return
+    async with _group_refresh_lock:
+        refreshed_at = await _get_state("official_groups_at")
+        if refreshed_at and time.time() - int(refreshed_at) < GROUP_REFRESH_DAYS * 86400:
+            return
+        year = datetime.now(ZoneInfo(TIMEZONE)).year
+        async with httpx.AsyncClient(timeout=10) as client:
+            rows = await _official_groups(client, range(year - GROUP_MAX_AGE_YEARS, year + 1))
+        await _save(rows, official_groups_at=str(int(time.time())))
+        logger.info("schedule_index: обновлены группы МИРЭА, %s записей", len(rows))
 
 
 async def _scan_type(client: httpx.AsyncClient, target_type: int):
@@ -162,6 +221,8 @@ async def build_index(client: httpx.AsyncClient | None = None):
 async def ensure_fresh():
     """Для фоновой задачи: достроить прерванный обход или обновить раз в месяц.
     Ошибки только в лог — бот и поиск по уже собранному работают дальше."""
+    with aside(logger, "schedule_index: не обновились группы МИРЭА", expected=(ValueError,)):
+        await _refresh_official_groups()
     with aside(logger, "schedule_index: обход прервался, продолжу позже"):
         built_at = await _get_state("built_at")
         if built_at and time.time() - int(built_at) > REFRESH_DAYS * 86400:
