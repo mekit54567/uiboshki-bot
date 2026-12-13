@@ -2,6 +2,7 @@
 import httpx
 import pytest
 
+from kapibara.features.schedule.parser import get_group_subjects as real_group_subjects
 from kapibara.features.sdo import gradebook
 from kapibara.features.sdo import grades as sdo_grades
 
@@ -97,7 +98,7 @@ async def test_webapp_grades(db, monkeypatch):
     monkeypatch.setattr(server.deps, "BOT_TOKEN", BOT_TOKEN)
     sdo_grades._cache.clear()
 
-    async def courses(client):
+    async def courses(client, group_id):
         return [{"id": 18672, "name": "Основы предпринимательской деятельности_Зачет (часть 1/1) [I.26-27]",
                  "title": "Основы предпринимательской деятельности"}]
 
@@ -145,6 +146,87 @@ async def test_webapp_grades(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_personal_grades_follow_selected_group(db, monkeypatch):
+    import json
+    from datetime import datetime
+    from fastapi.testclient import TestClient
+    from kapibara.core.config import HOME_GROUP_ID
+    from kapibara.features.schedule import parser as schedule
+    from kapibara.features.sdo import net as sdo_net
+    from kapibara.features.sdo.courses import current_semester_tag
+    from tests.test_webapp_home import _make_init_data
+    from webapp.server import app
+
+    foreign_id = 7689443
+    foreign_user, home_user = 7222, 7223
+    foreign_cookie, home_cookie = "f" * 32, "a" * 32
+    home_course = "Основы предпринимательской деятельности"
+    foreign_course = "Дискретная математика"
+    await db.upsert_group(foreign_id, "БСБО-22-26")
+    for uid, group_id in ((foreign_user, foreign_id), (home_user, HOME_GROUP_ID)):
+        await db.upsert_user(uid, "", f"QA {uid}")
+        await db.set_user_group(uid, group_id)
+
+    today = datetime.now(schedule.TZ).strftime("%Y%m%d")
+
+    def calendar(subject):
+        return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\n"
+                f"DTSTART;TZID=Europe/Moscow:{today}T090000\r\n"
+                f"DTEND;TZID=Europe/Moscow:{today}T103000\r\n"
+                f"SUMMARY:ЛК {subject}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n").encode()
+
+    foreign_calendar, home_calendar = calendar(foreign_course), calendar(home_course)
+
+    async def fetch_schedule(force=False, group_id=None):
+        return foreign_calendar if group_id == foreign_id else home_calendar
+
+    def moodle(request):
+        cookie = request.headers["Cookie"].removeprefix("MoodleSession=")
+        course_id, course_name = {foreign_cookie: (761, foreign_course), home_cookie: (762, home_course)}[cookie]
+        if request.url.path == "/my/":
+            return httpx.Response(200, text='<script>M.cfg = {"sesskey":"test"};</script>')
+        if request.url.path == "/lib/ajax/service.php":
+            assert json.loads(request.content)[0]["args"]["classification"] == "inprogress"
+            fullname = f"{course_name} [{current_semester_tag()}]"
+            return httpx.Response(200, json=[{"error": False, "data": {"courses": [{"id": course_id, "fullname": fullname}]}}])
+        if request.url.path == "/grade/report/user/index.php":
+            assert request.url.params["id"] == str(course_id)
+            return httpx.Response(200, text=REPORT)
+        return httpx.Response(200, text="<p></p>")
+
+    def sdo_client(cookie, timeout=30):
+        return httpx.AsyncClient(cookies={"MoodleSession": cookie}, transport=httpx.MockTransport(moodle))
+
+    monkeypatch.setattr(sdo_net, "client", sdo_client)
+    monkeypatch.setattr(schedule, "get_group_subjects", real_group_subjects)
+    monkeypatch.setattr(schedule, "_subjects_cache", {})
+    monkeypatch.setattr(schedule, "fetch_schedule_raw", fetch_schedule)
+    client = TestClient(app)
+    foreign_headers = {"X-Telegram-Init-Data": _make_init_data(user={"id": foreign_user, "first_name": "QA"})}
+    home_headers = {"X-Telegram-Init-Data": _make_init_data(user={"id": home_user, "first_name": "QA"})}
+
+    for headers, cookie in ((foreign_headers, foreign_cookie), (home_headers, home_cookie)):
+        connected = client.post("/api/v1/sdo/connect", json={"cookie": cookie, "agree": True, "via": "page"}, headers=headers)
+        assert connected.status_code == 200 and connected.json()["state"] == "ok"
+        assert connected.json()["share"] is False
+
+    # Карточка открывается и без предварительной загрузки списка курсов.
+    direct = client.get("/api/v1/sdo/grades/761", headers=foreign_headers)
+    assert direct.status_code == 200 and direct.json()["title"] == foreign_course
+    own = client.get("/api/v1/sdo/grades", headers=foreign_headers).json()["courses"]
+    home = client.get("/api/v1/sdo/grades", headers=home_headers).json()["courses"]
+    assert [(c["id"], c["title"], c["score"]) for c in own] == [(761, foreign_course, 5)]
+    assert [c["id"] for c in home] == [762]
+    assert client.get("/api/v1/sdo/grades/761", headers=home_headers).status_code == 404
+
+    switched = client.post("/api/v1/me/group", json={"id": HOME_GROUP_ID}, headers=foreign_headers)
+    assert switched.status_code == 200
+    assert client.get("/api/v1/sdo/grades", headers=foreign_headers).json()["courses"] == []
+    assert client.get("/api/v1/sdo/grades/761", headers=foreign_headers).status_code == 404
+    assert client.get("/api/v1/sdo/status", headers=foreign_headers).json()["state"] == "ok"
+
+
+@pytest.mark.asyncio
 async def test_list_and_course_count_passed_the_same(db, monkeypatch):
     """Б4: «зачтено X из Y» в списке «Учёба» и на экране предмета — одним
     правилом: оценка 6 при проходном 7 со страницы задания не зачтена и там,
@@ -157,7 +239,7 @@ async def test_list_and_course_count_passed_the_same(db, monkeypatch):
     sdo_grades._cache.clear()
     sdo_grades._pages.clear()
 
-    async def courses(client):
+    async def courses(client, group_id):
         return [{"id": 18672, "name": "Основы предпринимательской деятельности_Зачет (часть 1/1) [I.26-27]",
                  "title": "Основы предпринимательской деятельности"}]
 
@@ -378,7 +460,7 @@ def test_failing_final_is_not_shown():
 
 
 @pytest.mark.asyncio
-async def test_overview_retry_partial_and_dedup(monkeypatch):
+async def test_overview_retry_partial_and_dedup(db, monkeypatch):
     """16.10 (Amvera): не открывшийся журнал пробуем ещё раз; неполный список
     не кладём в кэш; одновременные запросы одного человека — один обход."""
     import asyncio
@@ -392,7 +474,7 @@ async def test_overview_retry_partial_and_dedup(monkeypatch):
     async def client(cookie):
         yield None
 
-    async def listing(c):
+    async def listing(c, group_id):
         calls.append("list")
         await asyncio.sleep(0.01)
         return courses
@@ -410,11 +492,11 @@ async def test_overview_retry_partial_and_dedup(monkeypatch):
     a, b = await asyncio.gather(sdo_grades.overview(7, "k"), sdo_grades.overview(7, "k"))
     assert calls == ["list"] and a is b                         # один обход на двоих
     assert [x["id"] for x in a["courses"]] == [1, 2]            # 2 — со второй попытки
-    assert ("all", 7) not in sdo_grades._cache                  # 3 не открылся — не запоминаем
+    assert ("all", 7, None) not in sdo_grades._cache                  # 3 не открылся — не запоминаем
 
     broken[3] = 0
     full = await sdo_grades.overview(7, "k")
-    assert len(full["courses"]) == 3 and ("all", 7) in sdo_grades._cache
+    assert len(full["courses"]) == 3 and ("all", 7, None) in sdo_grades._cache
 
     sdo_grades._cache.clear()
     broken.update({1: 99, 2: 99, 3: 99})
@@ -422,7 +504,7 @@ async def test_overview_retry_partial_and_dedup(monkeypatch):
         await sdo_grades.overview(7, "k")
 
 
-async def test_course_detail_does_not_wait_slow_pages(monkeypatch):
+async def test_course_detail_does_not_wait_slow_pages(db, monkeypatch):
     """19.10: СДО отвечал медленно — экран предмета и цель грузились 76–100 с.
     Страницы работ ждём не дольше PAGES_BUDGET; не успели — ответ без них и
     не в кэш, следующий заход доберёт."""
@@ -433,7 +515,7 @@ async def test_course_detail_does_not_wait_slow_pages(monkeypatch):
     monkeypatch.setattr(sdo_grades, "PAGES_BUDGET", 0.3)
     slow = {"on": True}
 
-    async def courses(client):
+    async def courses(client, group_id):
         return [{"id": 18672, "name": "Основы предпринимательской деятельности_Зачет (часть 1/1) [I.26-27]",
                  "title": "Основы предпринимательской деятельности"}]
 
@@ -451,13 +533,13 @@ async def test_course_detail_does_not_wait_slow_pages(monkeypatch):
     started = time.monotonic()
     d = await sdo_grades.course_detail(1, "c", 18672)
     assert time.monotonic() - started < 5 and d["works"]
-    assert sdo_grades._cached(("detail", 1, 18672)) is None         # неполный — не в кэш
+    assert sdo_grades._cached(("detail", 1, None, 18672)) is None         # неполный — не в кэш
     slow["on"] = False
     d = await sdo_grades.course_detail(1, "c", 18672)
-    assert sdo_grades._cached(("detail", 1, 18672)) is d
+    assert sdo_grades._cached(("detail", 1, None, 18672)) is d
 
 
-async def test_course_detail_tells_when_grades_were_fetched(monkeypatch):
+async def test_course_detail_tells_when_grades_were_fetched(db, monkeypatch):
     """Новый дизайн: «Расчёт по баллам из СДО, обновлено в 09:40» на экране
     предмета. Время — когда брали журнал: из списка предметов (кэш) — его
     время, иначе — сейчас."""
@@ -467,7 +549,7 @@ async def test_course_detail_tells_when_grades_were_fetched(monkeypatch):
     course = {"id": 18672, "name": "Основы предпринимательской деятельности_Зачет (часть 1/1) [I.26-27]",
               "title": "Основы предпринимательской деятельности"}
 
-    async def courses(client):
+    async def courses(client, group_id):
         return [course]
 
     async def moodle(request):
@@ -482,12 +564,12 @@ async def test_course_detail_tells_when_grades_were_fetched(monkeypatch):
     assert abs(d["updated"] - time.time()) < 5                     # журнал взяли только что
     sdo_grades._cache.clear()
     then = time.time() - 300
-    sdo_grades._cache[("course", 1, 18672)] = (then, (course, gradebook.summarize(gradebook.parse_report(REPORT), course["name"])))
+    sdo_grades._cache[("course", 1, None, 18672)] = (then, (course, gradebook.summarize(gradebook.parse_report(REPORT), course["name"])))
     d = await sdo_grades.course_detail(1, "c", 18672)
     assert d["updated"] == int(then)                              # журнал из списка — его время
 
 
-async def test_course_detail_shared_and_stale_for_actions(monkeypatch):
+async def test_course_detail_shared_and_stale_for_actions(db, monkeypatch):
     """19.10: смена цели — 15 с: каждое нажатие заново грузило предмет из СДО.
     Одновременные запросы ждут одну загрузку, цели хватает прошлой."""
     import asyncio
@@ -495,7 +577,7 @@ async def test_course_detail_shared_and_stale_for_actions(monkeypatch):
     sdo_grades._pages.clear()
     reports = []
 
-    async def courses(client):
+    async def courses(client, group_id):
         return [{"id": 18672, "name": "Основы предпринимательской деятельности_Зачет (часть 1/1) [I.26-27]",
                  "title": "Основы предпринимательской деятельности"}]
 
@@ -511,7 +593,7 @@ async def test_course_detail_shared_and_stale_for_actions(monkeypatch):
     monkeypatch.setattr(sdo_grades, "this_semester_courses", courses)
     a, b = await asyncio.gather(sdo_grades.course_detail(1, "c", 18672), sdo_grades.course_detail(1, "c", 18672))
     assert a is b and len(reports) == 1                              # одна загрузка на двоих
-    key = ("detail", 1, 18672)
+    key = ("detail", 1, None, 18672)
     sdo_grades._cache[key] = (0, a)                                  # кэш давно устарел
     assert await sdo_grades.course_detail(1, "c", 18672, stale_ok=True) is a and len(reports) == 1
     await sdo_grades.course_detail(1, "c", 18672)                   # экран — свежий
