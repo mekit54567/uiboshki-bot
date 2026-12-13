@@ -2,11 +2,12 @@
 делятся поровну на лекции семестра, ушка выбывает из деления; какие лекции
 засчитаны — по приросту в истории; до начала истории человек отмечает сам,
 но не больше, чем видно по баллам."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from kapibara.features.schedule import attendance
+from kapibara.features.schedule.parser import get_group_subjects as real_group_subjects
 
 LECTURES = [date(2026, 9, 7) + timedelta(weeks=i) for i in range(8)]     # по понедельникам
 
@@ -114,6 +115,46 @@ async def test_history_records_attendance(db):
 
 
 @pytest.mark.asyncio
+async def test_attendance_uses_students_group_calendar(db, monkeypatch):
+    from kapibara.features.schedule import parser as schedule_parser
+
+    user_id, student_group_id = 222, 7689443
+    await db.upsert_user(user_id, "", "Студент")
+    await db.upsert_group(student_group_id, "БСБО-22-26")
+    await db.set_user_group(user_id, student_group_id)
+    today = datetime.now(schedule_parser.TZ).date()
+    past, future = today - timedelta(days=14), today + timedelta(days=7)
+
+    def calendar(subject, dates):
+        events = "".join(
+            f"BEGIN:VEVENT\r\nUID:{i}\r\n"
+            f"DTSTART;TZID=Europe/Moscow:{day:%Y%m%d}T090000\r\n"
+            f"DTEND;TZID=Europe/Moscow:{day:%Y%m%d}T103000\r\n"
+            f"SUMMARY:ЛК {subject}\r\nEND:VEVENT\r\n"
+            for i, day in enumerate(dates)
+        )
+        return f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n".encode()
+
+    home_calendar = calendar("Управление проектами", [today])
+    student_calendar = calendar("Физика", [past, future])
+
+    async def raw(force=False, group_id=None):
+        return student_calendar if group_id == student_group_id else home_calendar
+
+    monkeypatch.setattr(schedule_parser, "get_group_subjects", real_group_subjects)
+    monkeypatch.setattr(schedule_parser, "_subjects_cache", {})
+    monkeypatch.setattr(schedule_parser, "fetch_schedule_raw", raw)
+    course = {"id": 18672, "name": "Физика (Экз)",
+              "categories": [{"name": "Посещаемость", "score": 10, "max": 20}]}
+    result = await attendance.for_course(user_id, course)
+
+    assert result is not None
+    assert result["subject"] == "Физика"
+    assert result["ok"] and result["attended"] == 1
+    assert statuses(result) == {past.isoformat(): "ok", future.isoformat(): "future"}
+
+
+@pytest.mark.asyncio
 async def test_webapp_attendance_and_marks(db, monkeypatch):
     from fastapi.testclient import TestClient
     from kapibara.features.schedule import parser as schedule_parser
@@ -121,7 +162,6 @@ async def test_webapp_attendance_and_marks(db, monkeypatch):
     from kapibara.features.sdo import grades as sdo_grades
     import webapp.server as server
     from kapibara.features.schedule.events import TZ
-    from datetime import datetime
     from tests.test_webapp_home import BOT_TOKEN, _make_init_data
     monkeypatch.setattr(server.deps, "BOT_TOKEN", BOT_TOKEN)
     today = datetime.now(TZ).date()

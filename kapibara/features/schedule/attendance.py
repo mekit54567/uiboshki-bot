@@ -161,7 +161,7 @@ def build(score: float | None, max_pts: float, lectures: list[date],
 async def for_course(user_id: int, course: dict, manual: dict[str, str] | None = None) -> dict | None:
     """Посещения для экрана предмета: course — ответ /api/sdo/grades/{id}.
     None — у предмета нет строки «Посещаемость» или его нет в расписании."""
-    from database import get_attendance_marks, get_attendance_points
+    from database import get_attendance_marks, get_attendance_points, get_user_group
     from kapibara.features.schedule.events import TZ
     from kapibara.features.schedule.parser import fetch_schedule_raw, get_group_subjects
     from kapibara.features.sdo.courses import match_subject
@@ -169,12 +169,13 @@ async def for_course(user_id: int, course: dict, manual: dict[str, str] | None =
     cat = next((k for k in course.get("categories") or [] if "посещ" in (k.get("name") or "").lower()), None)
     if not cat or not cat.get("max"):
         return None
-    subjects = await get_group_subjects(**SEMESTER_WINDOW)
+    group_id = await get_user_group(user_id)
+    subjects = await get_group_subjects(group_id=group_id, **SEMESTER_WINDOW)
     subject = match_subject(course.get("name") or "", subjects)
     if subject not in subjects:
         return None
     today = datetime.now(TZ).date()
-    lectures = lecture_dates(await fetch_schedule_raw(), subject, today)
+    lectures = lecture_dates(await fetch_schedule_raw(group_id=group_id), subject, today)
     since = (today - timedelta(days=200)).isoformat()
     history = await get_attendance_points(user_id, course["id"], since)
     if manual is None:

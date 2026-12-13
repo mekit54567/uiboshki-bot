@@ -56,20 +56,26 @@ def test_diff_credit_has_marks():
     assert gradebook.summarize({"items": [], "categories": []}, "Право_Зачет")["kind"] == "credit"
 
 
-def test_overview_fresh_drops_course_screens(monkeypatch):
-    async def no_courses(client):
+@pytest.mark.asyncio
+async def test_overview_fresh_drops_course_screens(db, monkeypatch):
+    from kapibara.features.sdo import net
+
+    @contextlib.asynccontextmanager
+    async def client_for_test(cookie):
+        yield None
+
+    async def no_courses(client, group_id):
         return []
+
+    monkeypatch.setattr(net, "make_client", client_for_test)
     monkeypatch.setattr(sdo_grades, "this_semester_courses", no_courses)
     sdo_grades._cache.clear()
-    sdo_grades._store(("detail", 5, 7), {"old": True})
-    sdo_grades._store(("detail", 6, 7), {"other": True})
-    sdo_grades._cache[("all", 5)] = (0, {})                                   # протух — пойдёт в СДО
-
-    async def run():
-        with contextlib.suppress(Exception):                                  # сети нет — важно, что кэш сброшен
-            await sdo_grades.overview(5, "cookie", fresh=True)
-    asyncio.run(run())
-    assert ("detail", 5, 7) not in sdo_grades._cache and ("detail", 6, 7) in sdo_grades._cache
+    own = ("detail", 5, None, 7)
+    other = ("detail", 6, None, 7)
+    sdo_grades._store(own, {"old": True})
+    sdo_grades._store(other, {"other": True})
+    await sdo_grades.overview(5, "cookie", fresh=True)
+    assert own not in sdo_grades._cache and other in sdo_grades._cache
 
 
 # ── Посещения ───────────────────────────────────────────────────────────────

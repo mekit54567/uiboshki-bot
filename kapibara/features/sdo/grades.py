@@ -65,12 +65,12 @@ async def _report(client: httpx.AsyncClient, course_id: int) -> dict:
     return gradebook.parse_report(resp.text)
 
 
-async def this_semester_courses(client: httpx.AsyncClient) -> list[dict]:
+async def this_semester_courses(client: httpx.AsyncClient, group_id: int | None) -> list[dict]:
     from kapibara.features.schedule.parser import get_group_subjects
     from kapibara.features.sdo.courses import clean_course_name
     from kapibara.features.sdo.files import list_courses
     from kapibara.features.sdo.courses import KEEP_COURSES, SEMESTER_WINDOW, is_old_semester, off_schedule
-    subjects = await get_group_subjects(**SEMESTER_WINDOW)
+    subjects = await get_group_subjects(group_id=group_id, **SEMESTER_WINDOW)
     out = []
     for c in await list_courses(client):
         name = c["name"]
@@ -80,26 +80,30 @@ async def this_semester_courses(client: httpx.AsyncClient) -> list[dict]:
     return out
 
 
-_inflight: dict[int, asyncio.Future] = {}
+_inflight: dict[tuple[int, int | None], asyncio.Future] = {}
 
 
 async def overview(user_id: int, cookie: str, fresh: bool = False) -> dict:
-    """Все предметы семестра со сводкой баллов. Кэш на 10 минут.
+    """Все предметы семестра со сводкой баллов. Кэш на 10 минут по студенту
+    и выбранной группе, чтобы после смены группы не вернуть старый список.
 
     16.10 (Amvera): приложение на старте спрашивало баллы трижды разом — 12
     соединений к СДО, часть не открылась, и неполный список (4 предмета)
     лёг в кэш на 10 минут. Теперь одновременные запросы одного человека
     ждут один общий, а не открывшийся предмет пробуем ещё раз; не вышло —
     отдаём что есть, но в кэш не кладём."""
-    key = ("all", user_id)
+    from database import get_user_group
+    group_id = await get_user_group(user_id)
+    scope = (user_id, group_id)
+    key = ("all", *scope)
     if not fresh and (hit := _cached(key)):
         return hit
-    if (running := _inflight.get(user_id)) is not None:
+    if (running := _inflight.get(scope)) is not None:
         return await asyncio.shield(running)
     fut = asyncio.get_running_loop().create_future()
-    _inflight[user_id] = fut
+    _inflight[scope] = fut
     try:
-        result = await _overview(user_id, cookie, fresh)
+        result = await _overview(user_id, cookie, group_id, fresh)
     except asyncio.CancelledError:
         fut.cancel()
         raise
@@ -111,18 +115,18 @@ async def overview(user_id: int, cookie: str, fresh: bool = False) -> dict:
         fut.set_result(result)
         return result
     finally:
-        _inflight.pop(user_id, None)
+        _inflight.pop(scope, None)
 
 
-async def _overview(user_id: int, cookie: str, fresh: bool) -> dict:
-    key = ("all", user_id)
+async def _overview(user_id: int, cookie: str, group_id: int | None, fresh: bool) -> dict:
+    key = ("all", user_id, group_id)
     if fresh:                  # «обновить» — и экраны предметов тоже, иначе там до 10 минут старое
         for k in [k for k in _cache if k[0] == "detail" and k[1] == user_id]:
             _cache.pop(k, None)
     from kapibara.features.sdo.net import make_client
     failed = object()
     async with make_client(cookie) as client:
-        courses = await this_semester_courses(client)
+        courses = await this_semester_courses(client, group_id)
         sem = asyncio.Semaphore(4)
 
         async def one(c, retry=False):
@@ -137,7 +141,7 @@ async def _overview(user_id: int, cookie: str, fresh: bool) -> dict:
             if not s["categories"] and not s["works"]:
                 return None      # курс без журнала БРС («Учебный отдел» и т.п.)
             s = gradebook.recount(s, [known_page(user_id, w["cmid"]) for w in s["works"]])
-            _store(("course", user_id, c["id"]), (c, s))
+            _store(("course", user_id, group_id, c["id"]), (c, s))
             return dict(s, id=c["id"], name=c["name"], title=c["title"])
 
         got = list(await asyncio.gather(*(one(c) for c in courses)))
@@ -163,7 +167,9 @@ async def course_detail(user_id: int, cookie: str, course_id: int, stale_ok: boo
     СДО, а каждое нажатие начинало ту же загрузку заново. Теперь одновременные
     запросы ждут одну загрузку, а действиям (цель, отметка посещения) хватает
     прошлой загрузки любой давности (stale_ok) — баллы им не нужны свежими."""
-    key = ("detail", user_id, course_id)
+    from database import get_user_group
+    group_id = await get_user_group(user_id)
+    key = ("detail", user_id, group_id, course_id)
     if hit := _cached(key):
         return hit
     if stale_ok and (old := _cache.get(key)):
@@ -173,7 +179,7 @@ async def course_detail(user_id: int, cookie: str, course_id: int, stale_ok: boo
     fut = asyncio.get_running_loop().create_future()
     _inflight_detail[key] = fut
     try:
-        result = await _course_detail(user_id, cookie, course_id)
+        result = await _course_detail(user_id, cookie, group_id, course_id)
     except asyncio.CancelledError:
         fut.cancel()
         raise
@@ -191,17 +197,18 @@ async def course_detail(user_id: int, cookie: str, course_id: int, stale_ok: boo
 _inflight_detail: dict[tuple, asyncio.Future] = {}
 
 
-async def _course_detail(user_id: int, cookie: str, course_id: int) -> dict:
-    key = ("detail", user_id, course_id)
+async def _course_detail(user_id: int, cookie: str, group_id: int | None, course_id: int) -> dict:
+    key = ("detail", user_id, group_id, course_id)
     from kapibara.features.sdo.net import make_client
     async with make_client(cookie) as client:
-        base = _cached(("course", user_id, course_id))
+        course_key = ("course", user_id, group_id, course_id)
+        base = _cached(course_key)
         # когда баллы брали из СДО — «обновлено в 09:40» на экране предмета
-        fetched = _cache[("course", user_id, course_id)][0] if base else time.time()
+        fetched = _cache[course_key][0] if base else time.time()
         if base:
             course, s = base
         else:
-            course = next((c for c in await this_semester_courses(client) if c["id"] == course_id), None)
+            course = next((c for c in await this_semester_courses(client, group_id) if c["id"] == course_id), None)
             if not course:
                 raise LookupError("курс не найден")
             s = gradebook.summarize(await _report(client, course_id), course["name"])
@@ -246,7 +253,7 @@ async def _course_detail(user_id: int, cookie: str, course_id: int) -> dict:
     works = gradebook.order_works(works)
     out = dict(s, id=course_id, name=course["name"], title=course["title"], works=works, updated=int(fetched))
     # список предметов из кэша — те же «зачтено X из Y», что здесь (Б4)
-    if hit := _cached(("all", user_id)):
+    if hit := _cached(("all", user_id, group_id)):
         for c in hit["courses"]:
             if c["id"] == course_id:
                 c.update({k: s[k] for k in ("works_passed", "works_need", "auto")})
