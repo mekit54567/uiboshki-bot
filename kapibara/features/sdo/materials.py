@@ -22,17 +22,21 @@ logger = logging.getLogger(__name__)
 MAX_COURSES = 30
 MAX_FILES = 20
 MAX_ATTEMPTS = 40
+SYNC_BATCH_USERS = 8
+SYNC_TIMEOUT = 120
 _PLUGIN = re.compile(r"/pluginfile\.php/[0-9]+/mod_(?:resource|folder)/content/.+")
+_MATERIAL_SOURCE = re.compile(r"sdo:([1-9][0-9]{0,17})(?::.+)?")
 _running: set[int] = set()
 _pending_import: set[int] = set()
-_last_verifications: dict[int, tuple[int, str, float]] = {}
 _retry_at: dict[str, float] = {}
+_next_course: dict[int, int] = {}
+_public_retry_at: dict[int, float] = {}
 _slots = asyncio.Semaphore(2)
 _sync_cursor = 0
 
 
 def enabled() -> bool:
-    return os.getenv("SDO_GROUP_MATERIALS", "").strip().lower() in ("1", "true", "yes")
+    return os.getenv("SDO_GROUP_MATERIALS", "1").strip().lower() in ("1", "true", "yes")
 
 
 @lru_cache(maxsize=4)
@@ -61,30 +65,10 @@ async def status(user_id: int) -> dict:
 
     if not enabled():
         return {}
-    if await get_user_group(user_id) not in approved_sources():
+    if not await get_user_group(user_id):
         return {"materials_available": False}
-    link = await db.connection(user_id)
-    verified = bool(link and await db.has_course_proof(user_id, *link))
+    verified = await db.connection(user_id, require_group=True) is not None
     return {"materials_available": True, "materials_verified": verified}
-
-
-async def verify_for_view(user_id: int) -> None:
-    if not enabled() or user_id in _running:
-        return
-    link = await db.connection(user_id)
-    if not link or link[0] not in approved_sources():
-        return
-    now = time.monotonic()
-    previous = _last_verifications.get(user_id)
-    if previous and previous[:2] == link and now - previous[2] < 1800:
-        return
-    if len(_last_verifications) >= 2048:
-        for uid, (_, _, checked_at) in list(_last_verifications.items()):
-            if now - checked_at >= 1800:
-                _last_verifications.pop(uid)
-    if len(_last_verifications) < 2048:
-        _last_verifications[user_id] = (*link, now)
-    request(user_id)
 
 
 def request(user_id: int, *, import_files: bool = False) -> None:
@@ -115,8 +99,11 @@ async def _run(user_id: int, import_files: bool):
 async def sync_all():
     global _sync_cursor
     if enabled():
-        users = await db.connected_users(set(approved_sources()), _sync_cursor, 24)
-        _sync_cursor = users[-1] if len(users) == 24 else 0
+        users = await db.connected_users(None, _sync_cursor, SYNC_BATCH_USERS)
+        if approved := approved_sources():
+            legacy = await db.connected_users(set(approved), _sync_cursor, SYNC_BATCH_USERS)
+            users = sorted(set(users) | set(legacy))[:SYNC_BATCH_USERS]
+        _sync_cursor = users[-1] if len(users) == SYNC_BATCH_USERS else 0
         for user_id in users:
             if user_id not in _running:
                 _running.add(user_id)
@@ -139,7 +126,8 @@ async def _download(client: httpx.AsyncClient, material: files.SdoFile) -> tuple
                 url = url.join(response.headers["location"])
                 continue
             response.raise_for_status()
-            if not plugin or "text/html" in response.headers.get("content-type", "").lower():
+            mime = response.headers.get("content-type", "").lower().split(";", 1)[0].strip()
+            if not plugin or mime in {"text/html", "application/xhtml+xml"}:
                 raise files.NotAFile("СДО вернул страницу вместо файла")
             data = bytearray()
             async for chunk in response.aiter_bytes():
@@ -153,10 +141,11 @@ async def _download(client: httpx.AsyncClient, material: files.SdoFile) -> tuple
 
 
 async def _save(client: httpx.AsyncClient, material: files.SdoFile, user_id: int, group_id: int,
-                generation: str, source: str) -> bool:
+                generation: str, source: str, deadline: float) -> bool:
     from kapibara.features.lectures.extract import extract_text
 
-    data, name = await _download(client, material)
+    async with asyncio.timeout_at(deadline):
+        data, name = await _download(client, material)
     text = await asyncio.to_thread(extract_text, data, name)
     ref = await storage.save(data)
     saved = None
@@ -171,16 +160,62 @@ async def _save(client: httpx.AsyncClient, material: files.SdoFile, user_id: int
     return saved is not None
 
 
-async def sync_user(user_id: int, *, import_files: bool = False) -> int:
-    from kapibara.features.schedule.parser import get_group_subjects
+def _public_client() -> httpx.AsyncClient:
+    client = accounts.client_for("")
+    client.cookies.clear()
+    client.follow_redirects = False
+    return client
+
+
+def _ordered_courses(user_id: int, student_courses: list[dict], *, resume: bool) -> list[dict]:
+    active = sorted(
+        (course for course in student_courses
+         if type(course["id"]) is int and course["id"] > 1 and not courses.is_old_semester(course["name"])),
+        key=lambda course: course["id"],
+    )
+    after = _next_course.get(user_id, 0) if resume else 0
+    start = next((i for i, course in enumerate(active) if course["id"] > after), 0)
+    return (active[start:] + active[:start])[:MAX_COURSES]
+
+
+async def _course_files(client: httpx.AsyncClient, public: httpx.AsyncClient, course: dict,
+                        subject: str, approved: set[int], *,
+                        discover: bool) -> list[tuple[httpx.AsyncClient, files.SdoCourse, set[int]]]:
     from kapibara.features.sdo import availability
 
-    link = await db.connection(user_id)
+    course_id = course["id"]
+    can_check_public = discover and _public_retry_at.get(course_id, 0) <= time.monotonic()
+    if not approved and not can_check_public:
+        return []
+    modules = await availability.open_course_modules(client, course_id)
+    batches = []
+    verified = modules & approved
+    if verified:
+        scanned = await files.scan_course(client, course, subject, strict=True, allowed_modules=verified)
+        batches.append((client, scanned, verified))
+    if can_check_public and (public_modules := modules - approved):
+        # Видимость модуля с личным входом не доказывает общий доступ к разделу.
+        # И список ресурсов, и байты файла здесь должны отдаваться без личной куки.
+        readable = await files.scan_course(public, course, subject, strict=True, allowed_modules=public_modules)
+        if readable.files:
+            batches.append((public, readable, public_modules))
+        elif readable.error:
+            if len(_public_retry_at) >= 2048:
+                _public_retry_at.pop(next(iter(_public_retry_at)))
+            _public_retry_at[course_id] = time.monotonic() + 1800
+    return batches
+
+
+async def sync_user(user_id: int, *, import_files: bool = False) -> int:
+    from kapibara.features.schedule.parser import get_group_subjects
+
+    trusted_link = await db.connection(user_id, require_group=True)
+    link = trusted_link or await db.connection(user_id)
     if not link:
         return 0
     group_id, generation = link
     approved = approved_sources().get(group_id, {})
-    if not approved:
+    if trusted_link is None and not approved:
         return 0
     group = await get_group(group_id)
     row = await get_sdo_session(user_id)
@@ -193,44 +228,53 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
     subjects = await get_group_subjects(group_id=group_id, **courses.SEMESTER_WINDOW) if import_files else []
     expected = normalize_group(group["name"])
     count = attempts = 0
-    async with accounts.client_for(cookie) as client:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SYNC_TIMEOUT
+    async with accounts.client_for(cookie) as client, _public_client() as public:
         client.follow_redirects = False
-        moodle_id = await membership.current_user_id(client)
-        if moodle_id is None:
-            return 0
-        student_courses = ({course["id"]: course for course in await files.list_courses(client)
-                            if type(course["id"]) is int and course["id"] in approved} if import_files else {})
-        for course_id in list(approved)[:MAX_COURSES]:
-            groups = await membership.course_groups(client, course_id, moodle_id)
+        async with asyncio.timeout_at(deadline):
+            moodle_id = await membership.current_user_id(client)
+            if moodle_id is None:
+                return 0
+            student_courses = await files.list_courses(client)
+        for course in _ordered_courses(user_id, student_courses, resume=import_files):
+            course_id = course["id"]
+            if import_files:
+                if user_id not in _next_course and len(_next_course) >= 2048:
+                    _next_course.pop(next(iter(_next_course)))
+                _next_course[user_id] = course_id
+            async with asyncio.timeout_at(deadline):
+                groups = await membership.course_groups(client, course_id, moodle_id)
             if expected not in {normalize_group(name) for name in groups}:
                 await db.revoke_course_proof(user_id, group_id, generation, course_id)
                 continue
             await db.grant_course_proof(user_id, group_id, generation, course_id)
-            course = student_courses.get(course_id)
-            if not course or courses.is_old_semester(course["name"]):
+            if not import_files:
                 continue
             subject = courses.match_subject(course["name"], subjects)
-            modules = await availability.open_course_modules(client, course_id) & approved[course_id]
-            if not modules:
-                continue
-            scanned = await files.scan_course(client, course, subject, strict=True, allowed_modules=modules)
-            for material in scanned.files:
-                module = material.source.split(":", 2)[1]
-                if not module.isdecimal() or int(module) not in modules:
-                    continue
-                source = f"sdo:group:{group_id}:{course_id}:{material.source}"
-                if source in known or _retry_at.get(source, 0) > time.monotonic():
-                    continue
-                attempts += 1
-                try:
-                    if await _save(client, material, user_id, group_id, generation, source):
-                        known.add(source)
-                        count += 1
-                except (files.NotAFile, files.TooBig, httpx.HTTPError, storage.TooBig) as exc:
-                    if len(_retry_at) >= 2048:
-                        _retry_at.pop(next(iter(_retry_at)))
-                    _retry_at[source] = time.monotonic() + 1800
-                    logger.info("СДО: материал пропущен (%s)", type(exc).__name__)
-                if count >= MAX_FILES or attempts >= MAX_ATTEMPTS:
-                    return count
+            async with asyncio.timeout_at(deadline):
+                batches = await _course_files(
+                    client, public, course, subject, approved.get(course_id, set()), discover=trusted_link is not None)
+            for source_client, scanned, modules in batches:
+                for material in scanned.files:
+                    if loop.time() >= deadline:
+                        return count
+                    source_module = _MATERIAL_SOURCE.fullmatch(material.source)
+                    if not source_module or int(source_module[1]) not in modules or material.course_id != course_id:
+                        continue
+                    source = f"sdo:group:{group_id}:{course_id}:{material.source}"
+                    if source in known or _retry_at.get(source, 0) > time.monotonic():
+                        continue
+                    attempts += 1
+                    try:
+                        if await _save(source_client, material, user_id, group_id, generation, source, deadline):
+                            known.add(source)
+                            count += 1
+                    except (files.NotAFile, files.TooBig, httpx.HTTPError, storage.TooBig, TimeoutError) as exc:
+                        if len(_retry_at) >= 2048:
+                            _retry_at.pop(next(iter(_retry_at)))
+                        _retry_at[source] = time.monotonic() + 1800
+                        logger.info("СДО: материал пропущен (%s)", type(exc).__name__)
+                    if count >= MAX_FILES or attempts >= MAX_ATTEMPTS:
+                        return count
     return count
