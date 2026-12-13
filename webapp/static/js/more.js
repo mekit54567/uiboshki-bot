@@ -174,6 +174,8 @@ async function copyCalendarLink() {
 // ── СДО: статус и подключение ─────────────────────────────────────────────
 
 let sdoState = { state: "off" };
+const SDO_MATERIALS_TITLE = "Импортировать материалы для группы";
+const SDO_MATERIALS_TEXT = "Капибара будет добавлять общие файлы курсов из твоего СДО в раздел «Файлы» группы. Доступ к твоим ответам и баллам остаётся личным.";
 
 // Кнопка СДО внизу: не подключён или вход устарел — шапочка красная (и
 // плашка приглушённо-кирпичная, когда открыта); подключён — капибара.
@@ -226,18 +228,29 @@ function renderSdo(connecting) {
       '<input class="searchbox" id="sdo-cookie" placeholder="Вставь MoodleSession…" autocomplete="off" autocapitalize="off" spellcheck="false">' +
       '<div class="lock">' + icon("shield", "inl") + ' Это как «оставаться в системе». Значение сразу шифруется, в переписке и логах не остаётся.</div>' +
       consentRow("sdo-agree", "syncSdoBtn()", ", в том числе из СДО: баллы, посещения, задания") +
+      (sdoState.materials_available === true
+        ? '<label class="consent-row"><input type="checkbox" id="sdo-materials-opt-in" aria-describedby="sdo-materials-hint">' +
+          '<span class="consent-box">' + icon("check") + '</span><span>' + SDO_MATERIALS_TITLE + '</span></label>' +
+          '<p class="consent-more" id="sdo-materials-hint">' + SDO_MATERIALS_TEXT + '</p>'
+        : '') +
       '<button class="primary" id="sdo-save" disabled onclick="connectSdo()">Проверить и сохранить</button>' +
       (GUIDE_URL ? '<button class="ghost" onclick="openConfigLink(GUIDE_URL)">Гайд со скринами — в канале</button>' : '') +
       '<button class="ghost" onclick="renderSdo()">Позже</button>';
     return;
   }
   if (sdoState.state === "ok") {
+    const materialsEnabled = sdoState.materials_enabled === true;
     box.innerHTML = '<h3>' + icon("cap", "inl acc") + ' СДО</h3>' +
       statusCard("ok", "Подключено, работает", sdoState.shared ? "Вход старосты из настроек бота" : agoText(sdoState.checked_at)) +
       '<p class="sheet-hint">У дедлайнов из СДО есть кнопка «' + icon("upload", "inl") + 'Сдать»: выбираешь файл — бот загружает его в нужное задание.</p>' +
       (sdoState.can_share ? '<div class="share-row"><div><b>Делиться заданиями с группой</b><span>Бот возьмёт из твоего СДО задания и сроки для всей ' +
         escapeHtml(sdoState.group || "группы") + '. Баллы и работы никто не увидит.</span></div>' +
         ntSwitch(sdoState.share, "toggleSdoShare()") + '</div>' : '') +
+      (sdoState.materials_available === true && sdoState.shared !== true
+        ? '<div class="share-row"><div><b>' + SDO_MATERIALS_TITLE + '</b><span id="sdo-materials-hint">' + SDO_MATERIALS_TEXT + '</span></div>' +
+          '<button class="nt-switch' + (materialsEnabled ? ' on' : '') + '" role="switch" aria-checked="' + materialsEnabled +
+          '" aria-label="' + SDO_MATERIALS_TITLE + '" aria-describedby="sdo-materials-hint" onclick="toggleSdoMaterials(this)"><span></span></button></div>'
+        : '') +
       (sdoState.shared ? '<button class="ghost" onclick="renderSdo(true)">Подключить свой вход</button>'
         : '<button class="ghost danger" onclick="disconnectSdo()">Отключить СДО</button>') + pulseBtn();
   } else if (sdoState.state === "expired" && sdoState.shared) {
@@ -284,16 +297,21 @@ function syncSdoBtn() {
 async function connectSdo() {
   const input = document.getElementById("sdo-cookie");
   const btn = document.getElementById("sdo-save");
-  if (!consentChecked("sdo-agree")) return;
+  if (btn.disabled || !consentChecked("sdo-agree")) return;
   if (!input.value.trim()) { input.focus(); return; }
+  const optIn = document.getElementById("sdo-materials-opt-in");
+  const payload = { cookie: input.value, agree: true };
+  if (sdoState.materials_available === true && optIn?.checked) payload.share_materials = true;
+  if (optIn) optIn.disabled = true;
   btn.disabled = true; btn.textContent = "Проверяю…";
   try {
-    sdoState = await api("/api/sdo/connect", { method: "POST", body: JSON.stringify({ cookie: input.value, agree: true }) });
+    sdoState = await api("/api/sdo/connect", { method: "POST", body: JSON.stringify(payload) });
     input.value = "";
     haptic("success");
     renderSdo(); loadSdoStatus(); loadDeadlines();
     if (document.getElementById("view-sdo").classList.contains("active")) openSdo(true);
   } catch (e) {
+    if (optIn) optIn.disabled = false;
     btn.disabled = false; btn.textContent = "Проверить и сохранить";
     showToast("⚠️ " + e.message);
   }
@@ -1121,6 +1139,23 @@ async function toggleSdoShare() {
     renderSdo();
     if (sdoState.share) showToast("Спасибо! Задания группы появятся в дедлайнах через минуту");
   } catch (e) { showToast(e.message); }
+}
+
+async function toggleSdoMaterials(button) {
+  if (button.disabled || sdoState.materials_available !== true || sdoState.state !== "ok" || sdoState.shared === true) return;
+  button.disabled = true;
+  haptic();
+  try {
+    sdoState = await api("/api/sdo/materials/share", {
+      method: "POST",
+      body: JSON.stringify({ share: sdoState.materials_enabled !== true }),
+    });
+    renderSdo();
+  } catch (e) {
+    showToast(e.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function openMyAi() {

@@ -86,11 +86,14 @@ const ST_STEPS = [
   ["F12 → Application → Cookies → строка ", "MoodleSession", ""],
   ["Скопируй значение и вставь сюда", "", ""],
 ];
+const ST_MATERIALS_TITLE = "Импортировать материалы для группы";
+const ST_MATERIALS_TEXT = "Капибара будет добавлять общие файлы курсов из твоего СДО в раздел «Файлы» группы. Доступ к твоим ответам и баллам остаётся личным.";
 
 function openSdoConnect() {
   return new Promise((resolve) => {
     Nav.push((body) => {
       let st = null, loadError = null, error = null, busy = false, agree = false, cookie = "", guide = "", alive = true;
+      let materialsOnConnect = false;
       const statusCard = (color, title, text) => `<div class="hx"><div class="tile row" style="gap:var(--l)">
         <i class="st-sdot" style="background:${color};box-shadow:0 0 8px color-mix(in srgb, ${color} 50%, transparent)"></i>
         <div class="grow"><div class="bd b6" style="--sz:16px">${esc(title)}</div>${text ? `<div class="bd mut" style="--sz:13px">${esc(text)}</div>` : ""}</div></div></div>`;
@@ -102,17 +105,27 @@ function openSdoConnect() {
         else if (!st) html += notice("Не загрузилось", loadError, { retry: "reload" });
         else {
           const state = st.state || "off", shared = st.shared === true;
+          const materialsAvailable = st.materials_available === true;
           html += state === "ok" ? statusCard("var(--ok)", "Подключено, работает", shared ? "Вход старосты из настроек бота" : stCheckedAgo(st.checked_at))
             : state === "expired" && shared ? statusCard("var(--danger)", "Вход старосты устарел", "Общая кука из настроек бота протухла. Подключи свой вход — он от неё не зависит")
             : state === "expired" ? statusCard("var(--danger)", "Вход устарел", "СДО разлогинил сессию — подключи заново")
             : statusCard("var(--muted)", "Не подключено", "Сроки группы видны и без этого");
           if (state === "ok") {
             html += `<div class="bd mut" style="--sz:14px;padding:var(--l) var(--xl) 0">У работ из СДО есть кнопка «Сдать»: выбираешь файл — бот загружает его в нужное задание.</div>`;
+            if (st.can_share === true || (materialsAvailable && !shared)) html += section("Группа");
             if (st.can_share === true) {
-              html += section("Группа") + `<div class="hx"><div class="tile row" style="gap:var(--m)"><div class="grow">
+              html += `<div class="hx"><div class="tile row" style="gap:var(--m)"><div class="grow">
                 <div class="bd b6" style="--sz:15px">Делиться заданиями с группой</div>
                 <div class="bd mut" style="--sz:13px;margin-top:4px">Бот возьмёт из твоего СДО задания и сроки для всей ${esc(st.group ? st.group : "группы")}. Баллы и работы никто не увидит.</div></div>
                 <button class="switch st-sw${st.share === true ? " on" : ""}" role="switch" aria-checked="${st.share === true}" aria-label="Делиться заданиями с группой" data-act="share"${busy ? " disabled" : ""}></button></div></div>`;
+            }
+            if (materialsAvailable && !shared) {
+              const enabled = st.materials_enabled === true;
+              html += `<div class="hx" style="margin-top:var(--m)"><div class="tile row" style="gap:var(--m)"><div class="grow">
+                <div class="bd b6" style="--sz:15px">${ST_MATERIALS_TITLE}</div>
+                <div class="bd mut" id="st-materials-hint" style="--sz:13px;margin-top:4px">${ST_MATERIALS_TEXT}</div></div>
+                <button class="switch st-sw${enabled ? " on" : ""}" role="switch" aria-checked="${enabled}" aria-label="${ST_MATERIALS_TITLE}" aria-describedby="st-materials-hint"
+                  data-act="materials-share"${busy ? " disabled" : ""}></button></div></div>`;
             }
             html += errLine();
             if (!shared) html += `<div style="padding:var(--xl) var(--l) 0"><button class="st-tbtn" data-act="disconnect"${busy ? " disabled" : ""} style="color:var(--danger)">
@@ -133,6 +146,12 @@ function openSdoConnect() {
                 <input class="st-cookie" placeholder="Вставь MoodleSession…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" value="${esc(cookie)}">
                 <button data-act="paste" aria-label="Вставить">${icon("content_paste", "", "font-size:20px;color:var(--muted)")}</button></div></div>
               <div style="padding:var(--m) var(--l) 0">${stConsentCheck(agree, ", в том числе из СДО: баллы, посещения, задания")}</div>
+              ${materialsAvailable ? `<div class="hx" style="margin-top:var(--m)"><div class="tile">
+                <button class="st-check-row" type="button" data-act="materials-opt-in" role="checkbox" aria-checked="${materialsOnConnect}"
+                  aria-describedby="st-materials-hint"${busy ? " disabled" : ""}>
+                  <i class="st-box${materialsOnConnect ? " on" : ""}">${materialsOnConnect ? icon("check", "", "font-size:16px") : ""}</i>
+                  <span class="bd grow b6" style="--sz:14px">${ST_MATERIALS_TITLE}</span></button>
+                <div class="bd mut" id="st-materials-hint" style="--sz:13px;padding-left:34px">${ST_MATERIALS_TEXT}</div></div></div>` : ""}
               ${errLine()}
               <div style="padding:var(--l) var(--l) 0"><button class="btn primary st-btn50" data-act="connect"${busy || !agree ? " disabled" : ""}>${busy ? "Проверяю…" : "Проверить и сохранить"}</button></div>
               <div class="row" style="align-items:flex-start;gap:var(--s);padding:var(--m) var(--xl) 0">${icon("shield", "o", "font-size:16px;color:var(--muted);margin-top:1px")}
@@ -174,8 +193,10 @@ function openSdoConnect() {
         if (!v || !agree || busy) return;
         tick();
         if (document.activeElement) document.activeElement.blur();
-        await act(() => Api.post("/sdo/connect", { cookie: v, agree: true, via: "paste" }));
-        if (st && st.state === "ok" && !error) { cookie = ""; draw(); }
+        const payload = { cookie: v, agree: true, via: "paste" };
+        if (st && st.materials_available === true && materialsOnConnect) payload.share_materials = true;
+        await act(() => Api.post("/sdo/connect", payload));
+        if (st && st.state === "ok" && !error) { cookie = ""; materialsOnConnect = false; if (alive) draw(); }
       };
       on(body, {
         back: () => Nav.pop(),
@@ -183,6 +204,10 @@ function openSdoConnect() {
         agree: (b, e) => {
           if (e.target.closest(".st-link")) return;
           tick(); agree = !agree; draw();
+        },
+        "materials-opt-in": () => {
+          if (busy) return;
+          tick(); materialsOnConnect = !materialsOnConnect; draw();
         },
         legal: (b, e) => { e.stopPropagation(); stOpenLegal(b.dataset.v); },
         paste: async () => {
@@ -200,6 +225,11 @@ function openSdoConnect() {
           act(() => Api.post("/sdo/share", { share: v })).then(() => {
             if (v && st && st.share === true && alive) toast("Спасибо! Задания группы появятся в сроках через минуту", "done");
           });
+        },
+        "materials-share": () => {
+          if (busy || !st || st.materials_available !== true) return;
+          tick();
+          act(() => Api.post("/sdo/materials/share", { share: st.materials_enabled !== true }));
         },
         disconnect: async () => {
           if (busy) return;

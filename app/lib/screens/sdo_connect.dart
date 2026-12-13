@@ -64,7 +64,12 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
 
   /// Галочка согласия (152-ФЗ): без неё сервер куку не возьмёт.
   bool _agree = false;
+  bool _materialsOnConnect = false;
   final _cookie = TextEditingController();
+  static const _materialsTitle = 'Импортировать материалы для группы';
+  static const _materialsText =
+      'Капибара будет добавлять общие файлы курсов из твоего СДО в раздел «Файлы» группы. '
+      'Доступ к твоим ответам и баллам остаётся личным.';
 
   @override
   void initState() {
@@ -111,11 +116,20 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
 
   Future<void> _connect({String via = 'paste'}) async {
     final v = _cookie.text.trim();
-    if (v.isEmpty || !_agree) return;
+    if (v.isEmpty || !_agree || _busy) return;
     tick();
     FocusScope.of(context).unfocus();
-    await _act(() => widget.api.post('/sdo/connect', {'cookie': v, 'agree': true, 'via': via}));
-    if (_st?['state'] == 'ok' && _error == null) {
+    await _act(
+      () => widget.api.post('/sdo/connect', {
+        'cookie': v,
+        'agree': true,
+        'via': via,
+        if (_st?['materials_available'] == true && _materialsOnConnect)
+          'share_materials': true,
+      }),
+    );
+    if (mounted && _st?['state'] == 'ok' && _error == null) {
+      _materialsOnConnect = false;
       _cookie.clear();
       HapticFeedback.mediumImpact();
       // вошёл страницей — потом протухший вход приложение обновит само (sdo_relogin.dart)
@@ -175,6 +189,11 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
     }
   }
 
+  Future<void> _shareMaterials(bool v) async {
+    tick();
+    await _act(() => widget.api.post('/sdo/materials/share', {'share': v}));
+  }
+
   @override
   Widget build(BuildContext context) {
     final st = _st;
@@ -211,6 +230,7 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
     final p = s.p;
     final state = st['state'] ?? 'off';
     final shared = st['shared'] == true; // вход старосты из настроек бота — не отключается отсюда
+    final materialsAvailable = st['materials_available'] == true;
     final pad = const EdgeInsets.symmetric(horizontal: Space.l);
     return [
       Padding(
@@ -247,8 +267,9 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
             style: s.body(14, color: p.muted),
           ),
         ),
-        if (st['can_share'] == true) ...[
+        if (st['can_share'] == true || (materialsAvailable && !shared))
           const Section('Группа'),
+        if (st['can_share'] == true)
           Padding(
             padding: pad,
             child: Tile(
@@ -275,7 +296,27 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
               ),
             ),
           ),
-        ],
+        if (materialsAvailable && !shared)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Space.l, Space.m, Space.l, 0),
+            child: Tile(
+              padding: EdgeInsets.zero,
+              child: SwitchListTile(
+                key: const Key('sdo-materials-share'),
+                title: Text(
+                  _materialsTitle,
+                  style: s.body(15, weight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  _materialsText,
+                  style: s.body(13, color: p.muted),
+                ),
+                value: st['materials_enabled'] == true,
+                activeTrackColor: p.accent,
+                onChanged: _busy ? null : _shareMaterials,
+              ),
+            ),
+          ),
         if (_error != null) _errorText(context),
         if (!shared)
           Padding(
@@ -378,6 +419,31 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
             extra: ', в том числе из СДО: баллы, посещения, задания',
           ),
         ),
+        if (materialsAvailable)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Space.l, Space.m, Space.l, 0),
+            child: Tile(
+              padding: EdgeInsets.zero,
+              child: CheckboxListTile(
+                key: const Key('sdo-materials-opt-in'),
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(
+                  _materialsTitle,
+                  style: s.body(15, weight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  _materialsText,
+                  style: s.body(13, color: p.muted),
+                ),
+                value: _materialsOnConnect,
+                activeColor: p.accent,
+                checkColor: p.onAccent,
+                onChanged: _busy || _silent
+                    ? null
+                    : (v) => setState(() => _materialsOnConnect = v == true),
+              ),
+            ),
+          ),
         if (_error != null) _errorText(context),
         Padding(
           padding: const EdgeInsets.fromLTRB(Space.l, Space.l, Space.l, 0),
