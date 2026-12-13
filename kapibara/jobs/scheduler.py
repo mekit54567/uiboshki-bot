@@ -565,7 +565,8 @@ def start_scheduler(bot: Bot, executor: AsyncIOExecutor | None = None) -> AsyncI
                       next_run_time=datetime.now(TZ) + timedelta(minutes=5))
     from kapibara.features.sdo import materials
     if materials.enabled():
-        scheduler.add_job(materials.sync_all, "interval", minutes=30)
+        scheduler.add_job(materials.sync_all, "interval", minutes=30,
+                          next_run_time=datetime.now(TZ) + timedelta(minutes=3))
     from kapibara.features.sdo import group_link
     scheduler.add_job(group_link.reconcile_pending, "interval", minutes=5,
                       next_run_time=datetime.now(TZ) + timedelta(minutes=2))
