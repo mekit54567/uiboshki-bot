@@ -18,8 +18,8 @@ _NO_GROUP = {"0", "-", "—", "none", "no groups", "нет", "нет групп"
 _GROUP_HYPHENS = str.maketrans("‐‑‒–—−", "------")
 _ACADEMIC_GROUP = re.compile(r"[А-ЯЁ]{2,9}-[0-9]{2,3}-[0-9]{2}")
 _PROFILE_DETAILS = (
-    ".userprofile > .profile_tree > .node_category > .card-body > ul > .contentnode > dl > dt, "
-    ".userprofile > .profile_tree > .node_category > ul > .contentnode > dl > dt"
+    ":scope > .profile_tree > .node_category > .card-body > ul > .contentnode > dl > dt, "
+    ":scope > .profile_tree > .node_category > ul > .contentnode > dl > dt"
 )
 
 
@@ -109,8 +109,11 @@ async def profile_department(client: httpx.AsyncClient, course_id: int, user_id:
     identity = _session_identity(_config(document))
     if identity is None or identity[:2] != (user_id, course_id):
         return ""
+    profiles = [node for node in document.select(".userprofile") if node.find_parent(class_="userprofile") is None]
+    if len(profiles) != 1:
+        return ""
     values = set()
-    for cell in document.select(_PROFILE_DETAILS):
+    for cell in profiles[0].select(_PROFILE_DETAILS):
         label = " ".join(cell.get_text(" ", strip=True).casefold().split())
         if label not in {"подразделение (группа)", "department (group)", "department"}:
             continue

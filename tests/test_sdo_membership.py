@@ -165,9 +165,9 @@ async def test_course_group_falls_back_to_profile_only_without_roster_confirmati
     _course_profile(GROUP, user_id=USER_ID + 1),
     _course_profile(GROUP, course_id=COURSE_ID + 1),
     _course_profile("", description=(
-        "<div class='profile_tree'><section class='node_category'><div class='card-body'>"
+        "<div class='userprofile'><div class='profile_tree'><section class='node_category'><div class='card-body'>"
         f"<ul><li class='contentnode'><dl><dt>Подразделение (группа)</dt><dd>{GROUP}</dd></dl></li></ul>"
-        "</div></section></div>"
+        "</div></section></div></div>"
     )),
 ])
 async def test_profile_fallback_requires_the_system_field_in_the_own_course_profile(body):
