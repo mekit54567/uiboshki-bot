@@ -15,6 +15,12 @@ _MAX_HTML_BYTES = 2 * 1024 * 1024
 _CONFIG_ASSIGNMENT = re.compile(r"(?:^|[;\n])\s*M\.cfg\s*=\s*")
 _GROUP_HEADERS = {"group", "groups", "группа", "группы"}
 _NO_GROUP = {"0", "-", "—", "none", "no groups", "нет", "нет групп", "без группы"}
+_GROUP_HYPHENS = str.maketrans("‐‑‒–—−", "------")
+_ACADEMIC_GROUP = re.compile(r"[А-ЯЁ]{2,9}-[0-9]{2,3}-[0-9]{2}")
+_PROFILE_DETAILS = (
+    ".userprofile > .profile_tree > .node_category > .card-body > ul > .contentnode > dl > dt, "
+    ".userprofile > .profile_tree > .node_category > ul > .contentnode > dl > dt"
+)
 
 
 def _url(path: str) -> httpx.URL:
@@ -104,12 +110,12 @@ async def profile_department(client: httpx.AsyncClient, course_id: int, user_id:
     if identity is None or identity[:2] != (user_id, course_id):
         return ""
     values = set()
-    for cell in document.select("dt"):
+    for cell in document.select(_PROFILE_DETAILS):
         label = " ".join(cell.get_text(" ", strip=True).casefold().split())
         if label not in {"подразделение (группа)", "department (group)", "department"}:
             continue
         value = cell.find_next_sibling()
-        if value and value.name == "dd":
+        if value and value.name == "dd" and value.find() is None:
             values.add(value.get_text(" ", strip=True))
     return next(iter(values)) if len(values) == 1 else ""
 
@@ -202,3 +208,29 @@ async def course_groups(client: httpx.AsyncClient, course_id: int, moodle_user_i
         if not any(_link_matches(link, url, endpoint, id=course_id, page=page_index + 1) for link in pagination):
             break
     return set()
+
+
+def _normalize_group(name: str) -> str:
+    return unicodedata.normalize("NFC", name).strip().upper().translate(_GROUP_HYPHENS)
+
+
+async def course_group_matches(client: httpx.AsyncClient, course_id: int, moodle_user_id: int,
+                               expected_name: str, *, allow_profile: bool = False,
+                               roster: set[str] | None = None) -> bool:
+    """Подтвердить группу источника в курсе, где он уже зачислен.
+
+    Дополнительное подтверждение из собственного профиля разрешается только
+    для ранее привязанного входа. Прямое несовпадение в списке участников
+    сохраняет силу.
+    """
+    expected = _normalize_group(expected_name)
+    if not expected:
+        return False
+    if roster is None:
+        roster = await course_groups(client, course_id, moodle_user_id)
+    if roster:
+        return expected in {_normalize_group(name) for name in roster}
+    if not allow_profile or not _ACADEMIC_GROUP.fullmatch(expected):
+        return False
+    department = await profile_department(client, course_id, moodle_user_id)
+    return expected == _normalize_group(department)
