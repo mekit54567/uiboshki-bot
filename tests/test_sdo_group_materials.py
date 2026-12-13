@@ -82,6 +82,12 @@ async def test_connect_imports_a_hundred_group_materials_in_batches(db, monkeypa
     assert len(imported) == 100 and {f["title"] for f in imported} == {f"Материал {i}" for i in range(100, 200)}
     assert "по алгоритмам" in await db.get_file_text(imported[0]["id"])
 
+    await groups.enter(101)
+    assert len(await db.get_files()) == 100
+    membership.course_groups.return_value = {"БСБО-23-26"}
+    await materials.sync_user(101)
+    assert not await db.get_files()
+
 
 @pytest.mark.asyncio
 async def test_group_matching_and_signed_links_are_rechecked(db, monkeypatch):

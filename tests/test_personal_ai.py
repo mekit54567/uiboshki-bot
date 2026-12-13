@@ -257,7 +257,8 @@ async def test_telegram_attachment_uses_own_course_and_revocable_links(linked, d
     assert "дисперсии" in call(c, tokens, "lecture_text", file_id=fid)["text"]
     assert rpc(c, tokens, "tools/call", {"name": "lecture_text", "arguments": {"file_id": other}}).json()["result"]["isError"]
 
-    async def pdf(file_id, *args):
+    async def pdf(file_id, *args, viewer=0):
+        assert viewer == 0
         assert file_id == fid
         return Response(b"%PDF-lecture")
 
