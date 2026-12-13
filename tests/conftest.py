@@ -60,6 +60,16 @@ def _sdo_breaker_reset():
 
 
 @pytest.fixture(autouse=True)
+def _no_group_link_network(monkeypatch):
+    from kapibara.features.sdo import group_link
+
+    async def no_group(cookie):
+        return None
+
+    monkeypatch.setattr(group_link, "resolve", no_group)
+
+
+@pytest.fixture(autouse=True)
 def _no_schedule_network(monkeypatch):
     """Кнопки предметов (/solve, /upload) строятся из расписания группы —
     в тестах без сети: иначе каждый такой тест ходил бы за ical МИРЭА."""

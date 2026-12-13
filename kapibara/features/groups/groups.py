@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 MIRROR = "https://english.mirea.ru/schedule/api/ical/1/{id}"
 
 
+class GroupLocked(ValueError):
+    """Группу выбирает действующее подключение СДО."""
+
+
 def home_id() -> int:
     from kapibara.core.config import HOME_GROUP_ID
     return HOME_GROUP_ID
@@ -103,7 +107,14 @@ async def choose(user_id: int, group_id: int, bot=None) -> dict | None:
             return None
         name = title
         await upsert_group(group_id, name)
-    await set_user_group(user_id, group_id)
+    if not await set_user_group(user_id, group_id, respect_sdo=True):
+        from database.sdo import bound_sdo_group
+
+        current = await bound_sdo_group(user_id)
+        notice = (f"У тебя подключено СДО для группы {current['name']}." if current else
+                  "У тебя подключено СДО. Капибара ещё определяет группу.")
+        raise GroupLocked(f"Сменить группу сейчас нельзя. {notice} "
+                          "Расписание другой группы можно посмотреть через поиск во вкладке «Неделя».")
     logger.info(f"группа: {user_id} → {name} ({group_id})")
     return {"id": group_id, "name": name, "own": group_id == home_id()}
 

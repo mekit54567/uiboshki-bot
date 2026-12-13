@@ -411,6 +411,7 @@ async def test_starosta_shared_cookie_honest_status(db, moodle, monkeypatch):
 
     moodle.logged_in = False                     # СДО разлогинил общую куку
     assert c.get("/api/sdo/grades", headers=h).status_code == 403
+    await sdo_accounts.note_shared(False)        # общий вход проверяет его собственный keepalive
     st = c.get("/api/sdo/status", headers=h).json()
     assert (st["state"], st["shared"]) == ("expired", True)
 

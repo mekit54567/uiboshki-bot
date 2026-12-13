@@ -10,10 +10,10 @@ _METHOD = "core_courseformat_get_state"
 _MAX_JSON_BYTES = 2 * 1024 * 1024
 
 
-async def _course_state(client: httpx.AsyncClient, course_id: int) -> dict:
+async def _course_state(client: httpx.AsyncClient, course_id: int) -> dict | None:
     session = await _dashboard_session(client)
     if session is None:
-        return {}
+        return None
 
     url = _url("/lib/ajax/service.php").copy_merge_params({"sesskey": session[1], "info": _METHOD})
     request = [{"index": 0, "methodname": _METHOD, "args": {"courseid": course_id}}]
@@ -21,7 +21,7 @@ async def _course_state(client: httpx.AsyncClient, course_id: int) -> dict:
         async with client.stream("POST", url, json=request, follow_redirects=False) as response:
             media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
             if response.status_code != 200 or response.url != url or media_type != "application/json":
-                return {}
+                return None
             body = bytearray()
             async for chunk in response.aiter_bytes(chunk_size=65536):
                 if len(body) + len(chunk) > _MAX_JSON_BYTES:
@@ -31,10 +31,14 @@ async def _course_state(client: httpx.AsyncClient, course_id: int) -> dict:
             if not isinstance(reply, list) or len(reply) != 1 or not isinstance(reply[0], dict):
                 return {}
             data = reply[0].get("data")
+            if reply[0].get("error") is True:
+                return None
             if reply[0].get("error") is not False or not isinstance(data, str):
                 return {}
             state = json.loads(data)
-    except (ValueError, httpx.HTTPError):
+    except httpx.HTTPError:
+        return None
+    except ValueError:
         return {}
     return state if isinstance(state, dict) else {}
 
@@ -51,22 +55,43 @@ def _modules_in_sections(course: dict, sections: list) -> dict[int, int] | None:
     if section_ids is None:
         return None
 
-    parent_by_module: dict[int, int] = {}
-    seen_sections: set[int] = set()
+    sections_by_id: dict[int, dict] = {}
     for section in sections:
         if not isinstance(section, dict):
             return None
         section_id = section.get("id")
-        if type(section_id) is not int or section_id not in section_ids or section_id in seen_sections:
+        if type(section_id) is not int or section_id not in section_ids or section_id in sections_by_id:
             return None
-        seen_sections.add(section_id)
-        if section.get("visible") is not True:
+        sections_by_id[section_id] = section
+    if sections_by_id.keys() != section_ids:
+        return None
+
+    parent_by_module: dict[int, int] = {}
+    for section_id, section in sections_by_id.items():
+        if not _section_visible(section_id, sections_by_id):
             continue
         module_ids = _ids(section.get("cmlist"))
         if module_ids is None or parent_by_module.keys() & module_ids:
             return None
         parent_by_module.update(dict.fromkeys(module_ids, section_id))
-    return parent_by_module if section_ids == seen_sections else None
+    return parent_by_module
+
+
+def _section_visible(section_id: int, sections: dict[int, dict]) -> bool:
+    seen = set()
+    while section_id not in seen:
+        seen.add(section_id)
+        section = sections.get(section_id)
+        if (section is None or section.get("visible") is not True or section.get("uservisible") is False
+                or section.get("hasrestrictions") is True or section.get("availabilityinfo")):
+            return False
+        parent_id = section.get("parentsectionid")
+        if parent_id is None or parent_id == 0:
+            return True
+        if type(parent_id) is not int or parent_id <= 0:
+            return False
+        section_id = parent_id
+    return False
 
 
 def _is_open_module(module: dict, module_id: int) -> bool:
@@ -78,6 +103,8 @@ def _is_open_module(module: dict, module_id: int) -> bool:
         or module.get("uservisible") is not True
         or module.get("accessvisible") is not True
         or module.get("stealth") is not False
+        or module.get("hascmrestrictions") is True
+        or module.get("availabilityinfo")
     ):
         return False
     url = module.get("url")
@@ -90,17 +117,17 @@ def _is_open_module(module: dict, module_id: int) -> bool:
         return False
 
 
-async def open_course_modules(client: httpx.AsyncClient, course_id: int) -> set[int]:
-    """ID видимых ресурсов и папок курса с положительным accessvisible.
+async def course_module_scope(client: httpx.AsyncClient, course_id: int) -> set[int] | None:
+    """Фильтр штатных ресурсов Moodle. None — AJAX недоступен.
 
-    С Moodle 5.1 accessvisible может подтверждать доступ текущего студента.
-    Ни в одной из этих версий поле не подтверждает условия родительского
-    раздела. Для общей публикации нужен отдельный доверенный перечень модулей
-    группы или проверка доступа каждого читателя через СДО.
+    Учитываем признаки скрытия и ограничений на модулях и разделах.
+    Пустой результат из доступного состояния запрещает импорт всего курса.
     """
     if type(course_id) is not int or course_id <= 0:
         return set()
     state = await _course_state(client, course_id)
+    if state is None:
+        return None
     course, sections, modules = state.get("course"), state.get("section"), state.get("cm")
     if not isinstance(course, dict) or not isinstance(sections, list) or not isinstance(modules, list):
         return set()
@@ -126,3 +153,7 @@ async def open_course_modules(client: httpx.AsyncClient, course_id: int) -> set[
         ):
             open_modules.add(module_id)
     return open_modules
+
+
+async def open_course_modules(client: httpx.AsyncClient, course_id: int) -> set[int]:
+    return await course_module_scope(client, course_id) or set()

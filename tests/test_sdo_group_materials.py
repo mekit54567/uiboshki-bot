@@ -10,7 +10,7 @@ from kapibara.core import config
 from kapibara.features.ai import semantic_index
 from kapibara.features.lectures import storage
 from kapibara.features.privacy import privacy
-from kapibara.features.sdo import availability, files, materials, membership
+from kapibara.features.sdo import availability, files, group_link, materials, membership
 from kapibara.ops import backup
 from tests.test_lecture_storage import _pdf
 from tests.test_webapp_home import BOT_TOKEN, _make_init_data
@@ -42,6 +42,7 @@ async def test_connect_imports_a_hundred_group_materials_in_batches(db, monkeypa
     queued = []
     monkeypatch.setattr(materials, "request", lambda uid, *, import_files=False: queued.append((uid, import_files)))
     monkeypatch.setattr(materials.accounts, "check", AsyncMock(return_value=True))
+    monkeypatch.setattr(group_link, "resolve", AsyncMock(return_value={"id": GROUP, "name": GROUP_NAME}))
     client = TestClient(server.app)
     headers = {"X-Telegram-Init-Data": _make_init_data(user={"id": 101, "first_name": "Test"})}
     response = client.post("/api/v1/sdo/connect", json={"cookie": "SyntheticCookie2026", "agree": True}, headers=headers)
@@ -66,7 +67,7 @@ async def test_connect_imports_a_hundred_group_materials_in_batches(db, monkeypa
     monkeypatch.setattr(membership, "course_groups", AsyncMock(return_value={GROUP_NAME}))
     course = {"id": COURSE, "name": "Алгоритмы"}
     monkeypatch.setattr(files, "list_courses", AsyncMock(return_value=[course]))
-    monkeypatch.setattr(availability, "open_course_modules", AsyncMock(return_value=set(range(100, 201))))
+    monkeypatch.setattr(availability, "course_module_scope", AsyncMock(return_value=set(range(100, 201))))
     resources = [files.SdoFile(COURSE, "Алгоритмы", f"Материал {mid}", "other", f"sdo:{mid}",
                               f"/mod/resource/view.php?id={mid}&redirect=1") for mid in range(100, 202)]
     scan = AsyncMock(return_value=files.SdoCourse(COURSE, course["name"], "Алгоритмы", resources))
@@ -84,9 +85,6 @@ async def test_connect_imports_a_hundred_group_materials_in_batches(db, monkeypa
 
     await groups.enter(101)
     assert len(await db.get_files()) == 100
-    membership.course_groups.return_value = {"БСБО-23-26"}
-    await materials.sync_user(101)
-    assert not await db.get_files()
 
 
 @pytest.mark.asyncio
@@ -108,16 +106,16 @@ async def test_group_matching_and_signed_links_are_rechecked(db, monkeypatch):
                                        source=f"sdo:group:{GROUP}:{COURSE}:sdo:511", title="Лекция",
                                        subject="Курс", ref=ref, name="file.pdf", category="lecture", text="Лекция")
     await semantic_index.index_pending(None)
-    for identifier, visible in ((211, True), (212, True), (213, False), (214, False)):
+    for identifier, visible in ((211, True), (212, True), (213, False), (214, True)):
         await groups.enter(identifier)
         assert bool(await db.get_files()) is visible
     await groups.enter(211)
     await db.delete_sdo_session(211)
     assert await db.get_files()
     await db.save_sdo_session(211, "new-connection")
-    assert not await db.get_files()
+    assert await db.get_files()
     await db.delete_sdo_session(211)
-    assert not await db.get_files()
+    assert await db.get_files()
 
     client = TestClient(server.app)
     headers = {"X-Telegram-Init-Data": _make_init_data(user={"id": 212, "first_name": "Test"})}
@@ -145,3 +143,21 @@ async def test_unencrypted_backup_excludes_group_materials(db, monkeypatch):
     assert b"unique-private" not in data
     assert b"local:missing" not in data
     assert await db.get_file_text(private) == "unique-private-lecture-text"
+
+
+@pytest.mark.asyncio
+async def test_import_keeps_a_legacy_moodle_file_already_shared_with_the_group(db, monkeypatch):
+    monkeypatch.setattr(config, "HOME_GROUP_ID", GROUP)
+    await _student(db, 215, connected=True)
+    await db.add_file("Ранее загруженная лекция", "Курс", "old-file", "old.pdf", 215,
+                      source="sdo:511", group_id=GROUP)
+    assert await sdo_materials.legacy_sources(GROUP) == {"sdo:511"}
+    assert await sdo_materials.legacy_sources(OTHER_GROUP) == set()
+
+    generation = (await db.get_sdo_session(215))["link_generation"]
+    await sdo_materials.grant_course_proof(215, GROUP, generation, COURSE)
+    assert await sdo_materials.save_file(215, GROUP, generation, course_id=COURSE,
+                                         source=f"sdo:group:{GROUP}:{COURSE}:sdo:511", title="Лекция",
+                                         subject="Курс", ref="local:new", name="new.pdf", category="lecture", text="") is None
+    await groups.enter(215)
+    assert [file["title"] for file in await db.get_files()] == ["Ранее загруженная лекция"]

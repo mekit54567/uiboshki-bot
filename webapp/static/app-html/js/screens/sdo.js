@@ -91,6 +91,7 @@ function openSdoConnect() {
   return new Promise((resolve) => {
     Nav.push((body) => {
       let st = null, loadError = null, error = null, busy = false, agree = false, cookie = "", guide = "", alive = true;
+      let groupChanged = false;
       const statusCard = (color, title, text) => `<div class="hx"><div class="tile row" style="gap:var(--l)">
         <i class="st-sdot" style="background:${color};box-shadow:0 0 8px color-mix(in srgb, ${color} 50%, transparent)"></i>
         <div class="grow"><div class="bd b6" style="--sz:16px">${esc(title)}</div>${text ? `<div class="bd mut" style="--sz:13px">${esc(text)}</div>` : ""}</div></div></div>`;
@@ -108,7 +109,7 @@ function openSdoConnect() {
             : statusCard("var(--muted)", "Не подключено", "Сроки группы видны и без этого");
           if (st.materials_available === true) {
             html += `<div class="bd mut" style="--sz:14px;padding:var(--l) var(--xl) 0">
-              Общие файлы курсов автоматически появятся в разделе «Файлы», если группы в твоём СДО и Капибаре совпадают.
+              Общие файлы курсов автоматически появятся в разделе «Файлы» твоей группы.
               Твои ответы и баллы остаются личными.</div>`;
           }
           if (state === "ok") {
@@ -180,7 +181,17 @@ function openSdoConnect() {
         tick();
         if (document.activeElement) document.activeElement.blur();
         await act(() => Api.post("/sdo/connect", { cookie: v, agree: true, via: "paste" }));
-        if (st && st.state === "ok" && !error) { cookie = ""; draw(); }
+        if (st && st.state === "ok" && !error) {
+          cookie = "";
+          if (st.group_changed === true) {
+            groupChanged = true;
+            const name = st.sdo_group && st.sdo_group.name;
+            toast(name ? `Твоя группа в Капибаре теперь ${name}` : "Группа обновлена по СДО", "done");
+          } else if (st.group_pending === true) {
+            toast("Капибара пока не смогла определить группу в СДО.");
+          }
+          draw();
+        }
       };
       on(body, {
         back: () => Nav.pop(),
@@ -222,7 +233,11 @@ function openSdoConnect() {
       stAppLinks().then((l) => { guide = l.sdo_guide || ""; if (alive && guide && st && st.state !== "ok") draw(); }).catch(() => {});
       draw();
       load();
-      return () => { alive = false; resolve(); };
+      return () => {
+        alive = false;
+        if (groupChanged) Promise.resolve().then(() => Tabs.rebuild());
+        resolve();
+      };
     });
   });
 }

@@ -8,7 +8,7 @@ from tests.test_group_sdo import DONOR, OTHER, _events, group  # noqa: F401 — 
 
 
 @pytest.mark.asyncio
-async def test_vanished_task_goes_after_two_syncs(group, monkeypatch):  # noqa: F811
+async def test_partial_group_calendar_does_not_remove_previous_deadlines(group, monkeypatch):  # noqa: F811
     from kapibara.features.groups import sync as group_sync
     db = group
     shown = [_events(7, 8)]
@@ -30,14 +30,14 @@ async def test_vanished_task_goes_after_two_syncs(group, monkeypatch):  # noqa: 
     assert (await group_sync.sync_group(OTHER))["gone"] == []        # раз не видно — может, сбой
     ids = {d["external_id"] for d in await db.get_sdo_deadlines()}
     assert f"sdo:{OTHER}:8" in ids
-    assert (await group_sync.sync_group(OTHER))["gone"] == ["Практика 8 · Финансовый анализ"]
+    assert (await group_sync.sync_group(OTHER))["gone"] == []
     ids = {d["external_id"] for d in await db.get_sdo_deadlines()}
-    assert f"sdo:{OTHER}:8" not in ids and f"sdo:{OTHER}:7" in ids
+    assert f"sdo:{OTHER}:8" in ids and f"sdo:{OTHER}:7" in ids
     assert "sdo:999" in ids and await db.get_deadline(home)          # своя группа — не тронута
     assert not await db.is_deadline_skipped(f"sdo:{OTHER}:8")        # вернётся в СДО — вернётся и тут
 
     shown[0] = _events(7, 8)
-    assert (await group_sync.sync_group(OTHER))["added"] == 1
+    assert (await group_sync.sync_group(OTHER))["added"] == 0
 
 
 @pytest.mark.asyncio

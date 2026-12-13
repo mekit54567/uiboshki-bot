@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uiboshki/api/api.dart';
 import 'package:uiboshki/api/models.dart';
 import 'package:uiboshki/main.dart';
 import 'package:uiboshki/widgets/common.dart';
@@ -23,6 +26,26 @@ void main() {
     await api.logout();
     await expectLater(api.get('/me'), throwsA(anything));
     expect(api.offlineSince.value, isNull);
+  });
+
+  test('новая группа из СДО сбрасывает сохранённые данные группы и сохраняет чаты', () async {
+    final saved = jsonEncode({'at': DateTime.now().toIso8601String(), 'body': '{"items":[]}'});
+    SharedPreferences.setMockInitialValues({'uib_cache:/files': saved, 'uib_cache:chats': 'мои чаты'});
+    final api = fakeApi(
+      overrides: const {
+        'POST /api/sdo/connect': {
+          'state': 'ok',
+          'group_changed': true,
+          'sdo_group': {'id': 5001, 'name': 'УИБО-01-24'},
+        },
+      },
+    );
+
+    expect(await Api.fromCache(() => api.get('/files')), isNotNull);
+    await api.post('/sdo/connect', {'cookie': 'test-session'});
+    expect(await Api.fromCache(() => api.get('/files')), isNull);
+    expect(api.groupRevision.value, 1);
+    expect((await SharedPreferences.getInstance()).getString('uib_cache:chats'), 'мои чаты');
   });
 
   // 5.101 (Никита 18.10): плашки «Без сети · данные от …» больше нет —

@@ -55,6 +55,27 @@ void main() {
     await t.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('после автоматического переноса СДО сообщает новую группу', (t) async {
+    SharedPreferences.setMockInitialValues({sdoPageLoginKey: true});
+    phone(t);
+    final api = fakeApi(
+      overrides: {
+        ...expired,
+        'POST /api/sdo/connect': {
+          'state': 'ok',
+          'group_changed': true,
+          'sdo_group': {'id': 5001, 'name': 'УИБО-01-24'},
+        },
+      },
+    );
+
+    await t.pumpWidget(host(SdoConnectScreen(api: api, webLogin: true)));
+    await settle(t);
+    expect(find.text('Твоя группа в Капибаре теперь УИБО-01-24'), findsOneWidget);
+    expect(find.text('Вход в СДО обновлён'), findsNothing);
+    await t.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('МИРЭА не помнит — обычная кнопка «Войти в СДО», и не чаще раза в 30 мин', (t) async {
     SharedPreferences.setMockInitialValues({'uib_toured': true, sdoPageLoginKey: true});
     phone(t);

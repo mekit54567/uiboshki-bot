@@ -24,6 +24,15 @@ const reloginTimeout = Duration(seconds: 20);
 /// Невидимый вход: новая MoodleSession или null (МИРЭА не помнит, нет сети).
 typedef SdoSilentLogin = Future<String?> Function(BuildContext context);
 
+String? sdoGroupNotice(Map response) {
+  final group = response['sdo_group'];
+  if (response['group_changed'] == true && group is Map && group['name'] is String) {
+    return 'Твоя группа в Капибаре теперь ${group['name']}';
+  }
+  if (response['group_pending'] == true) return 'Капибара пока не смогла определить группу в СДО.';
+  return null;
+}
+
 class SdoRelogin {
   /// Тесты подменяют окно и «телефон ли это».
   static SdoSilentLogin? silent;
@@ -50,8 +59,8 @@ class SdoRelogin {
   }
 
   /// Вход устарел — попробовать обновить. true — обновился, сервер говорит «ok».
-  static Future<bool> run(BuildContext context, Api api) =>
-      _running ??= _run(context, api).whenComplete(() => _running = null);
+  static Future<bool> run(BuildContext context, Api api, {bool announce = false}) =>
+      _running ??= _run(context, api, announce: announce).whenComplete(() => _running = null);
 
   /// Для оболочки приложения: спросить сервер, только если обновлять есть кому и пора.
   static Future<bool> refreshIfExpired(BuildContext context, Api api) async {
@@ -75,7 +84,7 @@ class SdoRelogin {
     return last == null || now().difference(DateTime.fromMillisecondsSinceEpoch(last)) >= reloginEvery;
   }
 
-  static Future<bool> _run(BuildContext context, Api api) async {
+  static Future<bool> _run(BuildContext context, Api api, {required bool announce}) async {
     if (!await due()) return false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_lastKey, now().millisecondsSinceEpoch);
@@ -84,7 +93,12 @@ class SdoRelogin {
     if (cookie == null || cookie.isEmpty) return false;
     try {
       final r = await api.post('/sdo/connect', {'cookie': cookie, 'via': 'silent'});
-      return r is Map && r['state'] == 'ok';
+      if (r is! Map || r['state'] != 'ok') return false;
+      final notice = sdoGroupNotice(r);
+      if (context.mounted && (announce || notice != null)) {
+        showToast(context, notice ?? 'Вход в СДО обновлён', kind: ToastKind.done);
+      }
+      return true;
     } catch (_) {
       return false;
     }

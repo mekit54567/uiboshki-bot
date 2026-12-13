@@ -182,6 +182,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     AppPush.tab.addListener(_pushTab);
     DarkVote.stage.addListener(_darkCheck);
+    widget.api.groupRevision.addListener(_refreshGroup);
     _visit();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _ensureGroup();
@@ -209,6 +210,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     AppPush.tab.removeListener(_pushTab);
     DarkVote.stage.removeListener(_darkCheck);
+    widget.api.groupRevision.removeListener(_refreshGroup);
     Api.onOk = null;
     AchStore.onUnlock = null;
     AchStore.openTab = null;
@@ -291,13 +293,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   Future<void> pickGroup({bool required = false}) async {
-    final g = await Navigator.of(context).push<Map<String, dynamic>>(
+    await Navigator.of(context).push<Map<String, dynamic>>(
       MaterialPageRoute(
         builder: (_) => GroupPickScreen(api: widget.api, required: required),
       ),
     );
-    if (g != null && mounted) setState(() => _epoch++);
   }
+
+  void _refreshGroup() => setState(() => _epoch++);
 
   Future<void> _maybeTour() async {
     final prefs = await SharedPreferences.getInstance();

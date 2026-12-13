@@ -120,7 +120,12 @@ class Api {
   /// запаса, и плашка показывала то 12:50, то 12 октября — смотря какой запрос
   /// не дождался последним. Ошибку видно там, где не прошло действие.
   final offlineSince = ValueNotifier<DateTime?>(null);
+  final groupRevision = ValueNotifier<int>(0);
   static const _cachePrefix = 'uib_cache:';
+  static final _groupPath = RegExp(
+    r'^/(me|today|day|week|schedule|subjects|notes|files|lecture-search|homework|deadlines|sdo|notify|rating|optional)([/?]|$)',
+  );
+  int _groupEpoch = 0;
   static const timeout = Duration(seconds: 8);
 
   /// Сколько ещё ждать ответ, который не уложился в [timeout]: экран уже
@@ -148,14 +153,16 @@ class Api {
       if (cached == null) throw StateError('нет в запасе');
       return cached.body;
     }
+    final epoch = _groupEpoch;
     final req = _client.get(_uri(path), headers: _headers);
     final http.Response r;
     try {
       r = await req.timeout(timeout);
     } catch (e) {
+      if (_groupPath.hasMatch(path) && epoch != _groupEpoch) rethrow;
       final cached = await _cached(path).catchError((_) => null);
       if (cached == null) rethrow;
-      if (e is TimeoutException) unawaited(_late(path, req));
+      if (e is TimeoutException) unawaited(_late(path, req, epoch));
       offlineSince.value = cached.at;
       return cached.body;
     }
@@ -163,20 +170,21 @@ class Api {
     offlineSince.value = null;
     onOk?.call('GET', path, null, body);
     // Запас — в фоне: показ данных не ждёт памяти телефона и не падает из-за неё.
-    if (!path.startsWith('/auth/')) unawaited(_remember(path, r).catchError((_) {}));
+    if (!path.startsWith('/auth/')) unawaited(_remember(path, r, epoch).catchError((_) {}));
     return body;
   }
 
   /// Опоздавший ответ — только в запас, экран его не ждёт.
-  Future<void> _late(String path, Future<http.Response> req) async {
+  Future<void> _late(String path, Future<http.Response> req, int epoch) async {
     try {
       final r = await req.timeout(lateTimeout);
-      if (r.statusCode < 400 && !path.startsWith('/auth/')) await _remember(path, r);
+      if (r.statusCode < 400 && !path.startsWith('/auth/')) await _remember(path, r, epoch);
     } catch (_) {}
   }
 
-  Future<void> _remember(String path, http.Response r) async {
+  Future<void> _remember(String path, http.Response r, int epoch) async {
     final prefs = await SharedPreferences.getInstance();
+    if (_groupPath.hasMatch(path) && epoch != _groupEpoch) return;
     await prefs.setString(
       '$_cachePrefix$path',
       jsonEncode({'at': DateTime.now().toIso8601String(), 'body': utf8.decode(r.bodyBytes)}),
@@ -184,7 +192,9 @@ class Api {
   }
 
   Future<({DateTime at, dynamic body})?> _cached(String path) async {
+    final epoch = _groupEpoch;
     final prefs = await SharedPreferences.getInstance();
+    if (_groupPath.hasMatch(path) && epoch != _groupEpoch) return null;
     final raw = prefs.getString('$_cachePrefix$path');
     if (raw == null) return null;
     final j = jsonDecode(raw);
@@ -204,6 +214,22 @@ class Api {
       await prefs.remove(k);
     }
     offlineSince.value = null;
+  }
+
+  Future<void> _groupChanged() async {
+    _groupEpoch++;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keys = prefs.getKeys().where(
+        (k) => k.startsWith(_cachePrefix) && _groupPath.hasMatch(k.substring(_cachePrefix.length)),
+      );
+      for (final k in keys.toList()) {
+        await prefs.remove(k);
+      }
+    } finally {
+      offlineSince.value = null;
+      groupRevision.value++;
+    }
   }
 
   /// Сколько ждать ответ на действие. У GET свой [timeout] и запас, у
@@ -236,6 +262,10 @@ class Api {
   Future<dynamic> post(String path, [Object? body]) async {
     _noCacheZone();
     final r = _decode(await _write(path, _client.post(_uri(path), headers: _headers, body: jsonEncode(body ?? {}))));
+    if (r is Map &&
+        ((path == '/me/group' && r['group'] is Map) || (path == '/sdo/connect' && r['group_changed'] == true))) {
+      await _groupChanged().catchError((_) {});
+    }
     onOk?.call('POST', path, body, r);
     return r;
   }

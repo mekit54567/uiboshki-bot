@@ -220,9 +220,9 @@ async def test_personal_grades_follow_selected_group(db, monkeypatch):
     assert client.get("/api/v1/sdo/grades/761", headers=home_headers).status_code == 404
 
     switched = client.post("/api/v1/me/group", json={"id": HOME_GROUP_ID}, headers=foreign_headers)
-    assert switched.status_code == 200
-    assert client.get("/api/v1/sdo/grades", headers=foreign_headers).json()["courses"] == []
-    assert client.get("/api/v1/sdo/grades/761", headers=foreign_headers).status_code == 404
+    assert switched.status_code == 409
+    assert [course["id"] for course in client.get("/api/v1/sdo/grades", headers=foreign_headers).json()["courses"]] == [761]
+    assert client.get("/api/v1/sdo/grades/761", headers=foreign_headers).status_code == 200
     assert client.get("/api/v1/sdo/status", headers=foreign_headers).json()["state"] == "ok"
 
 

@@ -77,7 +77,10 @@ async def api_group_admin_request(user: dict = CurrentUser):
 async def api_set_group(body: GroupBody, user: dict = CurrentUser):
     from kapibara.features.groups import groups
     from webapp import deps
-    g = await groups.choose(user["id"], body.id, deps.tg_bot())
+    try:
+        g = await groups.choose(user["id"], body.id, deps.tg_bot())
+    except groups.GroupLocked as e:
+        raise HTTPException(409, str(e)) from None
     if not g:
         raise HTTPException(404, "Такой группы нет")
     return {"group": g}

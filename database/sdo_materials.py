@@ -2,15 +2,22 @@
 
 from database._conn import connect
 from database.files import text_hash
-from database.groups import SDO_MATERIAL_MEMBER
+from database.groups import SDO_MATERIAL_MEMBER, file_scope_sql, home
+from database.sdo import SDO_GROUP_LINK
 
 
-async def connection(user_id: int) -> tuple[int, str] | None:
+_BOUND = "EXISTS (SELECT 1 FROM consents c WHERE c.user_id=s.user_id AND c.kind=? " \
+         "AND c.version=u.group_id || ':' || s.link_generation)"
+
+
+async def connection(user_id: int, *, require_group: bool = False) -> tuple[int, str] | None:
+    scope = f" AND {_BOUND}" if require_group else ""
+    params = (user_id, SDO_GROUP_LINK) if require_group else (user_id,)
     async with connect() as db:
         return await (await db.execute(
             "SELECT u.group_id, s.link_generation FROM sdo_sessions s JOIN users u USING(user_id) "
-            "WHERE s.user_id=? AND s.status='ok' AND u.group_id > 0 AND s.link_generation IS NOT NULL",
-            (user_id,),
+            "WHERE s.user_id=? AND s.status='ok' AND u.group_id > 0 AND s.link_generation IS NOT NULL" + scope,
+            params,
         )).fetchone()
 
 
@@ -43,17 +50,36 @@ async def revoke_course_proof(user_id: int, group_id: int, generation: str, cour
         await db.commit()
 
 
-async def connected_users(groups: set[int], after: int, limit: int) -> list[int]:
-    if not groups:
+async def connected_users(groups: set[int] | None, after: int, limit: int) -> list[int]:
+    if groups is not None and not groups:
         return []
-    placeholders = ",".join("?" for _ in groups)
+    scope = _BOUND if groups is None else "u.group_id IN (" + ",".join("?" for _ in groups) + ")"
+    params = (SDO_GROUP_LINK,) if groups is None else tuple(groups)
     async with connect() as db:
         rows = await (await db.execute(
             "SELECT s.user_id FROM sdo_sessions s JOIN users u USING(user_id) "
-            f"WHERE s.status='ok' AND u.group_id IN ({placeholders}) AND s.user_id>? ORDER BY s.user_id LIMIT ?",
-            (*groups, after, limit),
+            f"WHERE s.status='ok' AND {scope} AND s.user_id>? ORDER BY s.user_id LIMIT ?",
+            (*params, after, limit),
         )).fetchall()
         return [r[0] for r in rows]
+
+
+async def legacy_sources(group_id: int) -> set[str]:
+    """Источники прежней выгрузки, уже видимые в этой группе."""
+    async with connect() as db:
+        rows = await (await db.execute(
+            f"SELECT f.source FROM files f WHERE {file_scope_sql()} "
+            "AND f.source LIKE 'sdo:%' AND f.source NOT LIKE 'sdo:group:%'",
+            (group_id, group_id),
+        )).fetchall()
+        sources = {r[0] for r in rows}
+        if group_id == home():
+            await db.execute("CREATE TABLE IF NOT EXISTS files_skipped (source TEXT PRIMARY KEY)")
+            skipped = await (await db.execute(
+                "SELECT source FROM files_skipped WHERE source LIKE 'sdo:%' AND source NOT LIKE 'sdo:group:%'"
+            )).fetchall()
+            sources.update(r[0] for r in skipped)
+        return sources
 
 
 async def save_file(user_id: int, group_id: int, generation: str, *, course_id: int, source: str, title: str,
@@ -64,6 +90,10 @@ async def save_file(user_id: int, group_id: int, generation: str, *, course_id: 
         await db.execute("CREATE TABLE IF NOT EXISTS files_skipped (source TEXT PRIMARY KEY)")
         if await (await db.execute("SELECT 1 FROM files WHERE source=? UNION SELECT 1 FROM files_skipped WHERE source=?",
                                   (source, source))).fetchone():
+            return None
+        older_source = source.removeprefix(f"sdo:group:{group_id}:{course_id}:")
+        if await (await db.execute(f"SELECT 1 FROM files f WHERE f.source=? AND {file_scope_sql()}",
+                                  (older_source, group_id, group_id))).fetchone():
             return None
         cur = await db.execute(
             "INSERT INTO files (title, subject, file_id, file_name, uploaded_by, category, source, group_id) "

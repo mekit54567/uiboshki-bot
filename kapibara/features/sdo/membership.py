@@ -94,6 +94,26 @@ async def current_user_id(client: httpx.AsyncClient) -> int | None:
     return session[0] if session is not None else None
 
 
+async def profile_department(client: httpx.AsyncClient, course_id: int, user_id: int) -> str:
+    """Поле подразделения в профиле вошедшего студента внутри его курса."""
+    page = _url("/user/view.php").copy_merge_params({"id": user_id, "course": course_id})
+    document = await _document(client, page)
+    if document is None:
+        return ""
+    identity = _session_identity(_config(document))
+    if identity is None or identity[:2] != (user_id, course_id):
+        return ""
+    values = set()
+    for cell in document.select("dt"):
+        label = " ".join(cell.get_text(" ", strip=True).casefold().split())
+        if label not in {"подразделение (группа)", "department (group)", "department"}:
+            continue
+        value = cell.find_next_sibling()
+        if value and value.name == "dd":
+            values.add(value.get_text(" ", strip=True))
+    return next(iter(values)) if len(values) == 1 else ""
+
+
 def _link_matches(link: Tag, page_url: httpx.URL, target: httpx.URL, **params: int) -> bool:
     href = link.get("href")
     if not isinstance(href, str):

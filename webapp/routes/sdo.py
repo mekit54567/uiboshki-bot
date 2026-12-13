@@ -94,10 +94,11 @@ class SdoComment(BaseModel):
 
 @router.get("/api/sdo/status")
 async def api_sdo_status(user: dict = CurrentUser):
+    from database.sdo import bound_sdo_group
     from kapibara.features.sdo.accounts import status_for
     user_id = user["id"]
-    await materials.verify_for_view(user_id)
-    return dict(await status_for(user_id), starosta=is_starosta(user_id), **await materials.status(user_id))
+    return dict(await status_for(user_id), starosta=is_starosta(user_id),
+                sdo_group=await bound_sdo_group(user_id), **await materials.status(user_id))
 
 
 @router.post("/api/sdo/recheck")
@@ -114,6 +115,7 @@ async def api_sdo_connect(body: SdoConnect, user: dict = CurrentUser,
                           x_telegram_init_data: str = Header(default=""), x_app: str = Header(default="")):
     from kapibara.features.privacy import privacy
     from kapibara.features.sdo import accounts as sdo_accounts
+    from kapibara.features.sdo import group_link
     from database import save_sdo_session
     from kapibara.core import ratelimit
     if not body.agree and await privacy.needs(user["id"], "sdo"):
@@ -134,11 +136,15 @@ async def api_sdo_connect(body: SdoConnect, user: dict = CurrentUser,
         from webapp.routes.legal import _via
         await privacy.give(user["id"], "sdo", _via(x_telegram_init_data, x_app))
     via = body.via if body.via in sdo_accounts.VIA else "paste"
-    await save_sdo_session(user["id"], sdo_accounts.encrypt(cookie), sdo_accounts.first_check_at(), via)
+    group = await group_link.resolve(cookie)
+    changed = await save_sdo_session(user["id"], sdo_accounts.encrypt(cookie), sdo_accounts.first_check_at(), via,
+                                     group=group)
     from kapibara.features.sdo import grades as sdo_grades
     sdo_grades.forget(user["id"])
-    materials.request(user["id"], import_files=True)
-    return dict(await sdo_accounts.status_for(user["id"]), **await materials.status(user["id"]))
+    if group:
+        group_link.sync_group_data(user["id"], group["id"])
+    return dict(await sdo_accounts.status_for(user["id"]), sdo_group=group, group_changed=changed,
+                group_pending=group is None, **await materials.status(user["id"]))
 
 
 class SdoShare(BaseModel):
@@ -350,8 +356,8 @@ async def api_sdo_remove_submission(body: SdoRemove, user: dict = CurrentUser):
 # ── Баллы БРС из СДО (sdo_grades.py) ─────────────────────────────────────────
 
 async def _sdo_cookie(user_id: int) -> str:
-    from kapibara.features.sdo.accounts import cookie_for
-    cookie = await cookie_for(user_id)
+    from kapibara.features.sdo.accounts import personal_cookie_for
+    cookie = await personal_cookie_for(user_id)
     if not cookie:
         raise HTTPException(status_code=403, detail="подключи СДО, чтобы видеть свои баллы")
     return cookie
