@@ -39,10 +39,14 @@ async def get_user_group(user_id: int) -> int | None:
         return row[0] if row else None
 
 
-async def set_user_group(user_id: int, group_id: int):
+async def set_user_group(user_id: int, group_id: int, *, respect_sdo: bool = False) -> bool:
+    guard = (" AND (group_id IS NULL OR group_id = ? OR NOT EXISTS "
+             "(SELECT 1 FROM sdo_sessions WHERE user_id = users.user_id))" if respect_sdo else "")
+    params = (group_id, user_id, group_id) if respect_sdo else (group_id, user_id)
     async with connect() as db:
-        await db.execute("UPDATE users SET group_id = ? WHERE user_id = ?", (group_id, user_id))
+        cursor = await db.execute("UPDATE users SET group_id = ? WHERE user_id = ?" + guard, params)
         await db.commit()
+        return cursor.rowcount > 0
 
 
 async def group_counts() -> list[dict]:
@@ -90,25 +94,11 @@ def scope_sql(alias: str = "") -> str:
     return f"COALESCE({col}group_id, {int(home())}) = ?"
 
 
-def file_scope_sql(alias: str = "f", *, viewer_id: int | None = None) -> str:
-    """Файлы группы и разрешение на материалы из закрытого СДО."""
-    uid = int((current_user.get() if viewer_id is None else viewer_id) or 0)
+def file_scope_sql(alias: str = "f") -> str:
+    """Общие материалы видны по выбранной группе, независимо от входа в СДО."""
     group = f"COALESCE({alias}.group_id, {int(home())})"
-    shared = (f"({group} = ? OR EXISTS "
-              f"(SELECT 1 FROM file_groups fg WHERE fg.file_id = {alias}.id AND fg.group_id = ?))")
-    verified = f"""EXISTS (
-        SELECT 1 FROM users u
-        LEFT JOIN sdo_sessions s ON s.user_id=u.user_id
-        WHERE u.user_id={uid} AND u.group_id={group} AND (
-            EXISTS (SELECT 1 FROM consents c WHERE c.user_id=u.user_id AND c.kind='{SDO_MATERIAL_MEMBER}'
-                AND {alias}.source LIKE 'sdo:group:' || substr(c.version, 1, length(c.version) - 32) || '%'
-                AND (s.status IS NULL OR s.status<>'ok' OR substr(c.version, -32)=s.link_generation))
-            OR (s.user_id IS NULL AND NOT EXISTS
-                (SELECT 1 FROM consents past WHERE past.user_id=u.user_id
-                 AND past.kind IN ('sdo', '{SDO_MATERIAL_MEMBER}', 'sdo_link_history')))
-        )
-    )"""
-    return f"({shared} AND (COALESCE({alias}.source, '') NOT LIKE 'sdo:group:%' OR {verified}))"
+    return (f"({group} = ? OR EXISTS "
+            f"(SELECT 1 FROM file_groups fg WHERE fg.file_id = {alias}.id AND fg.group_id = ?))")
 
 
 async def viewer_group(user_id: int | None) -> int:

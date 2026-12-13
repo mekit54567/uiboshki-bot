@@ -64,6 +64,14 @@ async def check(cookie: str) -> bool:
     return True
 
 
+async def personal_cookie_for(user_id: int) -> str | None:
+    """Баллы и личные ответы доступны через собственное подключение приложения."""
+    from database import get_sdo_session
+
+    row = await get_sdo_session(user_id)
+    return decrypt(row["cookie_enc"]) if row and row["status"] == "ok" else None
+
+
 async def cookie_for(user_id: int) -> str | None:
     """Рабочая кука человека. У старосты, если он свою не подключал, —
     общая из переменных хостинга (SDO_SESSION_COOKIE): это и есть его вход.

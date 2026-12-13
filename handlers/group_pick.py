@@ -31,7 +31,7 @@ async def ask_group(message: Message, state: FSMContext, intro: str = ""):
     await message.answer((intro + "\n\n" if intro else "") + ASK, parse_mode="HTML")
 
 
-@router.message(Command("group"))
+@router.message(Command("group"), F.text.regexp(r"^/group(?:@\w+)?\s*$"))
 async def cmd_group(message: Message, state: FSMContext):
     from kapibara.features.groups import groups
     from kapibara.features.privacy.privacy import upsert_user
@@ -58,7 +58,15 @@ async def group_query(message: Message, state: FSMContext):
 async def group_chosen(callback: CallbackQuery, state: FSMContext):
     from kapibara.features.groups import groups
     gid = data_of(callback).split(":", 1)[1]
-    g = await groups.choose(callback.from_user.id, int(gid), callback.bot) if gid.isdigit() else None
+    try:
+        g = await groups.choose(callback.from_user.id, int(gid), callback.bot) if gid.isdigit() else None
+    except groups.GroupLocked:
+        current = await groups.of_user(callback.from_user.id)
+        name = f" для группы {current['name']}" if current and current["name"] else ""
+        await state.clear()
+        await callback.answer(f"У тебя подключено СДО{name}. Для поиска расписания отправь /group и название группы.",
+                              show_alert=True)
+        return
     if not g:
         await callback.answer("Такой группы нет", show_alert=True)
         return

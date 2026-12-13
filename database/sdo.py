@@ -6,6 +6,23 @@ import aiosqlite
 
 from database._conn import connect
 
+SDO_GROUP_LINK = "sdo_group"
+_SDO_DEADLINE_OPTOUT = "sdo_group_deadlines_optout"
+
+
+async def _bind_group(db, user_id: int, generation: str, group: dict) -> bool:
+    group_id = group["id"]
+    row = await (await db.execute("SELECT group_id FROM users WHERE user_id=?", (user_id,))).fetchone()
+    if not row:
+        return False
+    await db.execute("INSERT OR IGNORE INTO groups(id, name) VALUES (?, ?)", (group_id, group["name"]))
+    await db.execute("UPDATE users SET group_id=? WHERE user_id=?", (group_id, user_id))
+    await db.execute("DELETE FROM consents WHERE user_id=? AND kind=?", (user_id, SDO_GROUP_LINK))
+    await db.execute("INSERT INTO consents(user_id, kind, version, via) VALUES (?, ?, ?, 'sdo')",
+                     (user_id, SDO_GROUP_LINK, f"{group_id}:{generation}"))
+    return row[0] != group_id
+
+
 
 async def save_score_points(user_id: int, day: str, scores: dict[int, float]):
     async with connect() as db:
@@ -68,9 +85,11 @@ async def get_last_scores(user_id: int) -> dict[int, float]:
         return dict(rows)
 
 
-async def save_sdo_session(user_id: int, cookie_enc: str, next_check_at: str | None = None, via: str | None = None):
+async def save_sdo_session(user_id: int, cookie_enc: str, next_check_at: str | None = None, via: str | None = None,
+                           *, group: dict | None = None) -> bool:
     """Новый вход поверх старого: «делиться с группой» остаётся, как было
     (раньше INSERT OR REPLACE сбрасывал его при каждом переподключении)."""
+    generation = secrets.token_hex(16)
     async with connect() as db:
         await db.execute(
             """INSERT INTO sdo_sessions(user_id,cookie_enc,status,checked_at,next_check_at,jitter_left,via,link_generation)
@@ -78,11 +97,51 @@ async def save_sdo_session(user_id: int, cookie_enc: str, next_check_at: str | N
                ON CONFLICT(user_id) DO UPDATE SET cookie_enc=excluded.cookie_enc, status='ok',
                checked_at=excluded.checked_at, next_check_at=excluded.next_check_at, jitter_left=3,
                via=excluded.via, link_generation=excluded.link_generation""",
-            (user_id, cookie_enc, next_check_at, via, secrets.token_hex(16)),
+            (user_id, cookie_enc, next_check_at, via, generation),
         )
         await db.execute("DELETE FROM ai_submission_pilot WHERE user_id=?", (user_id,))
         await db.execute("DELETE FROM consents WHERE user_id=? AND kind='sdo_materials_member'", (user_id,))
+        await db.execute("DELETE FROM consents WHERE user_id=? AND kind=?", (user_id, SDO_GROUP_LINK))
+        changed = await _bind_group(db, user_id, generation, group) if group else False
         await db.commit()
+        return changed
+
+
+async def bind_sdo_group(user_id: int, generation: str, group: dict) -> bool:
+    """Завершить проверку только для того входа, который проверяли в Moodle."""
+    async with connect() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        if not await (await db.execute(
+            "SELECT 1 FROM sdo_sessions WHERE user_id=? AND status='ok' AND link_generation=?",
+            (user_id, generation),
+        )).fetchone():
+            return False
+        await _bind_group(db, user_id, generation, group)
+        await db.commit()
+        return True
+
+
+async def bound_sdo_group(user_id: int) -> dict | None:
+    async with connect() as db:
+        row = await (await db.execute(
+            "SELECT g.id, g.name FROM sdo_sessions s JOIN users u USING(user_id) JOIN groups g ON g.id=u.group_id "
+            "JOIN consents c ON c.user_id=s.user_id AND c.kind=? AND c.version=u.group_id || ':' || s.link_generation "
+            "WHERE s.user_id=? AND s.status='ok'",
+            (SDO_GROUP_LINK, user_id),
+        )).fetchone()
+        return {"id": row[0], "name": row[1]} if row else None
+
+
+async def pending_sdo_groups(after: int, limit: int) -> list[dict]:
+    async with connect() as db:
+        db.row_factory = aiosqlite.Row
+        rows = await (await db.execute(
+            "SELECT s.user_id, s.cookie_enc, s.link_generation FROM sdo_sessions s WHERE s.status='ok' AND s.user_id>? "
+            "AND NOT EXISTS (SELECT 1 FROM consents c JOIN users u USING(user_id) WHERE c.user_id=s.user_id "
+            "AND c.kind=? AND c.version=u.group_id || ':' || s.link_generation) ORDER BY s.user_id LIMIT ?",
+            (after, SDO_GROUP_LINK, limit),
+        )).fetchall()
+        return [dict(row) for row in rows]
 
 
 async def get_sdo_session(user_id: int) -> dict | None:
@@ -140,9 +199,8 @@ async def set_sdo_next_check(user_id: int, next_check_at: str, jitter_left: int)
 
 async def delete_sdo_session(user_id: int):
     async with connect() as db:
-        await db.execute("INSERT OR IGNORE INTO consents(user_id, kind, version, via) "
-                         "SELECT user_id, 'sdo_link_history', '1', 'sdo' FROM sdo_sessions WHERE user_id=?", (user_id,))
         await db.execute("DELETE FROM sdo_sessions WHERE user_id=?", (user_id,))
+        await db.execute("DELETE FROM consents WHERE user_id=? AND kind=?", (user_id, SDO_GROUP_LINK))
         await db.execute("DELETE FROM ai_submission_pilot WHERE user_id=?", (user_id,))
         await db.commit()
 
@@ -156,29 +214,41 @@ async def set_sdo_share(user_id: int, share: bool) -> bool:
     """Согласие делиться дедлайнами СДО с группой. → есть ли вход."""
     async with connect() as db:
         cur = await db.execute("UPDATE sdo_sessions SET share=? WHERE user_id=?", (1 if share else 0, user_id))
+        if cur.rowcount:
+            if share:
+                await db.execute("DELETE FROM consents WHERE user_id=? AND kind=?", (user_id, _SDO_DEADLINE_OPTOUT))
+            else:
+                await db.execute("INSERT OR IGNORE INTO consents(user_id, kind, version, via) VALUES (?, ?, '1', 'sdo')",
+                                 (user_id, _SDO_DEADLINE_OPTOUT))
         await db.commit()
         return cur.rowcount > 0
 
 
-async def get_group_donors(group_id: int) -> list[dict]:
+_DONOR = """(COALESCE(s.share, 0) = 1 OR (? AND NOT EXISTS (
+    SELECT 1 FROM consents opt WHERE opt.user_id=s.user_id AND opt.kind=?) AND EXISTS (
+    SELECT 1 FROM consents c WHERE c.user_id=s.user_id AND c.kind=?
+    AND c.version=u.group_id || ':' || s.link_generation)))"""
+
+
+async def get_group_donors(group_id: int, *, include_personal: bool = False) -> list[dict]:
     """Живые входы людей группы, согласных делиться (свежепроверенные — первыми)."""
     async with connect() as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT s.* FROM sdo_sessions s JOIN users u ON u.user_id = s.user_id "
-            "WHERE u.group_id = ? AND s.status = 'ok' AND COALESCE(s.share, 0) = 1 "
-            "ORDER BY s.checked_at DESC", (group_id,))
+            f"WHERE u.group_id = ? AND s.status = 'ok' AND {_DONOR} "
+            "ORDER BY s.checked_at DESC", (group_id, include_personal, _SDO_DEADLINE_OPTOUT, SDO_GROUP_LINK))
         return [dict(r) for r in await cursor.fetchall()]
 
 
-async def get_sharing_groups() -> list[int]:
+async def get_sharing_groups(*, include_personal: bool = False) -> list[int]:
     """Чужие группы, где хоть кто-то делится СДО."""
     from kapibara.core.config import HOME_GROUP_ID
     async with connect() as db:
         rows = await (await db.execute(
             "SELECT DISTINCT u.group_id FROM sdo_sessions s JOIN users u ON u.user_id = s.user_id "
-            "WHERE s.status = 'ok' AND COALESCE(s.share, 0) = 1 AND u.group_id IS NOT NULL AND u.group_id != ?",
-            (HOME_GROUP_ID,))).fetchall()
+            f"WHERE s.status = 'ok' AND {_DONOR} AND u.group_id IS NOT NULL AND u.group_id != ?",
+            (include_personal, _SDO_DEADLINE_OPTOUT, SDO_GROUP_LINK, HOME_GROUP_ID))).fetchall()
         return [r[0] for r in rows]
 
 

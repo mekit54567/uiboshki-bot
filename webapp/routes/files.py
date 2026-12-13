@@ -37,9 +37,6 @@ router = APIRouter()
 @router.get("/api/files")
 async def api_files(subject: str = "", q: str = "", user: dict = CurrentUser):
     from database import get_files, search_files
-    from kapibara.features.sdo import materials
-
-    await materials.verify_for_view(user["id"])
     if q.strip():
         items = await search_files(q.strip())
     else:
@@ -123,7 +120,7 @@ async def _visible_file(file_id: int, user: dict) -> dict:
     from database.files import file_visible
     from database.groups import viewer_group
     f = await get_file_by_id(file_id)
-    if not f or not await file_visible(file_id, await viewer_group(user["id"]), viewer_id=user["id"]):
+    if not f or not await file_visible(file_id, await viewer_group(user["id"])):
         raise HTTPException(404, "Файл не найден")
     return f
 

@@ -566,6 +566,9 @@ def start_scheduler(bot: Bot, executor: AsyncIOExecutor | None = None) -> AsyncI
     from kapibara.features.sdo import materials
     if materials.enabled():
         scheduler.add_job(materials.sync_all, "interval", minutes=30)
+    from kapibara.features.sdo import group_link
+    scheduler.add_job(group_link.reconcile_pending, "interval", minutes=5,
+                      next_run_time=datetime.now(TZ) + timedelta(minutes=2))
     scheduler.add_job(sdo_keepalive,           "interval", minutes=55, args=[bot])
     # Входы студентов в СДО — вразнобой: раз в минуту проверяются те, чья
     # очередь (50–59 мин случайно, потом 55), а не все разом (sdo_accounts.py)
