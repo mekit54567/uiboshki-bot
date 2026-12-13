@@ -214,7 +214,8 @@ class _FilesScreenState extends State<FilesScreen> {
                   if (files.isEmpty)
                     const Notice(
                       title: 'Пока пусто',
-                      text: 'Файлов группы пока нет. Их добавляет староста — из СДО или вручную. Ждёшь материалы — напомни ему.',
+                      text: 'Файлов группы пока нет. Общие материалы появятся после синхронизации, '
+                          'когда кто-нибудь из группы подключит свой СДО.',
                     )
                   else
                     _SearchField(key: const ValueKey('files-search'), controller: _search, onChanged: _onQuery),
