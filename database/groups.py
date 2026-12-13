@@ -104,7 +104,8 @@ def file_scope_sql(alias: str = "f", *, viewer_id: int | None = None) -> str:
                 AND {alias}.source LIKE 'sdo:group:' || substr(c.version, 1, length(c.version) - 32) || '%'
                 AND (s.status IS NULL OR s.status<>'ok' OR substr(c.version, -32)=s.link_generation))
             OR (s.user_id IS NULL AND NOT EXISTS
-                (SELECT 1 FROM consents past WHERE past.user_id=u.user_id AND past.kind='sdo'))
+                (SELECT 1 FROM consents past WHERE past.user_id=u.user_id
+                 AND past.kind IN ('sdo', '{SDO_MATERIAL_MEMBER}', 'sdo_link_history')))
         )
     )"""
     return f"({shared} AND (COALESCE({alias}.source, '') NOT LIKE 'sdo:group:%' OR {verified}))"

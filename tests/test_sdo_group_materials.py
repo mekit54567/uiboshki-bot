@@ -1,0 +1,141 @@
+import gzip
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from database import groups, sdo_materials
+from kapibara.core import config
+from kapibara.features.ai import semantic_index
+from kapibara.features.lectures import storage
+from kapibara.features.privacy import privacy
+from kapibara.features.sdo import availability, files, materials, membership
+from kapibara.ops import backup
+from tests.test_lecture_storage import _pdf
+from tests.test_webapp_home import BOT_TOKEN, _make_init_data
+from webapp import deps, server
+
+GROUP, OTHER_GROUP, COURSE = 4321, 6789, 41
+GROUP_NAME = "БСБО-22-26"
+
+
+async def _student(db, uid, group=GROUP, *, connected=False):
+    await db.upsert_user(uid, "", "")
+    await groups.set_user_group(uid, group)
+    await privacy.give(uid, "pd", "test")
+    if connected:
+        await privacy.give(uid, "sdo", "test")
+        await db.save_sdo_session(uid, "test-session")
+
+
+@pytest.mark.asyncio
+async def test_connect_imports_a_hundred_group_materials_in_batches(db, monkeypatch, tmp_path):
+    monkeypatch.setenv("SDO_GROUP_MATERIALS", "1")
+    monkeypatch.setenv("SDO_GROUP_MATERIAL_SOURCES", ",".join(f"{GROUP}:{COURSE}:{mid}" for mid in range(100, 201)))
+    monkeypatch.setattr(config, "HOME_GROUP_ID", GROUP)
+    monkeypatch.setattr(deps, "BOT_TOKEN", BOT_TOKEN)
+    monkeypatch.setattr(deps, "tg_bot", lambda: None)
+    await groups.upsert_group(GROUP, GROUP_NAME)
+    await _student(db, 101)
+    await _student(db, 102)
+    queued = []
+    monkeypatch.setattr(materials, "request", lambda uid, *, import_files=False: queued.append((uid, import_files)))
+    monkeypatch.setattr(materials.accounts, "check", AsyncMock(return_value=True))
+    client = TestClient(server.app)
+    headers = {"X-Telegram-Init-Data": _make_init_data(user={"id": 101, "first_name": "Test"})}
+    response = client.post("/api/v1/sdo/connect", json={"cookie": "SyntheticCookie2026", "agree": True}, headers=headers)
+    assert response.status_code == 200, response.json()
+    assert response.json()["materials_available"] and queued == [(101, True)]
+
+    requests = []
+
+    def moodle(request):
+        path = request.url.path
+        requests.append(path)
+        if path == "/mod/resource/view.php":
+            mid = request.url.params["id"]
+            location = (f"/pluginfile.php/{mid}/mod_resource/content/0/file.txt" if mid != "200"
+                        else "https://elsewhere.test/pluginfile.php/200/mod_resource/content/0/file.txt")
+            return httpx.Response(303, headers={"Location": location})
+        assert path.startswith("/pluginfile.php/") and request.url.host == httpx.URL(materials.SDO_BASE_URL).host
+        return httpx.Response(200, text="Общие материалы курса по алгоритмам", headers={"Content-Type": "text/plain"})
+
+    monkeypatch.setattr(materials.accounts, "client_for", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(moodle)))
+    monkeypatch.setattr(membership, "current_user_id", AsyncMock(return_value=701))
+    monkeypatch.setattr(membership, "course_groups", AsyncMock(return_value={GROUP_NAME}))
+    course = {"id": COURSE, "name": "Алгоритмы"}
+    monkeypatch.setattr(files, "list_courses", AsyncMock(return_value=[course]))
+    monkeypatch.setattr(availability, "open_course_modules", AsyncMock(return_value=set(range(100, 201))))
+    resources = [files.SdoFile(COURSE, "Алгоритмы", f"Материал {mid}", "other", f"sdo:{mid}",
+                              f"/mod/resource/view.php?id={mid}&redirect=1") for mid in range(100, 202)]
+    scan = AsyncMock(return_value=files.SdoCourse(COURSE, course["name"], "Алгоритмы", resources))
+    monkeypatch.setattr(files, "scan_course", scan)
+    counts = [await materials.sync_user(101, import_files=True) for _ in range(6)]
+    assert counts == [20, 20, 20, 20, 20, 0]
+    assert len(list((tmp_path / storage.DIRECTORY).iterdir())) == 100
+    assert all(call.kwargs == {"strict": True, "allowed_modules": set(range(100, 201))} for call in scan.await_args_list)
+    assert len([p for p in requests if p.startswith("/pluginfile.php/")]) == 100
+
+    await groups.enter(102)
+    imported = await db.get_files()
+    assert len(imported) == 100 and {f["title"] for f in imported} == {f"Материал {i}" for i in range(100, 200)}
+    assert "по алгоритмам" in await db.get_file_text(imported[0]["id"])
+
+
+@pytest.mark.asyncio
+async def test_group_matching_and_signed_links_are_rechecked(db, monkeypatch):
+    monkeypatch.setattr(config, "HOME_GROUP_ID", GROUP)
+    monkeypatch.setattr(deps, "BOT_TOKEN", BOT_TOKEN)
+    monkeypatch.setattr(deps, "WEBAPP_URL", "https://app.example")
+    monkeypatch.setattr(deps, "tg_bot", lambda: None)
+    monkeypatch.setattr(semantic_index, "embed_pending", AsyncMock(return_value=0))
+    await _student(db, 211, connected=True)
+    await _student(db, 212)
+    await _student(db, 213, OTHER_GROUP)
+    await _student(db, 214, connected=True)
+    generation = (await db.get_sdo_session(211))["link_generation"]
+    await sdo_materials.grant_course_proof(211, GROUP, generation, COURSE)
+    data = _pdf()
+    ref = await storage.save(data)
+    fid = await sdo_materials.save_file(211, GROUP, generation, course_id=COURSE,
+                                       source=f"sdo:group:{GROUP}:{COURSE}:sdo:511", title="Лекция",
+                                       subject="Курс", ref=ref, name="file.pdf", category="lecture", text="Лекция")
+    await semantic_index.index_pending(None)
+    for identifier, visible in ((211, True), (212, True), (213, False), (214, False)):
+        await groups.enter(identifier)
+        assert bool(await db.get_files()) is visible
+    await groups.enter(211)
+    await db.delete_sdo_session(211)
+    assert await db.get_files()
+    await db.save_sdo_session(211, "new-connection")
+    assert not await db.get_files()
+    await db.delete_sdo_session(211)
+    assert not await db.get_files()
+
+    client = TestClient(server.app)
+    headers = {"X-Telegram-Init-Data": _make_init_data(user={"id": 212, "first_name": "Test"})}
+    url = client.post(f"/api/v1/files/{fid}/link", headers=headers).json()["url"].removeprefix("https://app.example")
+    image = client.get(f"/api/v1/files/{fid}/page/1", headers=headers).json()["image"].removeprefix("https://app.example")
+    assert client.get(url).content == data
+    assert client.get(image).status_code == 200
+    assert client.get(url.replace("viewer=212", "viewer=213")).status_code == 403
+    await groups.set_user_group(212, OTHER_GROUP)
+    assert client.get(url).status_code == 404
+    assert client.get(image).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_unencrypted_backup_excludes_group_materials(db, monkeypatch):
+    monkeypatch.delenv("BACKUP_KEY", raising=False)
+    ordinary = await db.add_file("учебник", "курс", "old", "file.pdf", 1)
+    private = await db.add_file("unique-private-title", "курс", "local:missing", "file.pdf", 1,
+                                source=f"sdo:group:{GROUP}:{COURSE}:sdo:511", group_id=GROUP)
+    await db.save_file_text(ordinary, "ordinary lecture text")
+    await db.save_file_text(private, "unique-private-lecture-text")
+    copy, _ = await backup.make_backup()
+    data = gzip.decompress(copy)
+    assert b"ordinary lecture text" in data
+    assert b"unique-private" not in data
+    assert b"local:missing" not in data
+    assert await db.get_file_text(private) == "unique-private-lecture-text"

@@ -76,6 +76,7 @@ async def test_strict_course_only_scans_standard_visible_resources():
         f'<table class="generaltable mod_index"><tbody>{resources}</tbody></table></main>'
     )
     folder = (
+        f'<head><script>M.cfg = {{"wwwroot":"{BASE}","contextid":77,"contextInstanceId":102}};</script></head>'
         '<main id="region-main"><div class="foldertree"><div class="filemanager" id="folder_tree0">'
         '<ul>'
         + _folder_row("/pluginfile.php/77/mod_folder/content/0/file.pdf?forcedownload=1")
@@ -84,6 +85,7 @@ async def test_strict_course_only_scans_standard_visible_resources():
         + _folder_row("/pluginfile.php/77/assignsubmission_file/submission_files/0/private.pdf")
         + _folder_row("https://elsewhere.test/pluginfile.php/77/mod_folder/content/0/foreign.pdf")
         + _folder_row("/pluginfile.php/77/mod_folder/content/0/part%2Fname.pdf")
+        + _folder_row("/pluginfile.php/78/mod_folder/content/0/another-context.pdf")
         + '<li><a href="/pluginfile.php/77/mod_folder/content/0/comment.pdf">Из комментария</a></li>'
         '</ul></div></div></main>'
     )
@@ -139,6 +141,7 @@ async def test_strict_course_caps_folders_and_files(monkeypatch):
             return httpx.Response(200, html=f'<main id="region-main"><table class="generaltable mod_index">{resources}</table></main>')
         assert request.url.params["id"] == "101"
         return httpx.Response(200, html=(
+            f'<head><script>M.cfg = {{"wwwroot":"{BASE}","contextid":77,"contextInstanceId":101}};</script></head>'
             '<main id="region-main"><div class="foldertree"><div class="filemanager" id="folder_tree0">'
             f'<ul>{folder_rows}</ul></div></div></main>'
         ))

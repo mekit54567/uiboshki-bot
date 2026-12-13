@@ -134,9 +134,9 @@ def _signed_viewer(material: dict, user: dict) -> int:
 
 async def _check_signed_viewer(material: dict, viewer: int) -> None:
     if (material.get("source") or "").startswith("sdo:group:"):
-        from kapibara.features.privacy.privacy import blocked
+        from kapibara.features.privacy.privacy import blocked, erasing
 
-        if not viewer or await blocked(viewer):
+        if not viewer or await erasing(viewer) or await blocked(viewer):
             raise HTTPException(404, "Файл не найден")
         await _visible_file(material["id"], {"id": viewer})
 
@@ -459,8 +459,8 @@ async def api_lecture_search(q: str = "", subject: str = "", user: dict = Curren
 # страница картинкой: pypdfium2 рисует её на сервере. Картинку Telegram-
 # браузер грузит обычным <img> без initData, поэтому ссылка подписана, как /dl.
 
-_pdf_cache: dict[int, bytes] = {}           # последние PDF (байты) — листать страницы без перекачки
-_page_cache: dict[tuple[int, int], bytes] = {}
+_pdf_cache: dict[tuple[int, str], bytes] = {}
+_page_cache: dict[tuple[int, str, int], bytes] = {}
 
 
 def _pg_sig(file_id: int, page: int, exp: int, viewer: int = 0) -> str:
@@ -526,9 +526,10 @@ async def file_page_image(file_id: int, page: int, exp: int, sig: str, viewer: i
     if not f:
         raise HTTPException(404, "Файл не найден")
     await _check_signed_viewer(f, viewer)
-    key = (file_id, page)
+    pdf_key = (file_id, f["file_id"])
+    key = (*pdf_key, page)
     if key not in _page_cache:
-        data = _pdf_cache.get(file_id)
+        data = _pdf_cache.get(pdf_key)
         if data is None:
             if storage.is_local(f["file_id"]):
                 data = await _local_preview(f["file_id"])
@@ -540,7 +541,7 @@ async def file_page_image(file_id: int, page: int, exp: int, sig: str, viewer: i
                 except (TelegramAPIError, *NETWORK, OSError) as e:
                     logger.info(f"страница {file_id}/{page}: файл не скачался: {e}")
                     raise HTTPException(413, "Файл слишком большой — открой его целиком") from e
-            _pdf_cache[file_id] = data
+            _pdf_cache[pdf_key] = data
             while len(_pdf_cache) > 4:
                 _pdf_cache.pop(next(iter(_pdf_cache)))
         try:

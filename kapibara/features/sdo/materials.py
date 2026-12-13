@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+import sqlite3
 import time
 from functools import lru_cache
 
@@ -15,6 +16,7 @@ from kapibara.core.config import SDO_BASE_URL
 from kapibara.core.tasks import spawn
 from kapibara.features.lectures import storage
 from kapibara.features.sdo import accounts, courses, files, membership
+from kapibara.features.sdo.net import SdoSessionExpired
 
 logger = logging.getLogger(__name__)
 MAX_COURSES = 30
@@ -24,6 +26,7 @@ _PLUGIN = re.compile(r"/pluginfile\.php/[0-9]+/mod_(?:resource|folder)/content/.
 _running: set[int] = set()
 _pending_import: set[int] = set()
 _last_verifications: dict[int, tuple[int, str, float]] = {}
+_retry_at: dict[str, float] = {}
 _slots = asyncio.Semaphore(2)
 _sync_cursor = 0
 
@@ -34,14 +37,14 @@ def enabled() -> bool:
 
 @lru_cache(maxsize=4)
 def _approved_sources(value: str) -> dict[int, dict[int, set[int]]]:
-    """Допущенные общие модули: group:course:module или group:course:* (0 внутри кода)."""
+    """Допущенные общие модули в формате group:course:module."""
     result: dict[int, dict[int, set[int]]] = {}
     for item in value.split(","):
-        match = re.fullmatch(r"([0-9]{1,10}):([0-9]{1,10}):([0-9]{1,10}|\*)", item.strip())
+        match = re.fullmatch(r"([0-9]{1,10}):([0-9]{1,10}):([0-9]{1,10})", item.strip())
         if match:
             group, course, module = match.groups()
-            if int(group) > 0 and int(course) > 1 and (module == "*" or int(module) > 0):
-                result.setdefault(int(group), {}).setdefault(int(course), set()).add(0 if module == "*" else int(module))
+            if int(group) > 0 and int(course) > 1 and int(module) > 0:
+                result.setdefault(int(group), {}).setdefault(int(course), set()).add(int(module))
     return result
 
 
@@ -99,7 +102,7 @@ async def _run(user_id: int, import_files: bool):
     try:
         async with _slots:
             await sync_user(user_id, import_files=import_files)
-    except Exception as exc:
+    except (httpx.HTTPError, SdoSessionExpired, sqlite3.Error, OSError, KeyError, TypeError, ValueError) as exc:
         # URL сетевого исключения может содержать sesskey и имя файла.
         logger.warning("СДО: синхронизация материалов остановилась (%s)", type(exc).__name__)
     finally:
@@ -195,31 +198,28 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
         moodle_id = await membership.current_user_id(client)
         if moodle_id is None:
             return 0
-        student_courses = await files.list_courses(client)
-        for course in student_courses[:MAX_COURSES]:
-            course_id = course["id"]
-            if type(course_id) is not int or course_id not in approved or courses.is_old_semester(course["name"]):
-                continue
+        student_courses = ({course["id"]: course for course in await files.list_courses(client)
+                            if type(course["id"]) is int and course["id"] in approved} if import_files else {})
+        for course_id in list(approved)[:MAX_COURSES]:
             groups = await membership.course_groups(client, course_id, moodle_id)
             if expected not in {normalize_group(name) for name in groups}:
                 await db.revoke_course_proof(user_id, group_id, generation, course_id)
                 continue
             await db.grant_course_proof(user_id, group_id, generation, course_id)
-            if not import_files:
+            course = student_courses.get(course_id)
+            if not course or courses.is_old_semester(course["name"]):
                 continue
             subject = courses.match_subject(course["name"], subjects)
-            modules = await availability.open_course_modules(client, course_id)
-            if 0 not in approved[course_id]:
-                modules &= approved[course_id]
+            modules = await availability.open_course_modules(client, course_id) & approved[course_id]
             if not modules:
                 continue
-            scanned = await files.scan_course(client, course, subject, strict=True)
+            scanned = await files.scan_course(client, course, subject, strict=True, allowed_modules=modules)
             for material in scanned.files:
                 module = material.source.split(":", 2)[1]
                 if not module.isdecimal() or int(module) not in modules:
                     continue
                 source = f"sdo:group:{group_id}:{course_id}:{material.source}"
-                if source in known:
+                if source in known or _retry_at.get(source, 0) > time.monotonic():
                     continue
                 attempts += 1
                 try:
@@ -227,6 +227,9 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
                         known.add(source)
                         count += 1
                 except (files.NotAFile, files.TooBig, httpx.HTTPError, storage.TooBig) as exc:
+                    if len(_retry_at) >= 2048:
+                        _retry_at.pop(next(iter(_retry_at)))
+                    _retry_at[source] = time.monotonic() + 1800
                     logger.info("СДО: материал пропущен (%s)", type(exc).__name__)
                 if count >= MAX_FILES or attempts >= MAX_ATTEMPTS:
                     return count

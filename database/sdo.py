@@ -140,6 +140,8 @@ async def set_sdo_next_check(user_id: int, next_check_at: str, jitter_left: int)
 
 async def delete_sdo_session(user_id: int):
     async with connect() as db:
+        await db.execute("INSERT OR IGNORE INTO consents(user_id, kind, version, via) "
+                         "SELECT user_id, 'sdo_link_history', '1', 'sdo' FROM sdo_sessions WHERE user_id=?", (user_id,))
         await db.execute("DELETE FROM sdo_sessions WHERE user_id=?", (user_id,))
         await db.execute("DELETE FROM ai_submission_pilot WHERE user_id=?", (user_id,))
         await db.commit()

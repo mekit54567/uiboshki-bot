@@ -196,7 +196,7 @@ def parse_folder_files(html: str) -> list[dict]:
 
 
 _STRICT_MOD_PATH = re.compile(rb"/mod/(resource|folder)/view\.php")
-_STRICT_FOLDER_PATH = re.compile(rb"/pluginfile\.php/[1-9][0-9]{0,17}/mod_folder/content/0/(.+)")
+_STRICT_FOLDER_PATH = re.compile(rb"/pluginfile\.php/([1-9][0-9]{0,17})/mod_folder/content/0/(.+)")
 _UNAVAILABLE = (
     ".dimmed, .dimmed_text, .dimmed-text, .availabilityinfo, .availability-info, .restricted, "
     ".hidden, .d-none, [hidden], [aria-hidden=true], [aria-disabled=true], "
@@ -220,7 +220,8 @@ def _same_origin_link(node: Tag, page: httpx.URL) -> httpx.URL | None:
     return url
 
 
-def _strict_course_resources(document: BeautifulSoup, page: httpx.URL) -> list[dict]:
+def _strict_course_resources(document: BeautifulSoup, page: httpx.URL,
+                             allowed_modules: set[int] | None = None) -> list[dict]:
     # Moodle course/resources.php помещает ссылку на модуль во вторую ячейку.
     # В ячейке описания может быть произвольный HTML со ссылками.
     tables = document.select("#region-main table.generaltable.mod_index", limit=2)
@@ -243,16 +244,24 @@ def _strict_course_resources(document: BeautifulSoup, page: httpx.URL) -> list[d
         if not module or len(url.params.multi_items()) != 1 or not ids or not re.fullmatch(r"[1-9][0-9]{0,17}", ids[0]):
             continue
         cmid = int(ids[0])
+        if allowed_modules is not None and cmid not in allowed_modules:
+            continue
         title = _link_text(links[0])
         if cmid not in seen and title:
             out.append({"kind": module[1].decode("ascii"), "cmid": cmid, "title": title, "section": section})
             seen.add(cmid)
-            if len(out) >= _STRICT_ITEMS:
+            if allowed_modules is None and len(out) >= _STRICT_ITEMS:
                 break
     return out
 
 
 def _strict_folder_files(document: BeautifulSoup, page: httpx.URL) -> list[dict]:
+    from kapibara.features.sdo.membership import _config
+
+    config = _config(document)
+    context_id = config.get("contextid")
+    if type(context_id) is not int or context_id <= 0 or str(config.get("contextInstanceId")) != page.params["id"]:
+        return []
     # Moodle 4.1 и 4.5 кладут ссылки на файлы в разные элементы одной и той же структуры.
     trees = document.select("#region-main .foldertree > .filemanager[id^=folder_tree]", limit=2)
     if len(trees) != 1:
@@ -266,9 +275,9 @@ def _strict_folder_files(document: BeautifulSoup, page: httpx.URL) -> list[dict]
         if url is None or _unavailable(link):
             continue
         file_path = _STRICT_FOLDER_PATH.fullmatch(url.raw_path.partition(b"?")[0])
-        if file_path is None:
+        if file_path is None or int(file_path[1]) != context_id:
             continue
-        parts = [unquote(segment) for segment in file_path[1].decode("ascii").split("/")]
+        parts = [unquote(segment) for segment in file_path[2].decode("ascii").split("/")]
         if any(part in {"", ".", ".."} or re.search(r"[/\\\x00-\x1f\x7f]", part) for part in parts):
             continue
         download_url = str(url.copy_with(query=b"forcedownload=1"))
@@ -293,13 +302,14 @@ def _title_from_name(name: str) -> str:
     return title_from_filename(name)
 
 
-async def scan_course(client: httpx.AsyncClient, course: dict, subject: str, *, strict: bool = False) -> SdoCourse:
+async def scan_course(client: httpx.AsyncClient, course: dict, subject: str, *, strict: bool = False,
+                      allowed_modules: set[int] | None = None) -> SdoCourse:
     result = SdoCourse(id=course["id"], name=course["name"], subject=subject)
     try:
         listing = f"{SDO_BASE_URL}/course/resources.php?id={course['id']}"
         if strict:
             page = httpx.URL(listing)
-            items = _strict_course_resources(await _get_strict_document(client, page), page)
+            items = _strict_course_resources(await _get_strict_document(client, page), page, allowed_modules)
         else:
             items = parse_course_resources(await _get_html(client, listing))
             if not items:   # у курса без «Ресурсов» (или на старой теме) — сама страница курса
@@ -307,7 +317,9 @@ async def scan_course(client: httpx.AsyncClient, course: dict, subject: str, *, 
                     await _get_html(client, f"{SDO_BASE_URL}/course/view.php?id={course['id']}"))
         folders = 0
         for it in items:
-            if strict and len(result.files) >= _STRICT_ITEMS:
+            if allowed_modules is not None and it["cmid"] not in allowed_modules:
+                continue
+            if strict and allowed_modules is None and len(result.files) >= _STRICT_ITEMS:
                 break
             if it["kind"] == "resource":
                 result.files.append(SdoFile(
@@ -319,12 +331,13 @@ async def scan_course(client: httpx.AsyncClient, course: dict, subject: str, *, 
                 continue
             folder_url = f"{SDO_BASE_URL}/mod/folder/view.php?id={it['cmid']}"
             if strict:
-                if folders >= _STRICT_FOLDERS:
+                if allowed_modules is None and folders >= _STRICT_FOLDERS:
                     continue
                 folders += 1
                 page = httpx.URL(folder_url)
                 files = _strict_folder_files(await _get_strict_document(client, page), page)
-                files = files[:_STRICT_ITEMS - len(result.files)]
+                if allowed_modules is None:
+                    files = files[:_STRICT_ITEMS - len(result.files)]
             else:
                 files = parse_folder_files(await _get_html(client, folder_url))
             for f in files:
@@ -337,8 +350,8 @@ async def scan_course(client: httpx.AsyncClient, course: dict, subject: str, *, 
                     source=f"sdo:{it['cmid']}:{f.get('path', f['name'])}", url=f["url"], file_name=f["name"],
                 ))
     except (*NETWORK, ValueError, KeyError, IndexError, TypeError) as e:     # сеть или страница не той формы
-        logger.warning(f"sdo_files: курс {course['id']} не прочитался: {e}")
-        result.error = str(e) or type(e).__name__
+        result.error = type(e).__name__ if strict else (str(e) or type(e).__name__)
+        logger.warning("sdo_files: курс %s не прочитался: %s", course["id"], result.error)
     return result
 
 
