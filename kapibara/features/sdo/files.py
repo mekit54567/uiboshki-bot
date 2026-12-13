@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlparse
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from kapibara.core.config import SDO_BASE_URL
 from kapibara.core.categories import detect_category
@@ -42,6 +42,10 @@ logger = logging.getLogger(__name__)
 
 MAX_FILE_BYTES = 45 * 1024 * 1024   # sendDocument бота — до 50 МБ
 SEND_PAUSE = 1.1                    # не упираться в лимиты Telegram на отправку
+_STRICT_HTML_BYTES = 2 * 1024 * 1024
+_STRICT_ITEMS = 150
+_STRICT_FOLDERS = 12
+_STRICT_FOLDER_FILES = 100
 
 
 @dataclass
@@ -73,6 +77,18 @@ async def _get_html(client: httpx.AsyncClient, url: str) -> str:
     resp = await get_checked(client, url)
     resp.raise_for_status()
     return resp.text
+
+
+async def _get_strict_document(client: httpx.AsyncClient, url: httpx.URL) -> BeautifulSoup:
+    html = bytearray()
+    async with client.stream("GET", url, follow_redirects=False) as response:
+        content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if response.status_code == 200 and response.url == url and content_type == "text/html":
+            async for chunk in response.aiter_bytes(chunk_size=65536):
+                if len(html) + len(chunk) > _STRICT_HTML_BYTES:
+                    return BeautifulSoup("", "html.parser")
+                html.extend(chunk)
+        return BeautifulSoup(bytes(html), "html.parser", from_encoding=response.encoding)
 
 
 # ── курсы ────────────────────────────────────────────────────────────────────
@@ -179,6 +195,100 @@ def parse_folder_files(html: str) -> list[dict]:
     return out
 
 
+_STRICT_MOD_PATH = re.compile(rb"/mod/(resource|folder)/view\.php")
+_STRICT_FOLDER_PATH = re.compile(rb"/pluginfile\.php/([1-9][0-9]{0,17})/mod_folder/content/0/(.+)")
+_UNAVAILABLE = (
+    ".dimmed, .dimmed_text, .dimmed-text, .availabilityinfo, .availability-info, .restricted, "
+    ".hidden, .d-none, [hidden], [aria-hidden=true], [aria-disabled=true], "
+    "[data-visible=false], [data-visible='0'], [data-available=false], [data-availability]"
+)
+
+
+def _unavailable(node: Tag) -> bool:
+    return node.css.match(_UNAVAILABLE) or any(
+        parent.css.match(_UNAVAILABLE) for parent in node.parents if isinstance(parent, Tag)
+    )
+
+
+def _same_origin_link(node: Tag, page: httpx.URL) -> httpx.URL | None:
+    try:
+        url = page.join(str(node["href"]))
+    except httpx.InvalidURL:
+        return None
+    if (url.scheme, url.host, url.port) != (page.scheme, page.host, page.port) or url.userinfo or url.fragment:
+        return None
+    return url
+
+
+def _strict_course_resources(document: BeautifulSoup, page: httpx.URL,
+                             allowed_modules: set[int] | None = None) -> list[dict]:
+    # Moodle course/resources.php помещает ссылку на модуль во вторую ячейку.
+    # В ячейке описания может быть произвольный HTML со ссылками.
+    tables = document.select("#region-main table.generaltable.mod_index", limit=2)
+    if len(tables) != 1:
+        return []
+    out, seen, section = [], set(), ""
+    for row in tables[0].select(":scope > tbody > tr, :scope > tr"):
+        cells = row.find_all("td", recursive=False)
+        if len(cells) != 3 or _unavailable(row) or row.select_one(".availabilityinfo, .availability-info"):
+            continue
+        section = cells[0].get_text(" ", strip=True) or section
+        links = cells[1].select(":scope > a[href]", limit=2)
+        if len(links) != 1 or not links[0].select_one(":scope > img.activityicon") or _unavailable(links[0]):
+            continue
+        url = _same_origin_link(links[0], page)
+        if url is None:
+            continue
+        module = _STRICT_MOD_PATH.fullmatch(url.raw_path.partition(b"?")[0])
+        ids = url.params.get_list("id")
+        if not module or len(url.params.multi_items()) != 1 or not ids or not re.fullmatch(r"[1-9][0-9]{0,17}", ids[0]):
+            continue
+        cmid = int(ids[0])
+        if allowed_modules is not None and cmid not in allowed_modules:
+            continue
+        title = _link_text(links[0])
+        if cmid not in seen and title:
+            out.append({"kind": module[1].decode("ascii"), "cmid": cmid, "title": title, "section": section})
+            seen.add(cmid)
+            if allowed_modules is None and len(out) >= _STRICT_ITEMS:
+                break
+    return out
+
+
+def _strict_folder_files(document: BeautifulSoup, page: httpx.URL) -> list[dict]:
+    from kapibara.features.sdo.membership import _config
+
+    config = _config(document)
+    context_id = config.get("contextid")
+    if type(context_id) is not int or context_id <= 0 or str(config.get("contextInstanceId")) != page.params["id"]:
+        return []
+    # Moodle 4.1 и 4.5 кладут ссылки на файлы в разные элементы одной и той же структуры.
+    trees = document.select("#region-main .foldertree > .filemanager[id^=folder_tree]", limit=2)
+    if len(trees) != 1:
+        return []
+    out, seen = [], set()
+    for link in trees[0].select(
+        "ul > li > .fp-filename-icon > a[href]:has(> .fp-filename), "
+        "ul > li > .fp-filename-icon > .fp-filename > a[href]"
+    ):
+        url = _same_origin_link(link, page)
+        if url is None or _unavailable(link):
+            continue
+        file_path = _STRICT_FOLDER_PATH.fullmatch(url.raw_path.partition(b"?")[0])
+        if file_path is None or int(file_path[1]) != context_id:
+            continue
+        parts = [unquote(segment) for segment in file_path[2].decode("ascii").split("/")]
+        if any(part in {"", ".", ".."} or re.search(r"[/\\\x00-\x1f\x7f]", part) for part in parts):
+            continue
+        download_url = str(url.copy_with(query=b"forcedownload=1"))
+        if download_url not in seen:
+            out.append({"url": download_url, "name": parts[-1], "path": "/".join(parts)})
+            seen.add(download_url)
+            if len(out) >= _STRICT_FOLDER_FILES:
+                break
+    return out
+
+
 def _category(*candidates: str) -> str:
     for text in candidates:
         cat = detect_category(text)
@@ -192,15 +302,25 @@ def _title_from_name(name: str) -> str:
     return title_from_filename(name)
 
 
-async def scan_course(client: httpx.AsyncClient, course: dict, subject: str) -> SdoCourse:
+async def scan_course(client: httpx.AsyncClient, course: dict, subject: str, *, strict: bool = False,
+                      allowed_modules: set[int] | None = None) -> SdoCourse:
     result = SdoCourse(id=course["id"], name=course["name"], subject=subject)
     try:
-        items = parse_course_resources(
-            await _get_html(client, f"{SDO_BASE_URL}/course/resources.php?id={course['id']}"))
-        if not items:   # у курса без «Ресурсов» (или на старой теме) — сама страница курса
-            items = parse_course_resources(
-                await _get_html(client, f"{SDO_BASE_URL}/course/view.php?id={course['id']}"))
+        listing = f"{SDO_BASE_URL}/course/resources.php?id={course['id']}"
+        if strict:
+            page = httpx.URL(listing)
+            items = _strict_course_resources(await _get_strict_document(client, page), page, allowed_modules)
+        else:
+            items = parse_course_resources(await _get_html(client, listing))
+            if not items:   # у курса без «Ресурсов» (или на старой теме) — сама страница курса
+                items = parse_course_resources(
+                    await _get_html(client, f"{SDO_BASE_URL}/course/view.php?id={course['id']}"))
+        folders = 0
         for it in items:
+            if allowed_modules is not None and it["cmid"] not in allowed_modules:
+                continue
+            if strict and allowed_modules is None and len(result.files) >= _STRICT_ITEMS:
+                break
             if it["kind"] == "resource":
                 result.files.append(SdoFile(
                     course_id=course["id"], subject=subject, title=it["title"][:120],
@@ -209,19 +329,29 @@ async def scan_course(client: httpx.AsyncClient, course: dict, subject: str) -> 
                     url=f"{SDO_BASE_URL}/mod/resource/view.php?id={it['cmid']}&redirect=1",
                 ))
                 continue
-            folder_html = await _get_html(client, f"{SDO_BASE_URL}/mod/folder/view.php?id={it['cmid']}")
-            for f in parse_folder_files(folder_html):
+            folder_url = f"{SDO_BASE_URL}/mod/folder/view.php?id={it['cmid']}"
+            if strict:
+                if allowed_modules is None and folders >= _STRICT_FOLDERS:
+                    continue
+                folders += 1
+                page = httpx.URL(folder_url)
+                files = _strict_folder_files(await _get_strict_document(client, page), page)
+                if allowed_modules is None:
+                    files = files[:_STRICT_ITEMS - len(result.files)]
+            else:
+                files = parse_folder_files(await _get_html(client, folder_url))
+            for f in files:
                 title = _title_from_name(f["name"])
                 if len(title) <= 3 or title.isdigit():   # «1.pdf» в папке «Лекции» → «Лекции 1»
                     title = f"{it['title']} {title}"
                 result.files.append(SdoFile(
                     course_id=course["id"], subject=subject, title=title[:120],
                     category=_category(f["name"], it["title"], it["section"]),
-                    source=f"sdo:{it['cmid']}:{f['name']}", url=f["url"], file_name=f["name"],
+                    source=f"sdo:{it['cmid']}:{f.get('path', f['name'])}", url=f["url"], file_name=f["name"],
                 ))
     except (*NETWORK, ValueError, KeyError, IndexError, TypeError) as e:     # сеть или страница не той формы
-        logger.warning(f"sdo_files: курс {course['id']} не прочитался: {e}")
-        result.error = str(e) or type(e).__name__
+        result.error = type(e).__name__ if strict else (str(e) or type(e).__name__)
+        logger.warning("sdo_files: курс %s не прочитался: %s", course["id"], result.error)
     return result
 
 

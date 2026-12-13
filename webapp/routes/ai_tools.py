@@ -99,9 +99,11 @@ async def download(ticket: str):
     if not ratelimit.allow("ai_download", grant["user_id"]):
         raise HTTPException(429, "Много скачиваний подряд — подожди минуту")
     if kind == "material":
-        await visible_material(value, {"id": grant["user_id"]})
+        user = {"id": grant["user_id"]}
+        material = await visible_material(value, user)
+        viewer = files._signed_viewer(material, user)
         exp = int(time.time()) + 30
-        result = await files.download_file(value, name, exp, files._dl_sig(value, exp))
+        result = await files.download_file(value, name, exp, files._dl_sig(value, exp, viewer), viewer=viewer)
     else:
         await personal_moodle(grant["user_id"])
         result = await sdo.sdo_download(value, name)

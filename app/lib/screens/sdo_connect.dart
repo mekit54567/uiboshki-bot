@@ -239,6 +239,15 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
           _ => StatusCard(color: p.muted, title: 'Не подключено', text: 'Сроки группы видны и без этого'),
         },
       ),
+      if (st['materials_available'] == true)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(Space.xl, Space.l, Space.xl, 0),
+          child: Text(
+            'Общие файлы курсов автоматически появятся в разделе «Файлы», если группы в твоём СДО и Капибаре совпадают. '
+            'Твои ответы и баллы остаются личными.',
+            style: s.body(14, color: p.muted),
+          ),
+        ),
       if (state == 'ok') ...[
         Padding(
           padding: const EdgeInsets.fromLTRB(Space.xl, Space.l, Space.xl, 0),

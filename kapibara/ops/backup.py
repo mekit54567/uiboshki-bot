@@ -72,7 +72,7 @@ def decrypt(raw: bytes, key: bytes | None = None) -> bytes:
         raise RestoreError("копия не расшифровалась — ключ не тот (BACKUP_KEY) или файл повреждён") from None
 
 
-def _snapshot(db_path: str) -> bytes:
+def _snapshot(db_path: str, *, include_group_materials: bool = True) -> bytes:
     fd, tmp = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     try:
@@ -80,6 +80,21 @@ def _snapshot(db_path: str) -> bytes:
         dst = sqlite3.connect(tmp)
         try:
             src.backup(dst)
+            if not include_group_materials:
+                imported = "SELECT id FROM files WHERE source LIKE 'sdo:group:%'"
+                tables = {r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                with dst:
+                    skipped = (dst.execute("DELETE FROM files_skipped WHERE source LIKE 'sdo:group:%'").rowcount
+                               if "files_skipped" in tables else 0)
+                    removed = dst.execute(f"SELECT 1 FROM ({imported}) LIMIT 1").fetchone() is not None
+                    if removed:
+                        for table in ("file_text", "file_summaries", "file_groups"):
+                            dst.execute(f"DELETE FROM {table} WHERE file_id IN ({imported})")
+                        dst.execute(f"DELETE FROM files WHERE id IN ({imported})")
+                        if "files_fts" in tables:
+                            dst.execute("INSERT INTO files_fts(files_fts) VALUES ('rebuild')")
+                if removed or skipped:
+                    dst.execute("VACUUM")
         finally:
             dst.close()
             src.close()
@@ -90,9 +105,10 @@ def _snapshot(db_path: str) -> bytes:
 
 
 async def make_backup() -> tuple[bytes, str]:
-    data = await asyncio.to_thread(_snapshot, database.DATABASE_PATH)
+    key = backup_key()
+    data = await asyncio.to_thread(_snapshot, database.DATABASE_PATH, include_group_materials=key is not None)
     name = f"uiboshki-{datetime.now(TZ).strftime('%Y-%m-%d_%H-%M')}.db.gz"
-    if key := backup_key():
+    if key:
         return await asyncio.to_thread(encrypt, data, key), name + ".enc"
     return data, name
 

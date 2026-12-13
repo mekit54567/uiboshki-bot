@@ -1,0 +1,84 @@
+"""Разрешения и записи группового импорта материалов СДО."""
+
+from database._conn import connect
+from database.files import text_hash
+from database.groups import SDO_MATERIAL_MEMBER
+
+
+async def connection(user_id: int) -> tuple[int, str] | None:
+    async with connect() as db:
+        return await (await db.execute(
+            "SELECT u.group_id, s.link_generation FROM sdo_sessions s JOIN users u USING(user_id) "
+            "WHERE s.user_id=? AND s.status='ok' AND u.group_id > 0 AND s.link_generation IS NOT NULL",
+            (user_id,),
+        )).fetchone()
+
+
+async def grant_course_proof(user_id: int, group_id: int, generation: str, course_id: int) -> bool:
+    """Подтверждение относится к группе, курсу и проверенному входу."""
+    version = f"{group_id}:{course_id}:{generation}"
+    async with connect() as db:
+        cur = await db.execute(
+            "INSERT OR IGNORE INTO consents(user_id, kind, version, via) "
+            "SELECT s.user_id, ?, ?, 'sdo' FROM sdo_sessions s JOIN users u USING(user_id) "
+            "WHERE s.user_id=? AND u.group_id=? AND s.link_generation=? AND s.status='ok'",
+            (SDO_MATERIAL_MEMBER, version, user_id, group_id, generation),
+        )
+        await db.commit()
+        return cur.rowcount > 0
+
+
+async def has_course_proof(user_id: int, group_id: int, generation: str) -> bool:
+    async with connect() as db:
+        return await (await db.execute(
+            "SELECT 1 FROM consents WHERE user_id=? AND kind=? AND version LIKE ?",
+            (user_id, SDO_MATERIAL_MEMBER, f"{group_id}:%:{generation}"),
+        )).fetchone() is not None
+
+
+async def revoke_course_proof(user_id: int, group_id: int, generation: str, course_id: int) -> None:
+    async with connect() as db:
+        await db.execute("DELETE FROM consents WHERE user_id=? AND kind=? AND version=?",
+                         (user_id, SDO_MATERIAL_MEMBER, f"{group_id}:{course_id}:{generation}"))
+        await db.commit()
+
+
+async def connected_users(groups: set[int], after: int, limit: int) -> list[int]:
+    if not groups:
+        return []
+    placeholders = ",".join("?" for _ in groups)
+    async with connect() as db:
+        rows = await (await db.execute(
+            "SELECT s.user_id FROM sdo_sessions s JOIN users u USING(user_id) "
+            f"WHERE s.status='ok' AND u.group_id IN ({placeholders}) AND s.user_id>? ORDER BY s.user_id LIMIT ?",
+            (*groups, after, limit),
+        )).fetchall()
+        return [r[0] for r in rows]
+
+
+async def save_file(user_id: int, group_id: int, generation: str, *, course_id: int, source: str, title: str,
+                    subject: str, ref: str, name: str, category: str, text: str) -> int | None:
+    """Публикация атомарна: смена входа/группы во время загрузки её отменяет."""
+    async with connect() as db:
+        await db.execute("BEGIN IMMEDIATE")
+        await db.execute("CREATE TABLE IF NOT EXISTS files_skipped (source TEXT PRIMARY KEY)")
+        if await (await db.execute("SELECT 1 FROM files WHERE source=? UNION SELECT 1 FROM files_skipped WHERE source=?",
+                                  (source, source))).fetchone():
+            return None
+        cur = await db.execute(
+            "INSERT INTO files (title, subject, file_id, file_name, uploaded_by, category, source, group_id) "
+            "SELECT ?, ?, ?, ?, ?, ?, ?, u.group_id FROM sdo_sessions s JOIN users u USING(user_id) "
+            "JOIN consents proof ON proof.user_id=s.user_id AND proof.kind=? AND proof.version=? "
+            "WHERE s.user_id=? AND u.group_id=? AND s.status='ok' AND s.link_generation=?",
+            (title, subject, ref, name, user_id, category, source,
+             SDO_MATERIAL_MEMBER, f"{group_id}:{course_id}:{generation}",
+             user_id, group_id, generation),
+        )
+        if not cur.rowcount:
+            return None
+        if text:
+            await db.execute("INSERT INTO file_text (file_id, content, char_count, extracted_at, text_hash) "
+                             "VALUES (?, ?, ?, datetime('now'), ?)",
+                             (cur.lastrowid, text, len(text), text_hash(text)))
+        await db.commit()
+        return cur.lastrowid

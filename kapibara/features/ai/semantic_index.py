@@ -308,6 +308,9 @@ async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None 
     table, done_t = embedder.vec_table(p), embedder.done_table(p)
     todo = f"c.id NOT IN (SELECT id FROM {done_t})" if done_t else "c.embedded = 0"
     local = p != embedder.GEMINI
+    if not local:
+        # Импортированные материалы Moodle остаются в локальном индексе.
+        todo += " AND COALESCE(f.source, '') NOT GLOB 'sdo:group:*'"
     batch = LOCAL_BATCH if local else EMBED_BATCH
     done = 0
     began = time.monotonic()
@@ -346,6 +349,8 @@ async def index_pending(bot, max_files: int = 40, max_batches: int = 8) -> dict:
     """Фоновый проход (scheduler): убрать куски удалённых файлов, нарезать
     файлы с текстом, которых в индексе нет (PDF и PPTX — заново скачав, ради
     страниц), и досчитать векторы. → статистика для /status."""
+    from kapibara.features.lectures import pdf_page, storage
+
     async with open_index() as db:
         gone = [r[0] for r in await (await db.execute(
             "SELECT file_id FROM indexed_files WHERE file_id NOT IN (SELECT file_id FROM m.file_text)")).fetchall()]
@@ -356,13 +361,16 @@ async def index_pending(bot, max_files: int = 40, max_batches: int = 8) -> dict:
             "SELECT f.id, f.file_id, COALESCE(f.file_name, '') FROM m.files f JOIN m.file_text t ON t.file_id = f.id "
             "WHERE f.id NOT IN (SELECT file_id FROM indexed_files) ORDER BY f.id LIMIT ?", (max_files,))).fetchall()
         await db.commit()
-    for fid, tg_id, name in todo:
+    for fid, ref, name in todo:
         data = None
-        if bot is not None and name.lower().endswith(tuple(KINDS)):
+        if name.lower().endswith(tuple(KINDS)):
             try:
-                tg = await bot.get_file(tg_id)
-                data = (await bot.download_file(tg.file_path)).read()
-            except (TelegramAPIError, *NETWORK, OSError) as e:   # больше 20 МБ или файл недоступен — по сохранённому тексту
+                if storage.is_local(ref):
+                    data = await storage.read(ref, limit=pdf_page.MAX_SOURCE)
+                elif bot is not None:
+                    tg = await bot.get_file(ref)
+                    data = (await bot.download_file(tg.file_path)).read()
+            except (TelegramAPIError, *NETWORK, OSError, storage.TooBig) as e:   # по сохранённому тексту
                 logger.info(f"индекс: файл {fid} не скачался ({type(e).__name__}) — без страниц")
         with aside(logger, f"индекс: файл {fid}"):
             await index_file(fid, data, name)

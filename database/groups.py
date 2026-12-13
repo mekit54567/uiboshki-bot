@@ -14,6 +14,7 @@ from database._conn import connect
 current_group: ContextVar[int | None] = ContextVar("current_group", default=None)
 # И кто сам этот человек — для ИИ «только старостам на Ling» (gemini_solver.ai_main).
 current_user: ContextVar[int | None] = ContextVar("current_user", default=None)
+SDO_MATERIAL_MEMBER = "sdo_materials_member"
 
 
 async def upsert_group(group_id: int, name: str, own: bool = False):
@@ -89,10 +90,25 @@ def scope_sql(alias: str = "") -> str:
     return f"COALESCE({col}group_id, {int(home())}) = ?"
 
 
-def file_scope_sql(alias: str = "f") -> str:
-    """Файл виден группе: свой или общий с ней (file_groups) — два параметра."""
-    return (f"(COALESCE({alias}.group_id, {int(home())}) = ? OR EXISTS "
-            f"(SELECT 1 FROM file_groups fg WHERE fg.file_id = {alias}.id AND fg.group_id = ?))")
+def file_scope_sql(alias: str = "f", *, viewer_id: int | None = None) -> str:
+    """Файлы группы и разрешение на материалы из закрытого СДО."""
+    uid = int((current_user.get() if viewer_id is None else viewer_id) or 0)
+    group = f"COALESCE({alias}.group_id, {int(home())})"
+    shared = (f"({group} = ? OR EXISTS "
+              f"(SELECT 1 FROM file_groups fg WHERE fg.file_id = {alias}.id AND fg.group_id = ?))")
+    verified = f"""EXISTS (
+        SELECT 1 FROM users u
+        LEFT JOIN sdo_sessions s ON s.user_id=u.user_id
+        WHERE u.user_id={uid} AND u.group_id={group} AND (
+            EXISTS (SELECT 1 FROM consents c WHERE c.user_id=u.user_id AND c.kind='{SDO_MATERIAL_MEMBER}'
+                AND {alias}.source LIKE 'sdo:group:' || substr(c.version, 1, length(c.version) - 32) || '%'
+                AND (s.status IS NULL OR s.status<>'ok' OR substr(c.version, -32)=s.link_generation))
+            OR (s.user_id IS NULL AND NOT EXISTS
+                (SELECT 1 FROM consents past WHERE past.user_id=u.user_id
+                 AND past.kind IN ('sdo', '{SDO_MATERIAL_MEMBER}', 'sdo_link_history')))
+        )
+    )"""
+    return f"({shared} AND (COALESCE({alias}.source, '') NOT LIKE 'sdo:group:%' OR {verified}))"
 
 
 async def viewer_group(user_id: int | None) -> int:

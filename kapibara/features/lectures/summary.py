@@ -54,7 +54,7 @@ async def make(file_id: int, title: str, subject: str, user_id: int) -> dict:
         done = await get_file_summary(file_id)
         if done:
             return done
-        text = (await get_file_text(file_id)).strip()
+        text = (await get_file_text(file_id, include_sdo=False)).strip()
         if not text:
             raise NoText()
         from kapibara.features.ai.solver import chat_with_reasoning

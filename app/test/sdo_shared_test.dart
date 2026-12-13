@@ -64,5 +64,21 @@ void main() {
     expect(find.text('Подключено, работает'), findsOneWidget);
     expect(find.text('Войти в СДО'), findsNothing);
     expect(find.text('Отключить СДО'), findsOneWidget);
+    expect(find.textContaining('Общие файлы курсов автоматически'), findsNothing);
+  });
+
+  testWidgets('при доступном импорте СДО объясняет автоматическую загрузку', (t) async {
+    SharedPreferences.setMockInitialValues({'uib_toured': true});
+    phone(t);
+    final api = fakeApi(
+      overrides: const {
+        'GET /api/sdo/status': {'state': 'off', 'materials_available': true},
+      },
+    );
+    await t.pumpWidget(host(SdoConnectScreen(api: api, webLogin: true)));
+    await settle(t);
+
+    expect(find.textContaining('Общие файлы курсов автоматически'), findsOneWidget);
+    expect(find.textContaining('Твои ответы и баллы остаются личными'), findsOneWidget);
   });
 }

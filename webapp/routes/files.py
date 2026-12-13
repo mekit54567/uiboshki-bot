@@ -1,21 +1,24 @@
 """Файлы курсов: список по предметам и типам, «В чат», подписанные ссылки
 /dl для «📥 Скачать», удаление и правка."""
 
+import asyncio
 import io
-
-import httpx
 import logging
+import mimetypes
+import os
 import re
 import threading
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import quote, urljoin
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from kapibara.core.config import is_starosta
-from kapibara.features.lectures import pdf_page
+from kapibara.features.lectures import pdf_page, storage
 from webapp import deps
 from webapp.deps import CurrentUser
 
@@ -34,6 +37,9 @@ router = APIRouter()
 @router.get("/api/files")
 async def api_files(subject: str = "", q: str = "", user: dict = CurrentUser):
     from database import get_files, search_files
+    from kapibara.features.sdo import materials
+
+    await materials.verify_for_view(user["id"])
     if q.strip():
         items = await search_files(q.strip())
     else:
@@ -94,10 +100,11 @@ async def api_send_file(file_id: int, user: dict = CurrentUser):
 DL_TTL = 600
 
 
-def _dl_sig(file_id: int, exp: int) -> str:
+def _dl_sig(file_id: int, exp: int, viewer: int = 0) -> str:
     import hashlib
     import hmac
-    return hmac.new(deps.bot_token().encode(), f"dl:{file_id}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+    payload = f"dl:{file_id}:{exp}" + (f":{viewer}" if viewer else "")
+    return hmac.new(deps.bot_token().encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def _download_name(f: dict, file_path: str = "") -> str:
@@ -116,9 +123,22 @@ async def _visible_file(file_id: int, user: dict) -> dict:
     from database.files import file_visible
     from database.groups import viewer_group
     f = await get_file_by_id(file_id)
-    if not f or not await file_visible(file_id, await viewer_group(user["id"])):
+    if not f or not await file_visible(file_id, await viewer_group(user["id"]), viewer_id=user["id"]):
         raise HTTPException(404, "Файл не найден")
     return f
+
+
+def _signed_viewer(material: dict, user: dict) -> int:
+    return user["id"] if (material.get("source") or "").startswith("sdo:group:") else 0
+
+
+async def _check_signed_viewer(material: dict, viewer: int) -> None:
+    if (material.get("source") or "").startswith("sdo:group:"):
+        from kapibara.features.privacy.privacy import blocked, erasing
+
+        if not viewer or await erasing(viewer) or await blocked(viewer):
+            raise HTTPException(404, "Файл не найден")
+        await _visible_file(material["id"], {"id": viewer})
 
 
 async def _telegram_file(bot, f: dict):
@@ -135,6 +155,38 @@ async def _telegram_file(bot, f: dict):
     return tf
 
 
+async def _open_local(ref: str) -> BinaryIO:
+    try:
+        return await asyncio.to_thread(storage.open_file, ref)
+    except FileNotFoundError as e:
+        raise HTTPException(404, "Файл не найден") from e
+    except OSError as e:
+        raise HTTPException(502, "Не удалось открыть сохранённый файл.") from e
+
+
+async def _local_preview(ref: str) -> bytes:
+    try:
+        return await storage.read(ref, limit=pdf_page.MAX_SOURCE)
+    except storage.TooBig as e:
+        raise HTTPException(413, "Файл превышает лимит просмотра 20 МБ.") from e
+    except FileNotFoundError as e:
+        raise HTTPException(404, "Файл не найден") from e
+    except OSError as e:
+        raise HTTPException(502, "Не удалось открыть сохранённый файл.") from e
+
+
+class _LocalDownload(StreamingResponse):
+    def __init__(self, source: BinaryIO, media_type: str, headers):
+        self._source = source
+        super().__init__(iter(lambda: source.read(storage.CHUNK_SIZE), b""), media_type=media_type, headers=headers)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._source.close()
+
+
 class _LimitedPdfBuffer(io.BytesIO):
     def write(self, data, /):
         if self.tell() + len(data) > pdf_page.MAX_SOURCE:
@@ -143,6 +195,8 @@ class _LimitedPdfBuffer(io.BytesIO):
 
 
 async def pdf_source(material: dict) -> bytes:
+    if storage.is_local(material["file_id"]):
+        return await _local_preview(material["file_id"])
     bot = deps.tg_bot()
     tf = await _telegram_file(bot, material)
     if tf.file_size is not None and tf.file_size > pdf_page.MAX_SOURCE:
@@ -159,10 +213,17 @@ async def pdf_source(material: dict) -> bytes:
 async def api_file_link(file_id: int, request: Request, user: dict = CurrentUser):
     import time
     f = await _visible_file(file_id, user)
-    tf = await _telegram_file(deps.tg_bot(), f)
-    name = _download_name(f, tf.file_path or "")
+    if storage.is_local(f["file_id"]):
+        with await _open_local(f["file_id"]):
+            name = _download_name(f)
+    else:
+        tf = await _telegram_file(deps.tg_bot(), f)
+        name = _download_name(f, tf.file_path or "")
     exp = int(time.time()) + DL_TTL
-    path = f"/dl/{file_id}/{quote(name, safe='')}?exp={exp}&sig={_dl_sig(file_id, exp)}"
+    viewer = _signed_viewer(f, user)
+    path = f"/dl/{file_id}/{quote(name, safe='')}?exp={exp}&sig={_dl_sig(file_id, exp, viewer)}"
+    if viewer:
+        path += f"&viewer={viewer}"
     return {"url": urljoin(deps.WEBAPP_URL or str(request.base_url), path), "file_name": name}
 
 
@@ -173,6 +234,12 @@ _VIEW_TYPES = {"application/pdf", "image/png", "image/jpeg", "text/plain",
                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                "application/vnd.ms-powerpoint", "application/msword", "application/vnd.ms-excel"}
+_PRESENTATIONS = {".pptx", ".ppt"}
+
+
+def _download_headers(name: str, mime: str, view: int) -> dict[str, str]:
+    how = "inline" if view and mime in _VIEW_TYPES else "attachment"
+    return {"Content-Disposition": f"{how}; filename*=UTF-8''{quote(name, safe='')}"}
 
 
 # Сервис LibreOffice в закрытой сети Compose, без базы и токена бота.
@@ -189,30 +256,42 @@ async def _presentation_pdf(data: bytes, suffix: str) -> bytes:
 
 
 @router.get("/dl/{file_id}/{name}")
-async def download_file(file_id: int, name: str, exp: int, sig: str, view: int = 0):
+async def download_file(file_id: int, name: str, exp: int, sig: str, view: int = 0, viewer: int = 0):
     import hmac
-    import mimetypes
     import time
     from database import get_file_by_id
-    if exp < time.time() or not hmac.compare_digest(sig, _dl_sig(file_id, exp)):
+    if exp < time.time() or not hmac.compare_digest(sig, _dl_sig(file_id, exp, viewer)):
         raise HTTPException(403, "Ссылка устарела — нажми «Скачать» ещё раз")
     f = await get_file_by_id(file_id)
     if not f:
         raise HTTPException(404, "Файл не найден")
-    bot = deps.tg_bot()
-    tf = await _telegram_file(bot, f)
-    try:
-        data = await bot.download_file(tf.file_path)
-    except (TelegramAPIError, ClientError, *NETWORK) as e:
-        raise HTTPException(502, "Скачивание из Telegram прервалось — попробуй ещё раз") from e
+    await _check_signed_viewer(f, viewer)
     # Имя в пути — только для красоты ссылки: подпись его не покрывает, так
     # что имя и Content-Type берём из базы (иначе подменой пути .pdf
     # превращается в .html с типом text/html).
-    name = _download_name(f, tf.file_path or "")
+    local = storage.is_local(f["file_id"])
+    if local:
+        name = _download_name(f)
+        if not (view and Path(name).suffix.lower() in _PRESENTATIONS):
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            source = await _open_local(f["file_id"])
+            headers = _download_headers(name, mime, view)
+            headers["Content-Length"] = str(os.fstat(source.fileno()).st_size)
+            headers["Cache-Control"] = "private, no-store"
+            return _LocalDownload(source, media_type=mime, headers=headers)
+        content = await _local_preview(f["file_id"])
+    else:
+        bot = deps.tg_bot()
+        tf = await _telegram_file(bot, f)
+        try:
+            data = await bot.download_file(tf.file_path)
+        except (TelegramAPIError, ClientError, *NETWORK) as e:
+            raise HTTPException(502, "Скачивание из Telegram прервалось — попробуй ещё раз") from e
+        name = _download_name(f, tf.file_path or "")
+        content = data.getvalue()
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    content = data.getvalue()
     suffix = Path(name).suffix.lower()
-    if view and suffix in {".pptx", ".ppt"}:
+    if view and suffix in _PRESENTATIONS:
         try:
             content = await _presentation_pdf(content, suffix)
         except (httpx.HTTPError, ValueError) as e:
@@ -221,9 +300,10 @@ async def download_file(file_id: int, name: str, exp: int, sig: str, view: int =
                             status_code=502, media_type="text/plain")
         name = str(Path(name).with_suffix(".pdf"))
         mime = "application/pdf"
-    how = "inline" if view and mime in _VIEW_TYPES else "attachment"
-    return Response(content, media_type=mime,
-                    headers={"Content-Disposition": f"{how}; filename*=UTF-8''{quote(name, safe='')}"})
+    headers = _download_headers(name, mime, view)
+    if local:
+        headers["Cache-Control"] = "private, no-store"
+    return Response(content, media_type=mime, headers=headers)
 
 
 
@@ -289,11 +369,15 @@ async def _summary_view(f: dict, s: dict | None = None) -> dict:
     пишется, поэтому показываем его отсюда, а не из базы."""
     from kapibara.features.lectures import summary as lecture_summary
     from database import get_file_summary, get_file_text
+    from database.files import SDO_GROUP_SOURCE_PREFIX
     from kapibara.core.categories import LABELS, category_of
-    s = s or await get_file_summary(f["id"])
+    protected = (f.get("source") or "").startswith(SDO_GROUP_SOURCE_PREFIX)
+    if not protected:
+        s = s or await get_file_summary(f["id"])
     return {
         "id": f["id"], "title": f["title"], "subject": f.get("subject") or "",
-        "category_label": LABELS[category_of(f)], "has_text": bool(s) or bool(await get_file_text(f["id"])),
+        "category_label": LABELS[category_of(f)],
+        "has_text": not protected and bool(s or await get_file_text(f["id"], include_sdo=False)),
         "summary": lecture_summary.to_html(s["content"]) if s else None,
         "created_at": (s["created_at"] or "")[:10] if s else None,
     }
@@ -310,7 +394,10 @@ async def api_summary_make(file_id: int, user: dict = CurrentUser):
     """«Сделать конспект»: первый нажавший ждёт ИИ, дальше конспект у всех."""
     from kapibara.features.lectures import summary as lecture_summary
     from database import get_file_summary
+    from database.files import SDO_GROUP_SOURCE_PREFIX
     f = await _visible_file(file_id, user)
+    if (f.get("source") or "").startswith(SDO_GROUP_SOURCE_PREFIX):
+        raise HTTPException(422, "Для закрытого материала СДО конспект недоступен. Можно открыть сам файл.")
     from kapibara.features.ai import quota as ai_quota
     why = None if await get_file_summary(file_id) else await ai_quota.gate(user["id"], kind="summary")
     if why:
@@ -357,7 +444,7 @@ async def api_lecture_search(q: str = "", subject: str = "", user: dict = Curren
     if not await semantic_search.ready():
         return {"items": [], "ready": False}
     try:
-        hits = await semantic_search.search(q, subject=subject, k=8)
+        hits = await semantic_search.search(q, subject=subject, k=8, include_sdo=True)
     except Exception as e:
         log_failure(logger, "поиск в лекциях", e)
         raise HTTPException(502, "Поиск в лекциях сейчас не работает") from e
@@ -372,14 +459,15 @@ async def api_lecture_search(q: str = "", subject: str = "", user: dict = Curren
 # страница картинкой: pypdfium2 рисует её на сервере. Картинку Telegram-
 # браузер грузит обычным <img> без initData, поэтому ссылка подписана, как /dl.
 
-_pdf_cache: dict[int, bytes] = {}           # последние PDF (байты) — листать страницы без перекачки
-_page_cache: dict[tuple[int, int], bytes] = {}
+_pdf_cache: dict[tuple[int, str], bytes] = {}
+_page_cache: dict[tuple[int, str, int], bytes] = {}
 
 
-def _pg_sig(file_id: int, page: int, exp: int) -> str:
+def _pg_sig(file_id: int, page: int, exp: int, viewer: int = 0) -> str:
     import hashlib
     import hmac
-    return hmac.new(deps.bot_token().encode(), f"pg:{file_id}:{page}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+    payload = f"pg:{file_id}:{page}:{exp}" + (f":{viewer}" if viewer else "")
+    return hmac.new(deps.bot_token().encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 @router.get("/api/files/{file_id}/page/{page}")
@@ -399,7 +487,10 @@ async def api_file_page(file_id: int, page: int, request: Request, user: dict = 
     out = {"id": file_id, "title": f["title"], "page": page, "pages": last, "kind": kind, "text": text, "image": None}
     if (f.get("file_name") or "").lower().endswith(".pdf"):
         exp = int(time.time()) + 600
-        path = f"/pg/{file_id}/{page}.jpg?exp={exp}&sig={_pg_sig(file_id, page, exp)}"
+        viewer = _signed_viewer(f, user)
+        path = f"/pg/{file_id}/{page}.jpg?exp={exp}&sig={_pg_sig(file_id, page, exp, viewer)}"
+        if viewer:
+            path += f"&viewer={viewer}"
         out["image"] = urljoin(deps.WEBAPP_URL or str(request.base_url), path)
     return out
 
@@ -425,28 +516,32 @@ def _render_pdf_page(data: bytes, page: int) -> bytes:
 
 
 @router.get("/pg/{file_id}/{page}.jpg")
-async def file_page_image(file_id: int, page: int, exp: int, sig: str):
-    import asyncio
+async def file_page_image(file_id: int, page: int, exp: int, sig: str, viewer: int = 0):
     import hmac
     import time
     from database import get_file_by_id
-    if exp < time.time() or not hmac.compare_digest(sig, _pg_sig(file_id, page, exp)):
+    if exp < time.time() or not hmac.compare_digest(sig, _pg_sig(file_id, page, exp, viewer)):
         raise HTTPException(403, "Ссылка устарела")
-    key = (file_id, page)
+    f = await get_file_by_id(file_id)
+    if not f:
+        raise HTTPException(404, "Файл не найден")
+    await _check_signed_viewer(f, viewer)
+    pdf_key = (file_id, f["file_id"])
+    key = (*pdf_key, page)
     if key not in _page_cache:
-        data = _pdf_cache.get(file_id)
+        data = _pdf_cache.get(pdf_key)
         if data is None:
-            f = await get_file_by_id(file_id)
-            if not f:
-                raise HTTPException(404, "Файл не найден")
-            try:
-                bot = deps.tg_bot()
-                tf = await bot.get_file(f["file_id"])
-                data = (await bot.download_file(tf.file_path)).read()
-            except (TelegramAPIError, *NETWORK, OSError) as e:
-                logger.info(f"страница {file_id}/{page}: файл не скачался: {e}")
-                raise HTTPException(413, "Файл слишком большой — открой его целиком") from e
-            _pdf_cache[file_id] = data
+            if storage.is_local(f["file_id"]):
+                data = await _local_preview(f["file_id"])
+            else:
+                try:
+                    bot = deps.tg_bot()
+                    tf = await bot.get_file(f["file_id"])
+                    data = (await bot.download_file(tf.file_path)).read()
+                except (TelegramAPIError, *NETWORK, OSError) as e:
+                    logger.info(f"страница {file_id}/{page}: файл не скачался: {e}")
+                    raise HTTPException(413, "Файл слишком большой — открой его целиком") from e
+            _pdf_cache[pdf_key] = data
             while len(_pdf_cache) > 4:
                 _pdf_cache.pop(next(iter(_pdf_cache)))
         try:
@@ -456,4 +551,5 @@ async def file_page_image(file_id: int, page: int, exp: int, sig: str):
             raise HTTPException(422, "Страница не нарисовалась") from e
         while len(_page_cache) > 60:
             _page_cache.pop(next(iter(_page_cache)))
-    return Response(_page_cache[key], media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+    cache = "private, no-store" if viewer else "private, max-age=600"
+    return Response(_page_cache[key], media_type="image/jpeg", headers={"Cache-Control": cache})

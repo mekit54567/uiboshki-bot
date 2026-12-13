@@ -48,6 +48,110 @@ COURSE_12 = f"""
 </li></ul>"""
 
 
+def _resource_row(path, title, *, attrs="", notes=""):
+    return (
+        f'<tr><td>Лекции</td><td><a {attrs} href="{path}"><img class="activityicon" alt="">'
+        f'{title}</a></td><td>{notes}</td></tr>'
+    )
+
+
+def _folder_row(path, name="file.pdf"):
+    return f'<li><div class="fp-filename-icon"><span class="fp-filename"><a href="{path}">{name}</a></span></div></li>'
+
+
+@pytest.mark.asyncio
+async def test_strict_course_only_scans_standard_visible_resources():
+    resources = (
+        _resource_row("/mod/resource/view.php?id=101", "Лекция")
+        + _resource_row(f"{BASE}/mod/folder/view.php?id=102", "Папка")
+        + _resource_row("/mod/resource/view.php?id=103", "Скрытый", attrs='class="dimmed"')
+        + _resource_row("/mod/resource/view.php?id=104", "Ограниченный", notes='<p class="availabilityinfo">Условие</p>')
+        + _resource_row("https://elsewhere.test/mod/folder/view.php?id=105", "Другой сайт")
+        + _resource_row("/other/mod/resource/view.php?id=106", "Другой путь")
+        + _resource_row("/mod/resource/view.php?id=107&amp;id=108", "Неоднозначный ID")
+        + '<tr><td></td><td></td><td><a href="/mod/folder/view.php?id=109">Из описания курса</a></td></tr>'
+    )
+    index = (
+        '<main id="region-main"><a href="/mod/resource/view.php?id=110">Меню</a>'
+        f'<table class="generaltable mod_index"><tbody>{resources}</tbody></table></main>'
+    )
+    folder = (
+        f'<head><script>M.cfg = {{"wwwroot":"{BASE}","contextid":77,"contextInstanceId":102}};</script></head>'
+        '<main id="region-main"><div class="foldertree"><div class="filemanager" id="folder_tree0">'
+        '<ul>'
+        + _folder_row("/pluginfile.php/77/mod_folder/content/0/file.pdf?forcedownload=1")
+        + _folder_row(f"{BASE}/pluginfile.php/77/mod_folder/content/0/nested/file.pdf")
+        + _folder_row("/pluginfile.php/77/mod_folder/intro/0/intro.pdf")
+        + _folder_row("/pluginfile.php/77/assignsubmission_file/submission_files/0/private.pdf")
+        + _folder_row("https://elsewhere.test/pluginfile.php/77/mod_folder/content/0/foreign.pdf")
+        + _folder_row("/pluginfile.php/77/mod_folder/content/0/part%2Fname.pdf")
+        + _folder_row("/pluginfile.php/78/mod_folder/content/0/another-context.pdf")
+        + '<li><a href="/pluginfile.php/77/mod_folder/content/0/comment.pdf">Из комментария</a></li>'
+        '</ul></div></div></main>'
+    )
+    calls = []
+
+    def handler(request):
+        calls.append(request.url)
+        if request.url.path == "/course/resources.php":
+            return httpx.Response(200, html=index)
+        if request.url.path == "/mod/folder/view.php" and request.url.params["id"] == "102":
+            return httpx.Response(200, html=folder)
+        pytest.fail(f"Лишний запрос: {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        result = await sdo_files.scan_course(client, {"id": 11, "name": "Курс"}, "Предмет", strict=True)
+
+    assert not result.error
+    assert [file.source for file in result.files] == ["sdo:101", "sdo:102:file.pdf", "sdo:102:nested/file.pdf"]
+    assert result.files[1].url == f"{BASE}/pluginfile.php/77/mod_folder/content/0/file.pdf?forcedownload=1"
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", [False, True])
+async def test_strict_course_has_no_fallback_to_arbitrary_links(redirect):
+    def handler(request):
+        assert request.url.path == "/course/resources.php"
+        if redirect:
+            return httpx.Response(303, headers={"location": "https://elsewhere.test/"})
+        return httpx.Response(200, html=COURSE_12)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        result = await sdo_files.scan_course(client, {"id": 12, "name": "Курс"}, "Предмет", strict=True)
+
+    assert result.files == []
+
+
+@pytest.mark.asyncio
+async def test_strict_course_caps_folders_and_files(monkeypatch):
+    monkeypatch.setattr(sdo_files, "_STRICT_ITEMS", 3)
+    monkeypatch.setattr(sdo_files, "_STRICT_FOLDERS", 1)
+    monkeypatch.setattr(sdo_files, "_STRICT_FOLDER_FILES", 2)
+    resources = (
+        _resource_row("/mod/folder/view.php?id=101", "Папка 1")
+        + _resource_row("/mod/folder/view.php?id=102", "Папка 2")
+        + _resource_row("/mod/resource/view.php?id=103", "Последняя лекция")
+        + _resource_row("/mod/resource/view.php?id=104", "Лишняя лекция")
+    )
+    folder_rows = "".join(_folder_row(f"/pluginfile.php/77/mod_folder/content/0/{i}.pdf") for i in range(3))
+
+    def handler(request):
+        if request.url.path == "/course/resources.php":
+            return httpx.Response(200, html=f'<main id="region-main"><table class="generaltable mod_index">{resources}</table></main>')
+        assert request.url.params["id"] == "101"
+        return httpx.Response(200, html=(
+            f'<head><script>M.cfg = {{"wwwroot":"{BASE}","contextid":77,"contextInstanceId":101}};</script></head>'
+            '<main id="region-main"><div class="foldertree"><div class="filemanager" id="folder_tree0">'
+            f'<ul>{folder_rows}</ul></div></div></main>'
+        ))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        result = await sdo_files.scan_course(client, {"id": 11, "name": "Курс"}, "Предмет", strict=True)
+
+    assert [file.source for file in result.files] == ["sdo:101:0.pdf", "sdo:101:1.pdf", "sdo:103"]
+
+
 def _sdo(calls=None, expired=False):
     calls = calls if calls is not None else []
 

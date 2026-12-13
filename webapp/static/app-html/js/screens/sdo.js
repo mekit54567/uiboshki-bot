@@ -106,6 +106,11 @@ function openSdoConnect() {
             : state === "expired" && shared ? statusCard("var(--danger)", "Вход старосты устарел", "Общая кука из настроек бота протухла. Подключи свой вход — он от неё не зависит")
             : state === "expired" ? statusCard("var(--danger)", "Вход устарел", "СДО разлогинил сессию — подключи заново")
             : statusCard("var(--muted)", "Не подключено", "Сроки группы видны и без этого");
+          if (st.materials_available === true) {
+            html += `<div class="bd mut" style="--sz:14px;padding:var(--l) var(--xl) 0">
+              Общие файлы курсов автоматически появятся в разделе «Файлы», если группы в твоём СДО и Капибаре совпадают.
+              Твои ответы и баллы остаются личными.</div>`;
+          }
           if (state === "ok") {
             html += `<div class="bd mut" style="--sz:14px;padding:var(--l) var(--xl) 0">У работ из СДО есть кнопка «Сдать»: выбираешь файл — бот загружает его в нужное задание.</div>`;
             if (st.can_share === true) {

@@ -55,7 +55,7 @@ def files_keyboard(files: list[dict], back: str = "fbk", page: int = 0, page_cb:
 @router.message(Command("files"))
 @router.message(F.text == "📁 Файлы")
 async def cmd_files(message: Message):
-    files = await get_files()
+    files = await get_files(include_sdo=message.chat.type == "private")
     if not files:
         await message.answer("📁 Файлов пока нет.\n\nЗагрузить: /upload")
         return
@@ -78,7 +78,7 @@ async def cmd_search(message: Message):
         )
         return
 
-    results = await search_files(parts[1])
+    results = await search_files(parts[1], include_sdo=message.chat.type == "private")
     if not results:
         await message.answer(f"🔎 По запросу «{parts[1]}» ничего не найдено.")
         return
@@ -108,7 +108,7 @@ async def files_by_subject(callback: CallbackQuery):
     их больше одного, иначе сразу файлы."""
     from kapibara.core.categories import CATEGORIES, category_of
     idx = data_of(callback).split(":", 1)[1]
-    picked = _subject_files(await get_files(), idx)
+    picked = _subject_files(await get_files(include_sdo=msg(callback).chat.type == "private"), idx)
     if not picked:
         await callback.answer("Ошибка")
         return
@@ -142,7 +142,7 @@ async def files_by_category(callback: CallbackQuery):
     parts = data_of(callback).split(":")
     idx, cat = parts[1], parts[2]
     page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
-    picked = _subject_files(await get_files(), idx)
+    picked = _subject_files(await get_files(include_sdo=msg(callback).chat.type == "private"), idx)
     if not picked:
         await callback.answer("Ошибка")
         return
@@ -164,7 +164,7 @@ async def files_by_category(callback: CallbackQuery):
 
 @router.callback_query(F.data == "fbk")
 async def files_back(callback: CallbackQuery):
-    files = await get_files()
+    files = await get_files(include_sdo=msg(callback).chat.type == "private")
     subjects = sorted({f["subject"] for f in files if f.get("subject")})
     await msg(callback).edit_text(
         f"📁 <b>Файлы группы</b> ({len(files)} шт.)\n\nВыбери предмет:",
@@ -177,7 +177,7 @@ async def files_back(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("fget:"))
 async def send_file(callback: CallbackQuery, bot: Bot):
     fid = int(data_of(callback).split(":")[1])
-    files = await get_files()
+    files = await get_files(include_sdo=msg(callback).chat.type == "private")
     f = next((x for x in files if x["id"] == fid), None)
     if not f:
         await callback.answer("Файл не найден")
@@ -203,7 +203,7 @@ async def answer_file_request(message: Message) -> bool:
     from handlers.start import send_file_to
     if not file_request.is_request(message.text or ""):
         return False
-    subjects, items = file_request.find(text_of(message), await get_files())
+    subjects, items = file_request.find(text_of(message), await get_files(include_sdo=message.chat.type == "private"))
     if not subjects:
         return False
     if len(subjects) > 1:

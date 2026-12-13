@@ -214,7 +214,11 @@ async function openSdoSheet() {
 
 function renderSdo(connecting) {
   const box = document.getElementById("sdo-body");
-  const lock = '<div class="lock">' + icon("shield", "inl") + ' Вход хранится зашифрованным и используется только по твоей команде. Отключить — одной кнопкой в любой момент.</div>';
+  const lock = '<div class="lock">' + icon("shield", "inl") + ' Вход хранится зашифрованным. Его можно отключить в любой момент.</div>';
+  const materialsHint = sdoState.materials_available === true
+    ? '<p class="sheet-hint">Общие файлы курсов автоматически появятся в разделе «Файлы», если группы в твоём СДО и Капибаре совпадают. ' +
+      'Твои ответы и баллы остаются личными.</p>'
+    : '';
   if (connecting) {
     box.innerHTML =
       '<h3>Подключить СДО</h3>' +
@@ -225,6 +229,7 @@ function renderSdo(connecting) {
       '</ol>' +
       '<input class="searchbox" id="sdo-cookie" placeholder="Вставь MoodleSession…" autocomplete="off" autocapitalize="off" spellcheck="false">' +
       '<div class="lock">' + icon("shield", "inl") + ' Это как «оставаться в системе». Значение сразу шифруется, в переписке и логах не остаётся.</div>' +
+      materialsHint +
       consentRow("sdo-agree", "syncSdoBtn()", ", в том числе из СДО: баллы, посещения, задания") +
       '<button class="primary" id="sdo-save" disabled onclick="connectSdo()">Проверить и сохранить</button>' +
       (GUIDE_URL ? '<button class="ghost" onclick="openConfigLink(GUIDE_URL)">Гайд со скринами — в канале</button>' : '') +
@@ -234,6 +239,7 @@ function renderSdo(connecting) {
   if (sdoState.state === "ok") {
     box.innerHTML = '<h3>' + icon("cap", "inl acc") + ' СДО</h3>' +
       statusCard("ok", "Подключено, работает", sdoState.shared ? "Вход старосты из настроек бота" : agoText(sdoState.checked_at)) +
+      materialsHint +
       '<p class="sheet-hint">У дедлайнов из СДО есть кнопка «' + icon("upload", "inl") + 'Сдать»: выбираешь файл — бот загружает его в нужное задание.</p>' +
       (sdoState.can_share ? '<div class="share-row"><div><b>Делиться заданиями с группой</b><span>Бот возьмёт из твоего СДО задания и сроки для всей ' +
         escapeHtml(sdoState.group || "группы") + '. Баллы и работы никто не увидит.</span></div>' +
@@ -244,15 +250,18 @@ function renderSdo(connecting) {
     // общая кука старосты протухла (16.11) — свой вход от неё не зависит
     box.innerHTML = '<h3>' + icon("cap", "inl acc") + ' СДО</h3>' +
       statusCard("bad", "Вход старосты устарел", "Общая кука из настроек бота протухла — подключи свой вход", "bad") +
+      materialsHint +
       '<button class="primary" onclick="renderSdo(true)">Подключить свой вход</button>' + pulseBtn();
   } else if (sdoState.state === "expired") {
     box.innerHTML = '<h3>' + icon("cap", "inl acc") + ' СДО</h3>' +
       statusCard("bad", "Вход устарел", "СДО разлогинил сессию — подключи заново", "bad") +
+      materialsHint +
       '<button class="primary" onclick="renderSdo(true)">Подключить заново</button>' +
       '<button class="ghost danger" onclick="disconnectSdo()">Убрать</button>';
   } else {
     box.innerHTML = '<h3>' + icon("cap", "inl acc") + ' СДО</h3>' +
       statusCard("off", "Не подключено", "Дедлайны группы видны и без этого") +
+      materialsHint +
       '<p class="sheet-hint">Подключи свой вход в СДО — и сдавай работы прямо отсюда: выбрал файл → «Сдать» → готово.</p>' +
       lock + '<button class="primary" onclick="renderSdo(true)">Подключить СДО</button>' + pulseBtn();
   }

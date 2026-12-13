@@ -44,7 +44,7 @@ _upload_locks: dict[int, asyncio.Lock] = {}
 
 async def _upload_subjects() -> list[str]:
     from kapibara.features.schedule.parser import get_group_subjects
-    known = {f["subject"] for f in await get_files() if f.get("subject")}
+    known = {f["subject"] for f in await get_files(include_sdo=False) if f.get("subject")}
     return sorted(known | set(await get_group_subjects()))
 
 
@@ -160,7 +160,9 @@ async def receive_file(message: Message, state: FSMContext):
             # По этому имени фото и отдаётся как фото (handlers.start.send_stored_file)
             file_name = f"фото_{message.message_id}.jpg"
 
-        existing = {(f.get("file_name"), f.get("subject") or "") for f in await get_files(subject or None)}
+        existing = {
+            (f.get("file_name"), f.get("subject") or "") for f in await get_files(subject or None, include_sdo=False)
+        }
         if message.document and (file_name, subject) in existing:
             data["dupes"] = data.get("dupes", 0) + 1
         else:

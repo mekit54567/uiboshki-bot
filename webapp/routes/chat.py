@@ -170,7 +170,7 @@ async def _lecture_sources(lectures: str, subject: str) -> list[dict]:
     if not heads:
         return []
     by_key: dict[tuple[str, str], list[dict]] = {}
-    for row in await get_files():
+    for row in await get_files(include_sdo=False):
         by_key.setdefault(((row.get("subject") or "Без предмета"), row["title"]), []).append(row)
     out, seen = [], set()
     for n, t in heads:
@@ -234,7 +234,7 @@ async def _practice_material(text: str, subject: str) -> tuple[str, str] | None:
     from database import get_file_text, get_files
     from kapibara.features.lectures.request import find
     n = number[1] or number[2]
-    _, files = find(f"Практика {n}", await get_files(subject), subject, strict=True)
+    _, files = find(f"Практика {n}", await get_files(subject, include_sdo=False), subject, strict=True)
     materials = [(f["title"], (await get_file_text(f["id"])).strip()) for f in files[:3]]
     lectures = "\n\n".join(f"=== {title} ===\n{body[:DOC_TEXT_LIMIT]}" for title, body in materials if body)
     if not lectures:

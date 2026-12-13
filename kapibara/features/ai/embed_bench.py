@@ -49,11 +49,12 @@ def _rss_mb() -> float:
 
 async def _sample() -> tuple[list[tuple], list[tuple]]:
     """(цели, стог): [(id, текст, название файла)]; цели входят в стог."""
+    from database.files import ordinary_file_sql
     from kapibara.features.ai import semantic_index as si
     async with si.open_index() as db:
         rows = await (await db.execute(
             "SELECT c.id, c.text, COALESCE(f.title, ''), c.file_id FROM chunks c JOIN m.files f ON f.id = c.file_id "
-            "WHERE length(c.text) >= 200")).fetchall()
+            f"WHERE length(c.text) >= 200 AND {ordinary_file_sql()}")).fetchall()
     rng = random.Random(len(rows))
     rng.shuffle(rows)
     targets: list = []
