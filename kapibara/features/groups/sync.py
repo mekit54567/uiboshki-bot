@@ -58,8 +58,8 @@ def _group_events(events: list[dict], courses: set[int], name: str) -> list[dict
     return [dict(item, calendar=False) for item in items]
 
 
-async def _calendar_items(cookie: str, group_name: str) -> list[dict] | None:
-    from kapibara.features.sdo import membership, parser
+async def _calendar_items(cookie: str, group_name: str, *, allow_profile: bool) -> list[dict] | None:
+    from kapibara.features.sdo import files, membership, parser
 
     name = _group_name(group_name)
     async with sdo_net.client(cookie) as client:
@@ -72,9 +72,13 @@ async def _calendar_items(cookie: str, group_name: str) -> list[dict] | None:
             raise RuntimeError("календарь СДО по AJAX недоступен")
         courses = list(dict.fromkeys(cid for event in events if (cid := _event_course(event))))[:MAX_COURSES]
         confirmed = set()
+        enrolled: set[int] | None = None
         for cid in courses:
             names = await membership.course_groups(client, cid, moodle_id)
-            if name in {_group_name(value) for value in names}:
+            if allow_profile and not names and enrolled is None:
+                enrolled = {course["id"] for course in await files.list_courses(client) if type(course["id"]) is int}
+            if await membership.course_group_matches(client, cid, moodle_id, name, roster=names,
+                                                     allow_profile=enrolled is not None and cid in enrolled):
                 confirmed.add(cid)
     return _group_events(events, confirmed, name) if confirmed else None
 
@@ -121,10 +125,12 @@ async def _sync_group(group_id: int) -> dict:
         cookie = crypto.decrypt(donor["cookie_enc"])
         if not cookie:
             continue
+        scope = group_id, donor["link_generation"]
+        allow_profile = await sdo_materials.connection(donor["user_id"], require_group=True) == scope
         tried = True
         try:
             async with asyncio.timeout(45):
-                items = await _calendar_items(cookie, group["name"])
+                items = await _calendar_items(cookie, group["name"], allow_profile=allow_profile)
         except sdo_parser.SdoSessionExpired:
             last = "вход погас"
             continue                                    # keepalive сам пометит и напишет человеку
@@ -133,7 +139,7 @@ async def _sync_group(group_id: int) -> dict:
             continue
         if items is None:
             continue
-        if await sdo_materials.connection(donor["user_id"]) != (group_id, donor["link_generation"]):
+        if await sdo_materials.connection(donor["user_id"], require_group=allow_profile) != scope:
             continue
         res = await sdo_parser.apply_items(items, group_id=group_id)
         res["donor"] = donor["user_id"]
