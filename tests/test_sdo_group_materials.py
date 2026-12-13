@@ -12,6 +12,7 @@ from kapibara.core import config
 from kapibara.features.ai import semantic_index
 from kapibara.features.lectures import storage
 from kapibara.features.privacy import privacy
+from kapibara.features.schedule import parser as schedule
 from kapibara.features.sdo import availability, files, group_link, materials, membership
 from kapibara.ops import backup
 from tests.test_lecture_storage import _pdf
@@ -46,15 +47,11 @@ async def test_existing_sdo_connection_imports_visible_course_files_for_the_grou
 
     common = {"module": "resource", "plugin": "mod_resource", "sectionid": "8",
               "visible": True, "uservisible": True, "accessvisible": True, "stealth": False}
-    state = {
-        "course": {"id": str(COURSE), "sectionlist": ["8"]},
-        "section": [{"id": "8", "visible": True, "cmlist": ["23", "24"]}],
-        "cm": [dict(common, id="23", url="/mod/resource/view.php?id=23"),
-               dict(common, id="24", url="/mod/resource/view.php?id=24", hascmrestrictions=True)],
-    }
-    course = {"id": COURSE, "fullname": "Алгоритмы"}
-    listing = (_resource_row("/mod/resource/view.php?id=23", "Лекция по алгоритмам")
-               + _resource_row("/mod/resource/view.php?id=24", "Индивидуальный материал"))
+    intro = 5
+    enrolled = [{"id": intro, "fullname": "Как учиться в электронной среде"},
+                {"id": COURSE, "fullname": "Алгоритмы"}]
+    modules = {intro: [("31", "Вводный материал")],
+               COURSE: [("23", "Лекция по алгоритмам"), ("24", "Индивидуальный материал")]}
     pdf = _pdf()
     downloads = []
 
@@ -63,10 +60,22 @@ async def test_existing_sdo_connection_imports_visible_course_files_for_the_grou
         if path == "/my/":
             return _html_response(_document().replace('\": ', '\":'))
         if path == "/lib/ajax/service.php":
-            method = json.loads(request.content)[0]["methodname"]
-            data = json.dumps(state) if method == "core_courseformat_get_state" else {"courses": [course]}
+            call = json.loads(request.content)[0]
+            if call["methodname"] == "core_courseformat_get_state":
+                course_id = call["args"]["courseid"]
+                ids = [module for module, _ in modules[course_id]]
+                data = json.dumps({
+                    "course": {"id": str(course_id), "sectionlist": ["8"]},
+                    "section": [{"id": "8", "visible": True, "cmlist": ids}],
+                    "cm": [dict(common, id=mid, url=f"/mod/resource/view.php?id={mid}", hascmrestrictions=mid == "24")
+                           for mid in ids],
+                })
+            else:
+                data = {"courses": enrolled if call["args"]["classification"] == "all" else enrolled[:1]}
             return httpx.Response(200, json=[{"error": False, "data": data}])
         if path == "/course/resources.php":
+            listing = "".join(_resource_row(f"/mod/resource/view.php?id={mid}", title)
+                              for mid, title in modules[int(request.url.params["id"])])
             return _html_response(f'<main id="region-main"><table class="generaltable mod_index">{listing}</table></main>')
         if path == "/mod/resource/view.php":
             downloads.append(request.url.params["id"])
@@ -75,17 +84,21 @@ async def test_existing_sdo_connection_imports_visible_course_files_for_the_grou
         return httpx.Response(200, content=pdf, headers={"Content-Type": "application/pdf"})
 
     monkeypatch.setattr(membership, "course_groups", AsyncMock(return_value={GROUP_NAME}))
+    monkeypatch.setattr(schedule, "get_group_subjects", AsyncMock(return_value=["Алгоритмы"]))
     monkeypatch.setattr(materials.accounts, "client_for",
                         lambda _: httpx.AsyncClient(transport=httpx.MockTransport(moodle)))
     monkeypatch.setattr(materials.accounts, "decrypt", lambda _: "synthetic")
     monkeypatch.setattr(materials, "_sync_cursor", materials._BEFORE_FIRST_USER)
+    monkeypatch.setattr(materials, "_next_course", {})
+    monkeypatch.setattr(materials, "MAX_FILES", 1)
     await materials.sync_all()
 
-    assert downloads == ["23"]
+    assert downloads == ["23", "31"]
     assert await db.get_sdo_session(101) == existing_session
     await groups.enter(102)
-    (imported,) = await db.get_files()
-    assert imported["title"] == "Лекция по алгоритмам"
+    available = {file["title"]: file for file in await db.get_files()}
+    assert available.keys() == {"Лекция по алгоритмам", "Вводный материал"}
+    imported = available["Лекция по алгоритмам"]
     assert await storage.read(imported["file_id"]) == pdf
     await groups.enter(103)
     assert not await db.get_files()

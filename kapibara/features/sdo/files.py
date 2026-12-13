@@ -115,11 +115,12 @@ def parse_course_links(html: str) -> list[dict]:
     return [{"id": i, "name": n} for i, n in found.items()]
 
 
-async def list_courses(client: httpx.AsyncClient) -> list[dict]:
+async def list_courses(client: httpx.AsyncClient, *, all_enrolled: bool = False) -> list[dict]:
     html = await _get_html(client, f"{SDO_BASE_URL}/my/")
     sesskey = parse_sesskey(html)
     if sesskey:
-        for classification in ("inprogress", "all"):
+        classifications = ("all", "inprogress") if all_enrolled else ("inprogress", "all")
+        for classification in classifications:
             method = "core_course_get_enrolled_courses_by_timeline_classification"
             try:
                 resp = await client.post(
