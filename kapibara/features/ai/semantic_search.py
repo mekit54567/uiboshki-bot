@@ -119,7 +119,7 @@ async def ready() -> bool:
         return False
 
 
-async def search(query: str, subject: str = "", k: int = TOP) -> list[dict]:
+async def search(query: str, subject: str = "", k: int = TOP, *, include_sdo: bool = False) -> list[dict]:
     """Гибридный поиск: [{id, file_id, title, subject, page_from, page_to, kind,
     text, score, lex, sem, sim}] — лучшие и разные куски. lex/sem — место в
     списке «по словам» / «по смыслу» (None — не нашёлся этим путём)."""
@@ -134,9 +134,12 @@ async def search(query: str, subject: str = "", k: int = TOP) -> list[dict]:
     subj_sql = " AND f.subject = ?" if subject else ""
     subj_args: list[str | int] = [subject] if subject else []
     # только лекции группы того, кто спрашивает (этап 1 (б); current_group)
+    from database.files import ordinary_file_sql
     from database.groups import file_scope_sql, g_or_home
     g = g_or_home(None)
     subj_sql += " AND " + file_scope_sql("f")
+    if not include_sdo:
+        subj_sql += " AND " + ordinary_file_sql()
     subj_args = [*subj_args, g, g]
     async with open_index() as db:
         lex: list[int] = []
@@ -181,8 +184,8 @@ async def search(query: str, subject: str = "", k: int = TOP) -> list[dict]:
             return []
         rows = await (await db.execute(
             "SELECT c.id, c.file_id, c.page_from, c.page_to, c.kind, c.text, f.title, COALESCE(f.subject, '') "
-            f"FROM chunks c JOIN m.files f ON f.id = c.file_id WHERE c.id IN ({','.join('?' * len(best))})",
-            best)).fetchall()
+            f"FROM chunks c JOIN m.files f ON f.id = c.file_id WHERE c.id IN ({','.join('?' * len(best))})" + subj_sql,
+            [*best, *subj_args])).fetchall()
         missing = [r[0] for r in rows if r[0] not in vecs]
         if missing and await si.has_vectors(db, p):
             for cid, blob in await (await db.execute(

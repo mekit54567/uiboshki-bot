@@ -106,8 +106,9 @@ async def test_local_document_streams_in_chunks_to_requested_chat(db):
     ref = await storage.save(data)
 
     class Bot:
-        async def send_document(self, chat_id, document, *, caption):
+        async def send_document(self, chat_id, document, *, caption, protect_content):
             assert chat_id == 222 and caption == "Материалы курса"
+            assert protect_content is True
             assert document.filename == "course.pdf"
             chunks = [chunk async for chunk in document.read(self)]
             assert [len(chunk) for chunk in chunks] == [storage.CHUNK_SIZE, storage.CHUNK_SIZE, 5]

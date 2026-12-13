@@ -369,11 +369,15 @@ async def _summary_view(f: dict, s: dict | None = None) -> dict:
     пишется, поэтому показываем его отсюда, а не из базы."""
     from kapibara.features.lectures import summary as lecture_summary
     from database import get_file_summary, get_file_text
+    from database.files import SDO_GROUP_SOURCE_PREFIX
     from kapibara.core.categories import LABELS, category_of
-    s = s or await get_file_summary(f["id"])
+    protected = (f.get("source") or "").startswith(SDO_GROUP_SOURCE_PREFIX)
+    if not protected:
+        s = s or await get_file_summary(f["id"])
     return {
         "id": f["id"], "title": f["title"], "subject": f.get("subject") or "",
-        "category_label": LABELS[category_of(f)], "has_text": bool(s) or bool(await get_file_text(f["id"])),
+        "category_label": LABELS[category_of(f)],
+        "has_text": not protected and bool(s or await get_file_text(f["id"], include_sdo=False)),
         "summary": lecture_summary.to_html(s["content"]) if s else None,
         "created_at": (s["created_at"] or "")[:10] if s else None,
     }
@@ -390,7 +394,10 @@ async def api_summary_make(file_id: int, user: dict = CurrentUser):
     """«Сделать конспект»: первый нажавший ждёт ИИ, дальше конспект у всех."""
     from kapibara.features.lectures import summary as lecture_summary
     from database import get_file_summary
+    from database.files import SDO_GROUP_SOURCE_PREFIX
     f = await _visible_file(file_id, user)
+    if (f.get("source") or "").startswith(SDO_GROUP_SOURCE_PREFIX):
+        raise HTTPException(422, "Для закрытого материала СДО конспект недоступен. Можно открыть сам файл.")
     from kapibara.features.ai import quota as ai_quota
     why = None if await get_file_summary(file_id) else await ai_quota.gate(user["id"], kind="summary")
     if why:
@@ -437,7 +444,7 @@ async def api_lecture_search(q: str = "", subject: str = "", user: dict = Curren
     if not await semantic_search.ready():
         return {"items": [], "ready": False}
     try:
-        hits = await semantic_search.search(q, subject=subject, k=8)
+        hits = await semantic_search.search(q, subject=subject, k=8, include_sdo=True)
     except Exception as e:
         log_failure(logger, "поиск в лекциях", e)
         raise HTTPException(502, "Поиск в лекциях сейчас не работает") from e

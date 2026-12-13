@@ -71,7 +71,7 @@ async def _tidy_plan() -> tuple[list[dict], dict[int, str], set[int]]:
     from database import get_text_heads
     from kapibara.core.categories import category_of
     from kapibara.features.lectures.names import text_titles, tidy_titles
-    files = await get_files()
+    files = await get_files(include_sdo=False)
     names = tidy_titles(files)
     lectures = [f["id"] for f in files if category_of(f) == "lecture"]
     topics = text_titles(files, names, await get_text_heads(lectures))

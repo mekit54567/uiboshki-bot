@@ -5,6 +5,13 @@ import aiosqlite
 from database._conn import connect
 import sqlite3
 
+SDO_GROUP_SOURCE_PREFIX = "sdo:group:"
+
+
+def ordinary_file_sql(alias: str = "f") -> str:
+    """Файлы для общих чатов и облачных запросов."""
+    return f"COALESCE({alias}.source, '') NOT GLOB '{SDO_GROUP_SOURCE_PREFIX}*'"
+
 
 # ── Files ─────────────────────────────────────────────────────────────────────
 
@@ -83,11 +90,14 @@ async def undo_file_renames() -> int:
         return cur.rowcount
 
 
-def _fscope(group_id: int | None, *, viewer_id: int | None = None) -> tuple[str, tuple]:
+def _fscope(group_id: int | None, *, include_sdo: bool = True, viewer_id: int | None = None) -> tuple[str, tuple]:
     """Файлы группы (свои и общие с ней — file_groups); None — своя группа бота."""
     from database.groups import file_scope_sql, g_or_home
     g = g_or_home(group_id)
-    return file_scope_sql("f", viewer_id=viewer_id), (g, g)
+    scope = file_scope_sql("f", viewer_id=viewer_id)
+    if not include_sdo:
+        scope += " AND " + ordinary_file_sql()
+    return scope, (g, g)
 
 
 async def file_visible(fid: int, group_id: int, *, viewer_id: int | None = None) -> bool:
@@ -99,8 +109,8 @@ async def file_visible(fid: int, group_id: int, *, viewer_id: int | None = None)
     return row is not None
 
 
-async def get_files(subject: str | None = None, group_id: int | None = None) -> list[dict]:
-    where, params = _fscope(group_id)
+async def get_files(subject: str | None = None, group_id: int | None = None, *, include_sdo: bool = True) -> list[dict]:
+    where, params = _fscope(group_id, include_sdo=include_sdo)
     async with connect() as db:
         db.row_factory = aiosqlite.Row
         if subject:
@@ -134,10 +144,14 @@ async def delete_files(fids: list[int]) -> int:
         return deleted
 
 
-async def get_file_text(file_id: int) -> str:
+async def get_file_text(file_id: int, *, include_sdo: bool = True) -> str:
     """Текст одной лекции (для конспекта); пусто — текста нет."""
+    sql = "SELECT content FROM file_text WHERE file_id=?"
+    if not include_sdo:
+        sql = ("SELECT t.content FROM file_text t JOIN files f ON f.id=t.file_id WHERE t.file_id=? AND "
+               + ordinary_file_sql())
     async with connect() as db:
-        row = await (await db.execute("SELECT content FROM file_text WHERE file_id=?", (file_id,))).fetchone()
+        row = await (await db.execute(sql, (file_id,))).fetchone()
         return row[0] if row else ""
 
 
@@ -172,7 +186,8 @@ async def get_file_summary(file_id: int) -> dict | None:
         row = await (await db.execute(
             "SELECT s.* FROM file_text me JOIN file_text other ON other.text_hash = me.text_hash "
             "AND other.file_id != me.file_id JOIN file_summaries s ON s.file_id = other.file_id "
-            "WHERE me.file_id = ? AND me.text_hash IS NOT NULL AND me.text_hash != '' LIMIT 1",
+            "JOIN files f ON f.id = other.file_id "
+            f"WHERE me.file_id = ? AND me.text_hash IS NOT NULL AND me.text_hash != '' AND {ordinary_file_sql()} LIMIT 1",
             (file_id,))).fetchone()
         return dict(row) if row else None
 
@@ -187,11 +202,15 @@ async def save_file_summary(file_id: int, content: str, created_by: int):
 async def get_file_ids_with_summary() -> set[int]:
     """Файлы с конспектом — своим или той же лекции в другом файле."""
     async with connect() as db:
-        own = {r[0] for r in await (await db.execute("SELECT file_id FROM file_summaries")).fetchall()}
+        own = {r[0] for r in await (await db.execute(
+            "SELECT s.file_id FROM file_summaries s JOIN files f ON f.id = s.file_id "
+            f"WHERE {ordinary_file_sql()}")).fetchall()}
         same = {r[0] for r in await (await db.execute(
             "SELECT me.file_id FROM file_text me JOIN file_text other ON other.text_hash = me.text_hash "
             "AND other.file_id != me.file_id JOIN file_summaries s ON s.file_id = other.file_id "
-            "WHERE me.text_hash IS NOT NULL AND me.text_hash != ''")).fetchall()}
+            "JOIN files f ON f.id = other.file_id JOIN files target ON target.id = me.file_id "
+            f"WHERE me.text_hash IS NOT NULL AND me.text_hash != '' AND {ordinary_file_sql()} "
+            f"AND {ordinary_file_sql('target')}")).fetchall()}
         return own | same
 
 
@@ -217,7 +236,7 @@ async def get_subject_lecture_context(subject: str, group_id: int | None = None)
     на конкретный источник в ответе."""
     async with connect() as db:
         db.row_factory = aiosqlite.Row
-        where, params = _fscope(group_id)
+        where, params = _fscope(group_id, include_sdo=False)
         cursor = await db.execute(f"""
             SELECT f.title, ft.content
             FROM file_text ft
@@ -234,7 +253,7 @@ async def get_all_lecture_context(group_id: int | None = None) -> str:
     выбранного предмета (lecture_picker). Заголовок блока — «предмет: файл»."""
     async with connect() as db:
         db.row_factory = aiosqlite.Row
-        where, params = _fscope(group_id)
+        where, params = _fscope(group_id, include_sdo=False)
         cursor = await db.execute(f"""
             SELECT f.title, f.subject, ft.content
             FROM file_text ft
@@ -259,7 +278,7 @@ async def get_subjects_with_lecture_text(group_id: int | None = None) -> list[st
     по лекциям предлагает выбор только из них (иначе можно было бы выбрать
     предмет без единой лекции и получить пустой контекст)."""
     async with connect() as db:
-        where, params = _fscope(group_id)
+        where, params = _fscope(group_id, include_sdo=False)
         cursor = await db.execute(f"""
             SELECT DISTINCT f.subject FROM file_text ft
             JOIN files f ON f.id = ft.file_id
@@ -269,7 +288,8 @@ async def get_subjects_with_lecture_text(group_id: int | None = None) -> list[st
         return [r[0] for r in await cursor.fetchall()]
 
 
-async def search_files(query: str, limit: int = 20, group_id: int | None = None) -> list[dict]:
+async def search_files(query: str, limit: int = 20, group_id: int | None = None, *,
+                       include_sdo: bool = True) -> list[dict]:
     """Полнотекстовый поиск по title/subject/file_name через FTS5.
     Каждое слово запроса — отдельная кавычка-фраза (без спецсимволов
     FTS5-синтаксиса), между словами — неявный AND. Пустой/бессмысленный
@@ -282,7 +302,7 @@ async def search_files(query: str, limit: int = 20, group_id: int | None = None)
     try:
         async with connect() as db:
             db.row_factory = aiosqlite.Row
-            where, params = _fscope(group_id)
+            where, params = _fscope(group_id, include_sdo=include_sdo)
             cursor = await db.execute(f"""
                 SELECT f.* FROM files_fts
                 JOIN files f ON f.id = files_fts.rowid

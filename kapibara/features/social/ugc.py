@@ -51,6 +51,7 @@ class ReportError(Exception):
 
 async def item(kind: str, item_id: int) -> dict | None:
     from database import get_deadline, get_file_by_id, get_lesson_note
+    from database.files import SDO_GROUP_SOURCE_PREFIX
     from database.homework import get_hw
     from database.social import get_lesson_comment
     get = {"note": get_lesson_note, "hw": get_hw, "file": get_file_by_id, "deadline": get_deadline,
@@ -58,6 +59,8 @@ async def item(kind: str, item_id: int) -> dict | None:
     if not get:
         return None
     row = await get(item_id)
+    if kind == "file" and row and (row.get("source") or "").startswith(SDO_GROUP_SOURCE_PREFIX):
+        return None
     if kind == "deadline" and row and ((row.get("external_id") or "").startswith("sdo:") or row.get("personal")):
         return None                                   # из СДО или чужой личный — не запись человека
     return row

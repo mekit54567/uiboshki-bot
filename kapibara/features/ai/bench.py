@@ -350,10 +350,11 @@ async def _lectures(n: int = LECTURES) -> list[dict]:
     типа «лекция», среди них — самые свежие (первый отбор брал последние 300
     файлов — все оказались одного предмета, и конспект вышел один)."""
     from database._conn import connect
+    from database.files import ordinary_file_sql
     async with connect() as db:
         rows = await (await db.execute(
             "SELECT f.id, f.title, f.subject FROM files f JOIN file_text t ON t.file_id = f.id "
-            "WHERE t.char_count > 5000 AND COALESCE(f.subject, '') != '' "
+            f"WHERE t.char_count > 5000 AND COALESCE(f.subject, '') != '' AND {ordinary_file_sql()} "
             "ORDER BY COALESCE(f.category, '') = 'lecture' DESC, f.id DESC")).fetchall()
         picked, used = [], set()
         for fid, title, subject in rows:

@@ -45,6 +45,7 @@ async def send_stored_file(bot, chat_id: int, f: dict, caption: str, **kwargs):
     имя обмануло)."""
     if storage.is_local(f["file_id"]):
         filename = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", f.get("file_name") or f.get("title") or "file")
+        kwargs["protect_content"] = True
         return await bot.send_document(chat_id, _LocalInputFile(f["file_id"], filename), caption=caption, **kwargs)
     as_photo = bool(PHOTO_FILE_NAME.match(f.get("file_name") or ""))
     first, second = (bot.send_photo, bot.send_document) if as_photo else (bot.send_document, bot.send_photo)
