@@ -113,7 +113,8 @@ async def choose(user_id: int, group_id: int, bot=None) -> dict | None:
         current = await bound_sdo_group(user_id)
         notice = (f"У тебя подключено СДО для группы {current['name']}." if current else
                   "У тебя подключено СДО. Капибара ещё определяет группу.")
-        raise GroupLocked(f"{notice} Расписание другой группы можно посмотреть через поиск во вкладке «Неделя».")
+        raise GroupLocked(f"Сменить группу сейчас нельзя. {notice} "
+                          "Расписание другой группы можно посмотреть через поиск во вкладке «Неделя».")
     logger.info(f"группа: {user_id} → {name} ({group_id})")
     return {"id": group_id, "name": name, "own": group_id == home_id()}
 

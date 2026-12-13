@@ -2,7 +2,7 @@
 
 from database._conn import connect
 from database.files import text_hash
-from database.groups import SDO_MATERIAL_MEMBER
+from database.groups import SDO_MATERIAL_MEMBER, file_scope_sql, home
 from database.sdo import SDO_GROUP_LINK
 
 
@@ -64,6 +64,24 @@ async def connected_users(groups: set[int] | None, after: int, limit: int) -> li
         return [r[0] for r in rows]
 
 
+async def legacy_sources(group_id: int) -> set[str]:
+    """Источники прежней выгрузки, уже видимые в этой группе."""
+    async with connect() as db:
+        rows = await (await db.execute(
+            f"SELECT f.source FROM files f WHERE {file_scope_sql()} "
+            "AND f.source LIKE 'sdo:%' AND f.source NOT LIKE 'sdo:group:%'",
+            (group_id, group_id),
+        )).fetchall()
+        sources = {r[0] for r in rows}
+        if group_id == home():
+            await db.execute("CREATE TABLE IF NOT EXISTS files_skipped (source TEXT PRIMARY KEY)")
+            skipped = await (await db.execute(
+                "SELECT source FROM files_skipped WHERE source LIKE 'sdo:%' AND source NOT LIKE 'sdo:group:%'"
+            )).fetchall()
+            sources.update(r[0] for r in skipped)
+        return sources
+
+
 async def save_file(user_id: int, group_id: int, generation: str, *, course_id: int, source: str, title: str,
                     subject: str, ref: str, name: str, category: str, text: str) -> int | None:
     """Публикация атомарна: смена входа/группы во время загрузки её отменяет."""
@@ -72,6 +90,10 @@ async def save_file(user_id: int, group_id: int, generation: str, *, course_id: 
         await db.execute("CREATE TABLE IF NOT EXISTS files_skipped (source TEXT PRIMARY KEY)")
         if await (await db.execute("SELECT 1 FROM files WHERE source=? UNION SELECT 1 FROM files_skipped WHERE source=?",
                                   (source, source))).fetchone():
+            return None
+        older_source = source.removeprefix(f"sdo:group:{group_id}:{course_id}:")
+        if await (await db.execute(f"SELECT 1 FROM files f WHERE f.source=? AND {file_scope_sql()}",
+                                  (older_source, group_id, group_id))).fetchone():
             return None
         cur = await db.execute(
             "INSERT INTO files (title, subject, file_id, file_name, uploaded_by, category, source, group_id) "

@@ -67,7 +67,7 @@ async def test_connect_imports_a_hundred_group_materials_in_batches(db, monkeypa
     monkeypatch.setattr(membership, "course_groups", AsyncMock(return_value={GROUP_NAME}))
     course = {"id": COURSE, "name": "Алгоритмы"}
     monkeypatch.setattr(files, "list_courses", AsyncMock(return_value=[course]))
-    monkeypatch.setattr(availability, "open_course_modules", AsyncMock(return_value=set(range(100, 201))))
+    monkeypatch.setattr(availability, "course_module_scope", AsyncMock(return_value=set(range(100, 201))))
     resources = [files.SdoFile(COURSE, "Алгоритмы", f"Материал {mid}", "other", f"sdo:{mid}",
                               f"/mod/resource/view.php?id={mid}&redirect=1") for mid in range(100, 202)]
     scan = AsyncMock(return_value=files.SdoCourse(COURSE, course["name"], "Алгоритмы", resources))
@@ -143,3 +143,21 @@ async def test_unencrypted_backup_excludes_group_materials(db, monkeypatch):
     assert b"unique-private" not in data
     assert b"local:missing" not in data
     assert await db.get_file_text(private) == "unique-private-lecture-text"
+
+
+@pytest.mark.asyncio
+async def test_import_keeps_a_legacy_moodle_file_already_shared_with_the_group(db, monkeypatch):
+    monkeypatch.setattr(config, "HOME_GROUP_ID", GROUP)
+    await _student(db, 215, connected=True)
+    await db.add_file("Ранее загруженная лекция", "Курс", "old-file", "old.pdf", 215,
+                      source="sdo:511", group_id=GROUP)
+    assert await sdo_materials.legacy_sources(GROUP) == {"sdo:511"}
+    assert await sdo_materials.legacy_sources(OTHER_GROUP) == set()
+
+    generation = (await db.get_sdo_session(215))["link_generation"]
+    await sdo_materials.grant_course_proof(215, GROUP, generation, COURSE)
+    assert await sdo_materials.save_file(215, GROUP, generation, course_id=COURSE,
+                                         source=f"sdo:group:{GROUP}:{COURSE}:sdo:511", title="Лекция",
+                                         subject="Курс", ref="local:new", name="new.pdf", category="lecture", text="") is None
+    await groups.enter(215)
+    assert [file["title"] for file in await db.get_files()] == ["Ранее загруженная лекция"]
