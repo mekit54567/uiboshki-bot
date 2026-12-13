@@ -1,10 +1,11 @@
+import asyncio
 import re
 
 from aiogram import Router, F
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, InputFile
 
 from database import set_subscription, get_user
 from kapibara.features.privacy.privacy import upsert_user  # до согласия — без имени (152-ФЗ)
@@ -14,6 +15,7 @@ from kapibara.core.utils import esc, split_by_lines
 from kapibara.core.telegram import cosmetic
 from kapibara.bot.tg import bot_of, data_of, msg, sender, text_of
 from kapibara.bot.optional import ask_optional
+from kapibara.features.lectures import storage
 from handlers.start_login import ask_login, login_prompt  # noqa: F401 — ask_login брали отсюда
 from aiogram.exceptions import TelegramAPIError
 
@@ -25,11 +27,25 @@ router = Router()
 PHOTO_FILE_NAME = re.compile(r"^фото_\d+\.jpg$")
 
 
+class _LocalInputFile(InputFile):
+    def __init__(self, ref: str, filename: str):
+        super().__init__(filename=filename, chunk_size=storage.CHUNK_SIZE)
+        self._ref = ref
+
+    async def read(self, bot):
+        with await asyncio.to_thread(storage.open_file, self._ref) as source:
+            while chunk := await asyncio.to_thread(source.read, self.chunk_size):
+                yield chunk
+
+
 async def send_stored_file(bot, chat_id: int, f: dict, caption: str, **kwargs):
     """Файл из таблицы files: фото — send_photo, остальное — send_document.
     file_id фото документом Telegram не отдаёт («can't use file of type Photo
     as Document»), поэтому при такой ошибке — второй способ (на случай, если
     имя обмануло)."""
+    if storage.is_local(f["file_id"]):
+        filename = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", f.get("file_name") or f.get("title") or "file")
+        return await bot.send_document(chat_id, _LocalInputFile(f["file_id"], filename), caption=caption, **kwargs)
     as_photo = bool(PHOTO_FILE_NAME.match(f.get("file_name") or ""))
     first, second = (bot.send_photo, bot.send_document) if as_photo else (bot.send_document, bot.send_photo)
     try:

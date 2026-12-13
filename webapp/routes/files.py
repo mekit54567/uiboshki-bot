@@ -1,21 +1,24 @@
 """Файлы курсов: список по предметам и типам, «В чат», подписанные ссылки
 /dl для «📥 Скачать», удаление и правка."""
 
+import asyncio
 import io
-
-import httpx
 import logging
+import mimetypes
+import os
 import re
 import threading
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import quote, urljoin
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from kapibara.core.config import is_starosta
-from kapibara.features.lectures import pdf_page
+from kapibara.features.lectures import pdf_page, storage
 from webapp import deps
 from webapp.deps import CurrentUser
 
@@ -135,6 +138,38 @@ async def _telegram_file(bot, f: dict):
     return tf
 
 
+async def _open_local(ref: str) -> BinaryIO:
+    try:
+        return await asyncio.to_thread(storage.open_file, ref)
+    except FileNotFoundError as e:
+        raise HTTPException(404, "Файл не найден") from e
+    except OSError as e:
+        raise HTTPException(502, "Не удалось открыть сохранённый файл.") from e
+
+
+async def _local_preview(ref: str) -> bytes:
+    try:
+        return await storage.read(ref, limit=pdf_page.MAX_SOURCE)
+    except storage.TooBig as e:
+        raise HTTPException(413, "Файл превышает лимит просмотра 20 МБ.") from e
+    except FileNotFoundError as e:
+        raise HTTPException(404, "Файл не найден") from e
+    except OSError as e:
+        raise HTTPException(502, "Не удалось открыть сохранённый файл.") from e
+
+
+class _LocalDownload(StreamingResponse):
+    def __init__(self, source: BinaryIO, media_type: str, headers):
+        self._source = source
+        super().__init__(iter(lambda: source.read(storage.CHUNK_SIZE), b""), media_type=media_type, headers=headers)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._source.close()
+
+
 class _LimitedPdfBuffer(io.BytesIO):
     def write(self, data, /):
         if self.tell() + len(data) > pdf_page.MAX_SOURCE:
@@ -143,6 +178,8 @@ class _LimitedPdfBuffer(io.BytesIO):
 
 
 async def pdf_source(material: dict) -> bytes:
+    if storage.is_local(material["file_id"]):
+        return await _local_preview(material["file_id"])
     bot = deps.tg_bot()
     tf = await _telegram_file(bot, material)
     if tf.file_size is not None and tf.file_size > pdf_page.MAX_SOURCE:
@@ -159,8 +196,12 @@ async def pdf_source(material: dict) -> bytes:
 async def api_file_link(file_id: int, request: Request, user: dict = CurrentUser):
     import time
     f = await _visible_file(file_id, user)
-    tf = await _telegram_file(deps.tg_bot(), f)
-    name = _download_name(f, tf.file_path or "")
+    if storage.is_local(f["file_id"]):
+        with await _open_local(f["file_id"]):
+            name = _download_name(f)
+    else:
+        tf = await _telegram_file(deps.tg_bot(), f)
+        name = _download_name(f, tf.file_path or "")
     exp = int(time.time()) + DL_TTL
     path = f"/dl/{file_id}/{quote(name, safe='')}?exp={exp}&sig={_dl_sig(file_id, exp)}"
     return {"url": urljoin(deps.WEBAPP_URL or str(request.base_url), path), "file_name": name}
@@ -173,6 +214,12 @@ _VIEW_TYPES = {"application/pdf", "image/png", "image/jpeg", "text/plain",
                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                "application/vnd.ms-powerpoint", "application/msword", "application/vnd.ms-excel"}
+_PRESENTATIONS = {".pptx", ".ppt"}
+
+
+def _download_headers(name: str, mime: str, view: int) -> dict[str, str]:
+    how = "inline" if view and mime in _VIEW_TYPES else "attachment"
+    return {"Content-Disposition": f"{how}; filename*=UTF-8''{quote(name, safe='')}"}
 
 
 # Сервис LibreOffice в закрытой сети Compose, без базы и токена бота.
@@ -191,7 +238,6 @@ async def _presentation_pdf(data: bytes, suffix: str) -> bytes:
 @router.get("/dl/{file_id}/{name}")
 async def download_file(file_id: int, name: str, exp: int, sig: str, view: int = 0):
     import hmac
-    import mimetypes
     import time
     from database import get_file_by_id
     if exp < time.time() or not hmac.compare_digest(sig, _dl_sig(file_id, exp)):
@@ -199,20 +245,32 @@ async def download_file(file_id: int, name: str, exp: int, sig: str, view: int =
     f = await get_file_by_id(file_id)
     if not f:
         raise HTTPException(404, "Файл не найден")
-    bot = deps.tg_bot()
-    tf = await _telegram_file(bot, f)
-    try:
-        data = await bot.download_file(tf.file_path)
-    except (TelegramAPIError, ClientError, *NETWORK) as e:
-        raise HTTPException(502, "Скачивание из Telegram прервалось — попробуй ещё раз") from e
     # Имя в пути — только для красоты ссылки: подпись его не покрывает, так
     # что имя и Content-Type берём из базы (иначе подменой пути .pdf
     # превращается в .html с типом text/html).
-    name = _download_name(f, tf.file_path or "")
+    local = storage.is_local(f["file_id"])
+    if local:
+        name = _download_name(f)
+        if not (view and Path(name).suffix.lower() in _PRESENTATIONS):
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            source = await _open_local(f["file_id"])
+            headers = _download_headers(name, mime, view)
+            headers["Content-Length"] = str(os.fstat(source.fileno()).st_size)
+            headers["Cache-Control"] = "private, no-store"
+            return _LocalDownload(source, media_type=mime, headers=headers)
+        content = await _local_preview(f["file_id"])
+    else:
+        bot = deps.tg_bot()
+        tf = await _telegram_file(bot, f)
+        try:
+            data = await bot.download_file(tf.file_path)
+        except (TelegramAPIError, ClientError, *NETWORK) as e:
+            raise HTTPException(502, "Скачивание из Telegram прервалось — попробуй ещё раз") from e
+        name = _download_name(f, tf.file_path or "")
+        content = data.getvalue()
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    content = data.getvalue()
     suffix = Path(name).suffix.lower()
-    if view and suffix in {".pptx", ".ppt"}:
+    if view and suffix in _PRESENTATIONS:
         try:
             content = await _presentation_pdf(content, suffix)
         except (httpx.HTTPError, ValueError) as e:
@@ -221,9 +279,10 @@ async def download_file(file_id: int, name: str, exp: int, sig: str, view: int =
                             status_code=502, media_type="text/plain")
         name = str(Path(name).with_suffix(".pdf"))
         mime = "application/pdf"
-    how = "inline" if view and mime in _VIEW_TYPES else "attachment"
-    return Response(content, media_type=mime,
-                    headers={"Content-Disposition": f"{how}; filename*=UTF-8''{quote(name, safe='')}"})
+    headers = _download_headers(name, mime, view)
+    if local:
+        headers["Cache-Control"] = "private, no-store"
+    return Response(content, media_type=mime, headers=headers)
 
 
 
@@ -426,7 +485,6 @@ def _render_pdf_page(data: bytes, page: int) -> bytes:
 
 @router.get("/pg/{file_id}/{page}.jpg")
 async def file_page_image(file_id: int, page: int, exp: int, sig: str):
-    import asyncio
     import hmac
     import time
     from database import get_file_by_id
@@ -439,13 +497,16 @@ async def file_page_image(file_id: int, page: int, exp: int, sig: str):
             f = await get_file_by_id(file_id)
             if not f:
                 raise HTTPException(404, "Файл не найден")
-            try:
-                bot = deps.tg_bot()
-                tf = await bot.get_file(f["file_id"])
-                data = (await bot.download_file(tf.file_path)).read()
-            except (TelegramAPIError, *NETWORK, OSError) as e:
-                logger.info(f"страница {file_id}/{page}: файл не скачался: {e}")
-                raise HTTPException(413, "Файл слишком большой — открой его целиком") from e
+            if storage.is_local(f["file_id"]):
+                data = await _local_preview(f["file_id"])
+            else:
+                try:
+                    bot = deps.tg_bot()
+                    tf = await bot.get_file(f["file_id"])
+                    data = (await bot.download_file(tf.file_path)).read()
+                except (TelegramAPIError, *NETWORK, OSError) as e:
+                    logger.info(f"страница {file_id}/{page}: файл не скачался: {e}")
+                    raise HTTPException(413, "Файл слишком большой — открой его целиком") from e
             _pdf_cache[file_id] = data
             while len(_pdf_cache) > 4:
                 _pdf_cache.pop(next(iter(_pdf_cache)))
