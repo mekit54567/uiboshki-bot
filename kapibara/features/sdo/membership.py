@@ -39,24 +39,28 @@ async def _document(client: httpx.AsyncClient, url: httpx.URL) -> BeautifulSoup 
         return None
 
 
-def _session_identity(document: BeautifulSoup) -> tuple[int, int, int] | None:
+def _config(document: BeautifulSoup) -> dict[str, object]:
     assignments: list[str] = []
     for script in document.select("head > script:not([src])"):
         source = script.string or ""
         assignments.extend(source[match.end():] for match in _CONFIG_ASSIGNMENT.finditer(source))
     if len(assignments) != 1:
-        return None
+        return {}
     source = assignments[0]
     try:
         config, end = json.JSONDecoder().raw_decode(source)
     except ValueError:
-        return None
+        return {}
     if (
         not isinstance(config, dict)
         or not source[end:].lstrip().startswith(";")
         or config.get("wwwroot") != SDO_BASE_URL.rstrip("/")
     ):
-        return None
+        return {}
+    return config
+
+
+def _session_identity(config: dict[str, object]) -> tuple[int, int, int] | None:
     user_id = config.get("userId")
     course_id = config.get("courseId")
     context_instance_id = config.get("contextInstanceId")
@@ -71,16 +75,23 @@ def _session_identity(document: BeautifulSoup) -> tuple[int, int, int] | None:
     return user_id, course_id, context_instance_id
 
 
-async def current_user_id(client: httpx.AsyncClient) -> int | None:
-    """ID вошедшего пользователя из конфигурации личного кабинета Moodle."""
+async def _dashboard_session(client: httpx.AsyncClient) -> tuple[int, str] | None:
     document = await _document(client, _url("/my/"))
-    identity = _session_identity(document) if document is not None else None
+    config = _config(document) if document is not None else {}
+    identity = _session_identity(config)
     if identity is None:
         return None
     user_id, _, context_instance_id = identity
     # Moodle renders the dashboard in the user's context, or in system
     # context for guests allowed to view the dashboard.
-    return user_id if user_id == context_instance_id else None
+    sesskey = config.get("sesskey")
+    return (user_id, sesskey) if user_id == context_instance_id and isinstance(sesskey, str) else None
+
+
+async def current_user_id(client: httpx.AsyncClient) -> int | None:
+    """ID вошедшего пользователя из конфигурации личного кабинета Moodle."""
+    session = await _dashboard_session(client)
+    return session[0] if session is not None else None
 
 
 def _link_matches(link: Tag, page_url: httpx.URL, target: httpx.URL, **params: int) -> bool:
@@ -155,7 +166,7 @@ async def course_groups(client: httpx.AsyncClient, course_id: int, moodle_user_i
     for page_index in range(_MAX_PAGES):
         url = endpoint.copy_merge_params({"id": course_id, "page": page_index, "perpage": _PAGE_SIZE})
         document = await _document(client, url)
-        if document is None or _session_identity(document) != (moodle_user_id, course_id, course_id):
+        if document is None or _session_identity(_config(document)) != (moodle_user_id, course_id, course_id):
             return set()
         forms = document.select(f'form#participantsform[data-course-id="{course_id}"]')
         if len(forms) != 1:
