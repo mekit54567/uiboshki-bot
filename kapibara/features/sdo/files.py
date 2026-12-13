@@ -79,16 +79,20 @@ async def _get_html(client: httpx.AsyncClient, url: str) -> str:
     return resp.text
 
 
-async def _get_strict_document(client: httpx.AsyncClient, url: httpx.URL) -> BeautifulSoup:
+async def _get_strict_page(client: httpx.AsyncClient, url: httpx.URL) -> tuple[BeautifulSoup, str | None]:
     html = bytearray()
     async with client.stream("GET", url, follow_redirects=False) as response:
+        if response.url != url:
+            return BeautifulSoup("", "html.parser"), None
+        if response.has_redirect_location:
+            return BeautifulSoup("", "html.parser"), response.headers["location"]
         content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-        if response.status_code == 200 and response.url == url and content_type == "text/html":
+        if response.status_code == 200 and content_type == "text/html":
             async for chunk in response.aiter_bytes(chunk_size=65536):
                 if len(html) + len(chunk) > _STRICT_HTML_BYTES:
-                    return BeautifulSoup("", "html.parser")
+                    return BeautifulSoup("", "html.parser"), None
                 html.extend(chunk)
-        return BeautifulSoup(bytes(html), "html.parser", from_encoding=response.encoding)
+        return BeautifulSoup(bytes(html), "html.parser", from_encoding=response.encoding), None
 
 
 # ── курсы ────────────────────────────────────────────────────────────────────
@@ -220,6 +224,17 @@ def _same_origin_link(node: Tag, page: httpx.URL) -> httpx.URL | None:
     return url
 
 
+def _strict_module(link: Tag, page: httpx.URL) -> tuple[str, int] | None:
+    url = _same_origin_link(link, page)
+    if url is None or _unavailable(link):
+        return None
+    module = _STRICT_MOD_PATH.fullmatch(url.raw_path.partition(b"?")[0])
+    ids = url.params.get_list("id")
+    if not module or len(url.params.multi_items()) != 1 or not ids or not re.fullmatch(r"[1-9][0-9]{0,17}", ids[0]):
+        return None
+    return module[1].decode("ascii"), int(ids[0])
+
+
 def _strict_course_resources(document: BeautifulSoup, page: httpx.URL,
                              allowed_modules: set[int] | None = None) -> list[dict]:
     # Moodle course/resources.php помещает ссылку на модуль во вторую ячейку.
@@ -234,25 +249,71 @@ def _strict_course_resources(document: BeautifulSoup, page: httpx.URL,
             continue
         section = cells[0].get_text(" ", strip=True) or section
         links = cells[1].select(":scope > a[href]", limit=2)
-        if len(links) != 1 or not links[0].select_one(":scope > img.activityicon") or _unavailable(links[0]):
+        if len(links) != 1 or not links[0].select_one(":scope > img.activityicon"):
             continue
-        url = _same_origin_link(links[0], page)
-        if url is None:
+        module = _strict_module(links[0], page)
+        if module is None:
             continue
-        module = _STRICT_MOD_PATH.fullmatch(url.raw_path.partition(b"?")[0])
-        ids = url.params.get_list("id")
-        if not module or len(url.params.multi_items()) != 1 or not ids or not re.fullmatch(r"[1-9][0-9]{0,17}", ids[0]):
-            continue
-        cmid = int(ids[0])
+        kind, cmid = module
         if allowed_modules is not None and cmid not in allowed_modules:
             continue
         title = _link_text(links[0])
         if cmid not in seen and title:
-            out.append({"kind": module[1].decode("ascii"), "cmid": cmid, "title": title, "section": section})
+            out.append({"kind": kind, "cmid": cmid, "title": title, "section": section})
             seen.add(cmid)
             if allowed_modules is None and len(out) >= _STRICT_ITEMS:
                 break
     return out
+
+
+def _resource_overview(page: httpx.URL, location: str) -> httpx.URL | None:
+    # Moodle 5.1 перенаправляет resources.php на раскрытый раздел общего обзора.
+    try:
+        url = page.join(location)
+    except httpx.InvalidURL:
+        return None
+    expected = page.join("/course/overview.php")
+    if url.copy_with(query=None, fragment=None) != expected or url.fragment not in ("", "resource_overview_collapsible"):
+        return None
+    if sorted(url.params.multi_items()) != [("expand[]", "resource"), ("id", page.params["id"])]:
+        return None
+    return url.copy_with(fragment=None)
+
+
+def _strict_overview_resources(document: BeautifulSoup, page: httpx.URL, allowed_modules: set[int]) -> list[dict]:
+    tables = document.select("#region-main #course-overview-page #resource_overview_collapsible table.course-overview-table", limit=2)
+    if len(tables) != 1:
+        return []
+    out, seen = [], set()
+    for row in tables[0].select(":scope > tbody > tr[data-mdl-overview-cmid]"):
+        if row.css.match(".bg-danger-subtle") or _unavailable(row) or row.select_one(".availabilityinfo, .availability-info"):
+            continue
+        cmid = row["data-mdl-overview-cmid"]
+        if not isinstance(cmid, str) or not re.fullmatch(r"[1-9][0-9]{0,17}", cmid):
+            continue
+        cells = row.select(':scope > td[data-mdl-overview-item="name"] > .d-flex.flex-column', limit=2)
+        if len(cells) != 1 or cells[0].select_one(":scope > .ms-2 > .badge.text-bg-secondary"):
+            continue
+        links = cells[0].select(":scope > .fw-bold > a.activityname[href]", limit=2)
+        module = _strict_module(links[0], page) if len(links) == 1 else None
+        if module is None or module[1] != int(cmid) or module[1] not in allowed_modules or module[1] in seen:
+            continue
+        title = _link_text(links[0])
+        if title:
+            section = cells[0].select_one(":scope > .small")
+            kind, module_id = module
+            out.append({"kind": kind, "cmid": module_id, "title": title,
+                        "section": section.get_text(" ", strip=True) if section else ""})
+            seen.add(module_id)
+    return out
+
+
+async def _strict_index(client: httpx.AsyncClient, page: httpx.URL, allowed_modules: set[int] | None) -> list[dict]:
+    document, location = await _get_strict_page(client, page)
+    if allowed_modules and location and (overview := _resource_overview(page, location)):
+        document, _ = await _get_strict_page(client, overview)
+        return _strict_overview_resources(document, overview, allowed_modules)
+    return _strict_course_resources(document, page, allowed_modules)
 
 
 def _strict_folder_files(document: BeautifulSoup, page: httpx.URL) -> list[dict]:
@@ -308,8 +369,7 @@ async def scan_course(client: httpx.AsyncClient, course: dict, subject: str, *, 
     try:
         listing = f"{SDO_BASE_URL}/course/resources.php?id={course['id']}"
         if strict:
-            page = httpx.URL(listing)
-            items = _strict_course_resources(await _get_strict_document(client, page), page, allowed_modules)
+            items = await _strict_index(client, httpx.URL(listing), allowed_modules)
         else:
             items = parse_course_resources(await _get_html(client, listing))
             if not items:   # у курса без «Ресурсов» (или на старой теме) — сама страница курса
@@ -335,7 +395,8 @@ async def scan_course(client: httpx.AsyncClient, course: dict, subject: str, *, 
                     continue
                 folders += 1
                 page = httpx.URL(folder_url)
-                files = _strict_folder_files(await _get_strict_document(client, page), page)
+                document, _ = await _get_strict_page(client, page)
+                files = _strict_folder_files(document, page)
                 if allowed_modules is None:
                     files = files[:_STRICT_ITEMS - len(result.files)]
             else:
