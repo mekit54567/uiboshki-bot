@@ -230,6 +230,17 @@ _DONOR = """(COALESCE(s.share, 0) = 1 OR (? AND NOT EXISTS (
     AND c.version=u.group_id || ':' || s.link_generation)))"""
 
 
+async def shares_group_deadlines(user_id: int) -> bool:
+    """Эффективное состояние для прежних экранов личного подключения."""
+    async with connect() as db:
+        row = await (await db.execute(
+            "SELECT 1 FROM sdo_sessions s JOIN users u USING(user_id) "
+            f"WHERE s.user_id=? AND s.status='ok' AND {_DONOR}",
+            (user_id, True, _SDO_DEADLINE_OPTOUT, SDO_GROUP_LINK),
+        )).fetchone()
+        return row is not None
+
+
 async def get_group_donors(group_id: int, *, include_personal: bool = False) -> list[dict]:
     """Живые входы людей группы, согласных делиться (свежепроверенные — первыми)."""
     async with connect() as db:

@@ -59,6 +59,7 @@ async def test_connect_switches_to_moodle_group_and_pins_profile_until_disconnec
 
     assert response.status_code == 200 and response.json()["group_changed"]
     assert response.json()["sdo_group"] == GROUP
+    assert response.json()["share"] is True
     sync.assert_called_once_with(222, GROUP["id"])
     assert await groups.get_user_group(222) == GROUP["id"]
     assert [r["title"] for r in client.get("/api/v1/files", headers=headers).json()["items"]] == ["Материалы группы"]
