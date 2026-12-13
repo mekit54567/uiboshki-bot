@@ -88,12 +88,14 @@ function ink(title) {
 class ApiError extends Error {
   constructor(message, status = 0) { super(message); this.status = status; }
 }
+const groupCachePath = /^\/(me|today|day|week|schedule|subjects|notes|files|lecture-search|homework|deadlines|sdo|notify|rating|optional)([/?]|$)/;
 const Api = {
   get token() { return Prefs.get("uib_token"); },
   set token(v) { Prefs.set("uib_token", v); },
   onUnauthorized: null,
   /** Без сети — последний удачный ответ GET (как Api.get в app/lib/api/api.dart). */
   offline: false,
+  groupEpoch: 0,
   async _req(method, path, body, timeout = 8000) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeout);
@@ -125,13 +127,16 @@ const Api = {
     return data;
   },
   async get(path) {
+    const epoch = this.groupEpoch;
     try {
       const data = await this._req("GET", path);
-      try { localStorage.setItem("uib_cache:" + path, JSON.stringify(data)); } catch (e) {}
+      if (!groupCachePath.test(path) || epoch === this.groupEpoch) {
+        try { localStorage.setItem("uib_cache:" + path, JSON.stringify(data)); } catch (e) {}
+      }
       this.offline = false;
       return data;
     } catch (e) {
-      if (e.status) throw e;
+      if (e.status || (groupCachePath.test(path) && epoch !== this.groupEpoch)) throw e;
       const c = this.cached(path);
       if (c !== undefined) { this.offline = true; return c; }
       throw e;
@@ -147,7 +152,21 @@ const Api = {
   // 15 с: на iPhone после возврата из другого приложения запрос может повиснуть
   // на мёртвом соединении — лучше оборвать и повторить (Никита 20.10: вход и VK
   // «не нажимались»). Долгие (ответ ИИ, конспект, сдача файла) передают своё время.
-  post(path, body = {}, timeout = 15000) { return this._req("POST", path, body, timeout); },
+  async post(path, body = {}, timeout = 15000) {
+    const data = await this._req("POST", path, body, timeout);
+    if (data && ((path === "/me/group" && data.group) || (path === "/sdo/connect" && data.group_changed === true))) {
+      this.groupEpoch++;
+      this.offline = false;
+      try {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const key = localStorage.key(i);
+          const match = /^(?:flutter\.)?uib_cache:(.+)$/.exec(key || "");
+          if (match && groupCachePath.test(match[1])) localStorage.removeItem(key);
+        }
+      } catch (e) {}
+    }
+    return data;
+  },
   put(path, body = {}) { return this._req("PUT", path, body); },
   patch(path, body = {}) { return this._req("PATCH", path, body); },
   del(path) { return this._req("DELETE", path); },

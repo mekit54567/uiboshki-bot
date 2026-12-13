@@ -216,7 +216,7 @@ function renderSdo(connecting) {
   const box = document.getElementById("sdo-body");
   const lock = '<div class="lock">' + icon("shield", "inl") + ' Вход хранится зашифрованным. Его можно отключить в любой момент.</div>';
   const materialsHint = sdoState.materials_available === true
-    ? '<p class="sheet-hint">Общие файлы курсов автоматически появятся в разделе «Файлы», если группы в твоём СДО и Капибаре совпадают. ' +
+    ? '<p class="sheet-hint">Общие файлы курсов автоматически появятся в разделе «Файлы» твоей группы. ' +
       'Твои ответы и баллы остаются личными.</p>'
     : '';
   if (connecting) {
@@ -297,9 +297,17 @@ async function connectSdo() {
   if (!input.value.trim()) { input.focus(); return; }
   btn.disabled = true; btn.textContent = "Проверяю…";
   try {
-    sdoState = await api("/api/sdo/connect", { method: "POST", body: JSON.stringify({ cookie: input.value, agree: true }) });
+    const connected = await api("/api/sdo/connect", { method: "POST", body: JSON.stringify({ cookie: input.value, agree: true }) });
+    sdoState = connected;
     input.value = "";
     haptic("success");
+    if (connected.group_changed === true) {
+      const group = connected.sdo_group;
+      await applyGroupChange(group);
+      showToast(group && group.name ? "Твоя группа в Капибаре теперь " + group.name : "Группа обновлена по СДО");
+    } else if (connected.group_pending === true) {
+      showToast("Капибара пока не смогла определить группу в СДО.");
+    }
     renderSdo(); loadSdoStatus(); loadDeadlines();
     if (document.getElementById("view-sdo").classList.contains("active")) openSdo(true);
   } catch (e) {
@@ -1111,8 +1119,24 @@ async function pickGroup(id) {
     myGroup = res.group;
     closeSheet("group-sheet");
     showToast("Твоя группа — " + res.group.name);
-    if (changed) { todayData = null; loadToday(); }
+    if (changed) await applyGroupChange(res.group);
   } catch (e) { showToast(e.message); }
+}
+
+async function applyGroupChange(group) {
+  if (group) myGroup = group;
+  todayData = null;
+  sdoData = null;
+  sdoGradesReq = null;
+  scoresTried = false;
+  try { localStorage.removeItem(SDO_TILE_KEY); } catch (e) {}
+  try { await window.caches?.delete("uib-data-v1"); } catch (e) {}
+  loadToday().then(loadSdoTile);
+  if (document.getElementById("view-files").classList.contains("active")) loadFiles();
+  if (document.getElementById("view-deadlines").classList.contains("active")) {
+    loadDeadlines();
+    if (document.getElementById("seg-hw").style.display === "block") loadHomework();
+  }
 }
 
 async function requestGroupAdmin() {

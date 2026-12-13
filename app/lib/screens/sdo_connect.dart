@@ -99,7 +99,11 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
     });
     try {
       final r = await call();
-      if (r is Map && mounted) setState(() => _st = Map<String, dynamic>.from(r));
+      if (r is Map && mounted) {
+        setState(() => _st = Map<String, dynamic>.from(r));
+        final notice = sdoGroupNotice(r);
+        if (notice != null) showToast(context, notice);
+      }
     } on ApiError catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (e) {
@@ -138,13 +142,10 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
   Future<void> _trySilent() async {
     if (!await SdoRelogin.due() || !mounted) return;
     setState(() => _silent = true);
-    final ok = await SdoRelogin.run(context, widget.api);
+    final ok = await SdoRelogin.run(context, widget.api, announce: true);
     if (!mounted) return;
     setState(() => _silent = false);
-    if (ok) {
-      await _load();
-      if (mounted) showToast(context, 'Вход в СДО обновлён', kind: ToastKind.done);
-    }
+    if (ok) await _load();
   }
 
   Future<void> _paste() async {
@@ -243,7 +244,7 @@ class _SdoConnectScreenState extends State<SdoConnectScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(Space.xl, Space.l, Space.xl, 0),
           child: Text(
-            'Общие файлы курсов автоматически появятся в разделе «Файлы», если группы в твоём СДО и Капибаре совпадают. '
+            'Общие файлы курсов автоматически появятся в разделе «Файлы» твоей группы. '
             'Твои ответы и баллы остаются личными.',
             style: s.body(14, color: p.muted),
           ),
