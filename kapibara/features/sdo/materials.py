@@ -56,10 +56,6 @@ def approved_sources() -> dict[int, dict[int, set[int]]]:
     return _approved_sources(os.getenv("SDO_GROUP_MATERIAL_SOURCES", ""))
 
 
-def normalize_group(name: str) -> str:
-    return name.strip().upper().replace("–", "-").replace("—", "-")
-
-
 async def status(user_id: int) -> dict:
     from database import get_user_group
 
@@ -207,7 +203,6 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
     known = await get_file_sources() if import_files else set()
     legacy = await db.legacy_sources(group_id) if import_files else set()
     subjects = await get_group_subjects(group_id=group_id, **courses.SEMESTER_WINDOW) if import_files else []
-    expected = normalize_group(group["name"])
     count = attempts = 0
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SYNC_TIMEOUT
@@ -225,8 +220,9 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
                     _next_course.pop(next(iter(_next_course)))
                 _next_course[user_id] = course_id
             async with asyncio.timeout_at(deadline):
-                groups = await membership.course_groups(client, course_id, moodle_id)
-            if expected not in {normalize_group(name) for name in groups}:
+                matches = await membership.course_group_matches(
+                    client, course_id, moodle_id, group["name"], allow_profile=trusted_link is not None)
+            if not matches:
                 await db.revoke_course_proof(user_id, group_id, generation, course_id)
                 continue
             await db.grant_course_proof(user_id, group_id, generation, course_id)

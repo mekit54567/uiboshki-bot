@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from database import groups
+from database.sdo import bind_sdo_group
 from kapibara.core import config
 from kapibara.features.lectures import storage
 from kapibara.features.sdo import availability, files, materials, membership
@@ -22,7 +23,8 @@ def _row(kind: str, module_id: int, title: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_discovers_enrolled_group_files_without_a_source_list(db, monkeypatch):
+@pytest.mark.parametrize("roster", [{GROUP_NAME}, set(), {"БСБО-23-26"}])
+async def test_discovers_enrolled_group_files_without_a_source_list(db, monkeypatch, roster):
     monkeypatch.delenv("SDO_GROUP_MATERIALS", raising=False)
     monkeypatch.delenv("SDO_GROUP_MATERIAL_SOURCES", raising=False)
     monkeypatch.setattr(config, "HOME_GROUP_ID", GROUP)
@@ -37,10 +39,15 @@ async def test_discovers_enrolled_group_files_without_a_source_list(db, monkeypa
                       source="sdo:101", group_id=6789)
     await db.add_file("Старая копия в группе", "Алгоритмы", "telegram-old", "previous.txt", 1,
                       source="sdo:105:previous.txt", group_id=GROUP)
-    await db.save_sdo_session(101, "encrypted-cookie", group=group)
+    await db.save_sdo_session(101, "encrypted-cookie")
+    saved = await db.get_sdo_session(101)
+    assert await bind_sdo_group(101, saved["link_generation"], group)
+    assert await db.get_sdo_session(101) == saved
     monkeypatch.setattr(materials.accounts, "decrypt", lambda _: "PrivateMoodleSession")
     monkeypatch.setattr(membership, "current_user_id", AsyncMock(return_value=701))
-    monkeypatch.setattr(membership, "course_groups", AsyncMock(return_value={GROUP_NAME}))
+    monkeypatch.setattr(membership, "course_groups", AsyncMock(return_value=roster))
+    profile = AsyncMock(return_value=GROUP_NAME)
+    monkeypatch.setattr(membership, "profile_department", profile)
     monkeypatch.setattr(files, "list_courses", AsyncMock(return_value=[{"id": COURSE, "name": "Алгоритмы"}]))
     monkeypatch.setattr(availability, "course_module_scope", AsyncMock(return_value={101, 103, 104, 105}))
     calls = []
@@ -87,8 +94,18 @@ async def test_discovers_enrolled_group_files_without_a_source_list(db, monkeypa
 
     monkeypatch.setattr(materials.accounts, "client_for", client_for)
     assert materials.enabled()
+    if roster and GROUP_NAME not in roster:
+        assert await materials.sync_user(101, import_files=True) == 0
+        assert not calls
+        profile.assert_not_awaited()
+        return
     assert await materials.sync_user(101, import_files=True) == 2
     assert await materials.sync_user(101, import_files=True) == 0
+    if roster:
+        profile.assert_not_awaited()
+    else:
+        assert profile.await_count == 2
+        assert all(call.args[1:] == (COURSE, 701) for call in profile.await_args_list)
     assert calls and all(cookie == "MoodleSession=PrivateMoodleSession" for _, cookie in calls)
     await groups.enter(102)
     imported = await db.get_files()
