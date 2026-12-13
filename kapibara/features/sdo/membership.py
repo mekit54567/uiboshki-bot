@@ -16,7 +16,7 @@ _CONFIG_ASSIGNMENT = re.compile(r"(?:^|[;\n])\s*M\.cfg\s*=\s*")
 _GROUP_HEADERS = {"group", "groups", "группа", "группы"}
 _NO_GROUP = {"0", "-", "—", "none", "no groups", "нет", "нет групп", "без группы"}
 _GROUP_HYPHENS = str.maketrans("‐‑‒–—−", "------")
-_ACADEMIC_GROUP = re.compile(r"[А-ЯЁ]{2,9}-[0-9]{2,3}-[0-9]{2}")
+_ACADEMIC_GROUP = re.compile(r"[А-ЯЁ]{2,9}-[0-9]{2,3}-[0-9]{2}(?![0-9])")
 _PROFILE_DETAILS = (
     ":scope > .profile_tree > .node_category > .card-body > ul > .contentnode > dl > dt, "
     ":scope > .profile_tree > .node_category > ul > .contentnode > dl > dt"
@@ -219,12 +219,12 @@ def _normalize_group(name: str) -> str:
 
 async def course_group_matches(client: httpx.AsyncClient, course_id: int, moodle_user_id: int,
                                expected_name: str, *, allow_profile: bool = False,
-                               roster: set[str] | None = None) -> bool:
+                               roster: set[str] | None = None, allow_profile_for_cohort: bool = False) -> bool:
     """Подтвердить группу источника в курсе, где он уже зачислен.
 
     Дополнительное подтверждение из собственного профиля разрешается только
-    для ранее привязанного входа. Прямое несовпадение в списке участников
-    сохраняет силу.
+    для ранее привязанного входа. Импорт материалов может сверить профиль,
+    когда Moodle указывает поток или подгруппу без другого учебного кода.
     """
     expected = _normalize_group(expected_name)
     if not expected:
@@ -232,7 +232,14 @@ async def course_group_matches(client: httpx.AsyncClient, course_id: int, moodle
     if roster is None:
         roster = await course_groups(client, course_id, moodle_user_id)
     if roster:
-        return expected in {_normalize_group(name) for name in roster}
+        names = {_normalize_group(name) for name in roster}
+        if not allow_profile_for_cohort:
+            return expected in names
+        codes = {match.group() for name in names for match in _ACADEMIC_GROUP.finditer(name)}
+        if codes - {expected}:
+            return False
+        if expected in names:
+            return True
     if not allow_profile or not _ACADEMIC_GROUP.fullmatch(expected):
         return False
     department = await profile_department(client, course_id, moodle_user_id)

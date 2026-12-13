@@ -230,7 +230,8 @@ async def sync_user(user_id: int, *, import_files: bool = False, deadline: float
                 _next_course[user_id] = course_id
             async with asyncio.timeout_at(deadline):
                 matches = await membership.course_group_matches(
-                    client, course_id, moodle_id, group["name"], allow_profile=trusted_link is not None)
+                    client, course_id, moodle_id, group["name"], allow_profile=trusted_link is not None,
+                    allow_profile_for_cohort=trusted_link is not None)
             if not matches:
                 await db.revoke_course_proof(user_id, group_id, generation, course_id)
                 continue
