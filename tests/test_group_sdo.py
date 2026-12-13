@@ -12,7 +12,7 @@ DONOR, MATE, STRANGER = 401, 402, 403
 
 
 @pytest.fixture
-async def group(db):
+async def group(db, monkeypatch):
     from kapibara.features.sdo import accounts as sdo_accounts
     from database.groups import upsert_group
     await upsert_group(OTHER, "УИБО-01-24")
@@ -20,18 +20,35 @@ async def group(db):
         await db.upsert_user(uid, "", f"u{uid}")
         await db.set_user_group(uid, gid)
     await db.save_sdo_session(DONOR, sdo_accounts.encrypt("A" * 26))
+    _confirm_group(monkeypatch)
     return db
+
+
+def _confirm_group(monkeypatch):
+    from kapibara.features.sdo import membership
+
+    async def current_user_id(client):
+        return 37
+
+    async def course_groups(client, course_id, moodle_user_id):
+        assert moodle_user_id == 37
+        return {"УИБО-01-24"} if course_id == 411 else {"УИБО-99-24"}
+
+    monkeypatch.setattr(membership, "current_user_id", current_user_id)
+    monkeypatch.setattr(membership, "course_groups", course_groups)
 
 
 def _events(*ids):
     import time
     return [{"id": i, "component": "mod_assign", "eventtype": "due", "name": f"Практика {i}",
-             "course": {"fullname": "Финансовый анализ"}, "url": f"https://x/mod/assign/view.php?id={i}",
+             "course": {"id": 411, "fullname": "Финансовый анализ"},
+             "url": f"{config.SDO_BASE_URL}/mod/assign/view.php?id={i}",
+             "visible": 1, "userid": None, "groupid": None,
              "timestart": int(time.time()) + 86400 * 3} for i in ids]
 
 
 @pytest.mark.asyncio
-async def test_group_deadlines_come_only_with_consent(group, monkeypatch):
+async def test_group_deadlines_follow_explicit_sharing_after_verification(group, monkeypatch):
     from kapibara.features.groups import sync as group_sync
     db = group
     got_cookie = []
@@ -56,6 +73,47 @@ async def test_group_deadlines_come_only_with_consent(group, monkeypatch):
     assert mate[0]["external_id"] == f"sdo:{OTHER}:7"                         # у каждой группы своё задание
     assert await db.get_active_deadlines(STRANGER) == []                      # УИБО-03-24 их не видит
     assert (await group_sync.sync_group(OTHER))["added"] == 0                 # повтор — без дублей
+
+
+@pytest.mark.asyncio
+async def test_first_verified_login_syncs_group_deadlines_and_rejects_personal_overrides(group, monkeypatch):
+    from kapibara.features.groups import sync as group_sync
+    from kapibara.features.sdo import accounts as sdo_accounts
+
+    await group.save_sdo_session(DONOR, sdo_accounts.encrypt("A" * 26),
+                                 group={"id": OTHER, "name": "УИБО-01-24"})
+    base, common = _events(7, 8)
+    override = dict(base, id=90, groupid=21, groupname="УИБО-01-24", timestart=base["timestart"] + 3600)
+    personal = dict(base, id=91, userid=37)
+    wrong_group = dict(base, id=92, groupid=22, groupname="УИБО-99-24")
+    wrong_course = dict(base, id=93, course={"id": 412, "fullname": "Финансовый анализ"})
+    no_scope = dict(base, id=94)
+    no_scope.pop("userid")
+
+    async def calendar(client):
+        return [override, personal, wrong_group, wrong_course, no_scope, base, common]
+
+    async def subjects(*a, **k):
+        return ["Финансовый анализ"]
+
+    monkeypatch.setattr(sdo_parser, "fetch_calendar_events", calendar)
+    monkeypatch.setattr("kapibara.features.schedule.parser.get_group_subjects", subjects)
+    tasks = []
+
+    def enqueue(coroutine, **kwargs):
+        tasks.append(coroutine)
+
+    monkeypatch.setattr(group_sync, "spawn", enqueue)
+    group_sync.request(HOME)
+    group_sync.request(OTHER)
+    group_sync.request(OTHER)
+    assert len(tasks) == 1
+    await tasks[0]
+    assert await group.get_sdo_session(MATE) is None
+    assert {d["external_id"] for d in await group.get_active_deadlines(MATE)} == {f"sdo:{OTHER}:8", f"sdo:{OTHER}:90"}
+    assert await group.get_active_deadlines(STRANGER) == []
+    assert not (await group.get_sdo_session(DONOR))["share"]
+    assert (await group_sync.sync_all())[OTHER]["added"] == 0
 
 
 @pytest.mark.asyncio

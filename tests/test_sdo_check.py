@@ -68,13 +68,15 @@ async def test_home_group_falls_back_to_health(client):
 async def test_other_group_by_donor(client, db, monkeypatch):
     from kapibara.features.groups import sync as group_sync
     from kapibara.features.sdo import accounts as sdo_accounts
+    from tests.test_group_sdo import _confirm_group, _events
+    _confirm_group(monkeypatch)
     await db.save_sdo_session(DONOR, sdo_accounts.encrypt("A" * 26))
     await group_sync.sync_group(OTHER)                                  # не делится — не проверяли
     assert client(MATE) is None
     assert await db.set_sdo_share(DONOR, True)
 
     async def calendar(client):
-        return []
+        return _events(7)
     monkeypatch.setattr(sdo_parser, "fetch_calendar_events", calendar)
     await group_sync.sync_group(OTHER)
     s = client(MATE)
