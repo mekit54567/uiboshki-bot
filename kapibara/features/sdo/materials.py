@@ -31,7 +31,6 @@ _running: set[int] = set()
 _pending_import: set[int] = set()
 _retry_at: dict[str, float] = {}
 _next_course: dict[int, int] = {}
-_public_retry_at: dict[int, float] = {}
 _slots = asyncio.Semaphore(2)
 _sync_cursor = _BEFORE_FIRST_USER
 
@@ -161,13 +160,6 @@ async def _save(client: httpx.AsyncClient, material: files.SdoFile, user_id: int
     return saved is not None
 
 
-def _public_client() -> httpx.AsyncClient:
-    client = accounts.client_for("")
-    client.cookies.clear()
-    client.follow_redirects = False
-    return client
-
-
 def _ordered_courses(user_id: int, student_courses: list[dict], *, resume: bool) -> list[dict]:
     active = sorted(
         (course for course in student_courses
@@ -179,32 +171,19 @@ def _ordered_courses(user_id: int, student_courses: list[dict], *, resume: bool)
     return (active[start:] + active[:start])[:MAX_COURSES]
 
 
-async def _course_files(client: httpx.AsyncClient, public: httpx.AsyncClient, course: dict,
-                        subject: str, approved: set[int], *,
-                        discover: bool) -> list[tuple[httpx.AsyncClient, files.SdoCourse, set[int]]]:
+async def _course_files(client: httpx.AsyncClient, course: dict, subject: str, approved: set[int], *,
+                        discover: bool) -> tuple[files.SdoCourse, set[int] | None] | None:
     from kapibara.features.sdo import availability
 
-    course_id = course["id"]
-    can_check_public = discover and _public_retry_at.get(course_id, 0) <= time.monotonic()
-    if not approved and not can_check_public:
-        return []
-    modules = await availability.open_course_modules(client, course_id)
-    batches = []
-    verified = modules & approved
-    if verified:
-        scanned = await files.scan_course(client, course, subject, strict=True, allowed_modules=verified)
-        batches.append((client, scanned, verified))
-    if can_check_public and (public_modules := modules - approved):
-        # Видимость модуля с личным входом не доказывает общий доступ к разделу.
-        # И список ресурсов, и байты файла здесь должны отдаваться без личной куки.
-        readable = await files.scan_course(public, course, subject, strict=True, allowed_modules=public_modules)
-        if readable.files:
-            batches.append((public, readable, public_modules))
-        elif readable.error:
-            if len(_public_retry_at) >= 2048:
-                _public_retry_at.pop(next(iter(_public_retry_at)))
-            _public_retry_at[course_id] = time.monotonic() + 1800
-    return batches
+    modules = await availability.course_module_scope(client, course["id"])
+    if not discover:
+        modules = approved if modules is None else modules & approved
+    if modules is not None and not modules:
+        return None
+    # При отсутствии AJAX читаем штатный список ресурсов, который Moodle
+    # показывает зачисленному студенту. HTML-парсер пропускает только файлы
+    # и папки курса и отсеивает явно скрытые или ограниченные элементы.
+    return await files.scan_course(client, course, subject, strict=True, allowed_modules=modules), modules
 
 
 async def sync_user(user_id: int, *, import_files: bool = False) -> int:
@@ -226,12 +205,13 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
     if not cookie:
         return 0
     known = await get_file_sources() if import_files else set()
+    legacy = await db.legacy_sources(group_id) if import_files else set()
     subjects = await get_group_subjects(group_id=group_id, **courses.SEMESTER_WINDOW) if import_files else []
     expected = normalize_group(group["name"])
     count = attempts = 0
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SYNC_TIMEOUT
-    async with accounts.client_for(cookie) as client, _public_client() as public:
+    async with accounts.client_for(cookie) as client:
         client.follow_redirects = False
         async with asyncio.timeout_at(deadline):
             moodle_id = await membership.current_user_id(client)
@@ -254,28 +234,33 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
                 continue
             subject = courses.match_subject(course["name"], subjects)
             async with asyncio.timeout_at(deadline):
-                batches = await _course_files(
-                    client, public, course, subject, approved.get(course_id, set()), discover=trusted_link is not None)
-            for source_client, scanned, modules in batches:
-                for material in scanned.files:
-                    if loop.time() >= deadline:
-                        return count
-                    source_module = _MATERIAL_SOURCE.fullmatch(material.source)
-                    if not source_module or int(source_module[1]) not in modules or material.course_id != course_id:
-                        continue
-                    source = f"sdo:group:{group_id}:{course_id}:{material.source}"
-                    if source in known or _retry_at.get(source, 0) > time.monotonic():
-                        continue
-                    attempts += 1
-                    try:
-                        if await _save(source_client, material, user_id, group_id, generation, source, deadline):
-                            known.add(source)
-                            count += 1
-                    except (files.NotAFile, files.TooBig, httpx.HTTPError, storage.TooBig, TimeoutError) as exc:
-                        if len(_retry_at) >= 2048:
-                            _retry_at.pop(next(iter(_retry_at)))
-                        _retry_at[source] = time.monotonic() + 1800
-                        logger.info("СДО: материал пропущен (%s)", type(exc).__name__)
-                    if count >= MAX_FILES or attempts >= MAX_ATTEMPTS:
-                        return count
+                batch = await _course_files(
+                    client, course, subject, approved.get(course_id, set()), discover=trusted_link is not None)
+            if not batch:
+                continue
+            scanned, modules = batch
+            for material in scanned.files:
+                if loop.time() >= deadline:
+                    return count
+                source_module = _MATERIAL_SOURCE.fullmatch(material.source)
+                if (not source_module or material.course_id != course_id
+                        or (modules is not None and int(source_module[1]) not in modules)):
+                    continue
+                if material.source in legacy or (material.file_name and f"sdo:{source_module[1]}:{material.file_name}" in legacy):
+                    continue
+                source = f"sdo:group:{group_id}:{course_id}:{material.source}"
+                if source in known or _retry_at.get(source, 0) > time.monotonic():
+                    continue
+                attempts += 1
+                try:
+                    if await _save(client, material, user_id, group_id, generation, source, deadline):
+                        known.add(source)
+                        count += 1
+                except (files.NotAFile, files.TooBig, httpx.HTTPError, storage.TooBig, TimeoutError) as exc:
+                    if len(_retry_at) >= 2048:
+                        _retry_at.pop(next(iter(_retry_at)))
+                    _retry_at[source] = time.monotonic() + 1800
+                    logger.info("СДО: материал пропущен (%s)", type(exc).__name__)
+                if count >= MAX_FILES or attempts >= MAX_ATTEMPTS:
+                    return count
     return count

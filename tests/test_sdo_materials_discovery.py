@@ -22,46 +22,48 @@ def _row(kind: str, module_id: int, title: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_discovers_public_group_files_without_a_source_list(db, monkeypatch):
+async def test_discovers_enrolled_group_files_without_a_source_list(db, monkeypatch):
     monkeypatch.delenv("SDO_GROUP_MATERIALS", raising=False)
     monkeypatch.delenv("SDO_GROUP_MATERIAL_SOURCES", raising=False)
     monkeypatch.setattr(config, "HOME_GROUP_ID", GROUP)
     monkeypatch.setattr(materials, "_retry_at", {})
-    monkeypatch.setattr(materials, "_public_retry_at", {})
     monkeypatch.setattr(materials, "_next_course", {})
     group = {"id": GROUP, "name": GROUP_NAME}
     await groups.upsert_group(GROUP, GROUP_NAME)
     for user_id in (101, 102):
         await db.upsert_user(user_id, "", "")
         await groups.set_user_group(user_id, GROUP)
+    await db.add_file("Копия в другой группе", "Алгоритмы", "telegram-other", "lecture.txt", 1,
+                      source="sdo:101", group_id=6789)
+    await db.add_file("Старая копия в группе", "Алгоритмы", "telegram-old", "previous.txt", 1,
+                      source="sdo:105:previous.txt", group_id=GROUP)
     await db.save_sdo_session(101, "encrypted-cookie", group=group)
     monkeypatch.setattr(materials.accounts, "decrypt", lambda _: "PrivateMoodleSession")
     monkeypatch.setattr(membership, "current_user_id", AsyncMock(return_value=701))
     monkeypatch.setattr(membership, "course_groups", AsyncMock(return_value={GROUP_NAME}))
     monkeypatch.setattr(files, "list_courses", AsyncMock(return_value=[{"id": COURSE, "name": "Алгоритмы"}]))
-    monkeypatch.setattr(availability, "open_course_modules", AsyncMock(return_value={101, 102, 103, 104, 105}))
+    monkeypatch.setattr(availability, "course_module_scope", AsyncMock(return_value={101, 103, 104, 105}))
     calls = []
 
     def moodle(request):
         path = request.url.path
         cookie = request.headers.get("cookie")
         calls.append((path, cookie))
+        assert cookie == "MoodleSession=PrivateMoodleSession"
         if path == "/course/resources.php":
             rows = (
                 _row("resource", 101, "Общая лекция")
-                + _row("resource", 103, "Видимый раздел с закрытым файлом")
+                + _row("resource", 102, "Материал личного раздела")
+                + _row("resource", 103, "Скрытый HTML-ресурс").replace("<tr>", '<tr class="dimmed">')
                 + _row("assign", 104, "Личная работа")
                 + _row("folder", 105, "Общая папка")
             )
-            if cookie:
-                rows += _row("resource", 102, "Материал личного раздела")
             return httpx.Response(200, html=(
                 f'<main id="region-main"><table class="generaltable mod_index">{rows}</table></main>'
             ))
         if path == "/mod/resource/view.php":
             module_id = request.url.params["id"]
-            if module_id != "101" and not cookie:
-                return httpx.Response(303, headers={"location": "/login/index.php"})
+            assert module_id == "101"
             return httpx.Response(303, headers={
                 "location": f"/pluginfile.php/{module_id}/mod_resource/content/0/lecture.txt",
             })
@@ -72,10 +74,12 @@ async def test_discovers_public_group_files_without_a_source_list(db, monkeypatc
                 '</script></head><main id="region-main"><div class="foldertree">'
                 '<div class="filemanager" id="folder_tree0"><ul><li><div class="fp-filename-icon">'
                 '<a href="/pluginfile.php/551/mod_folder/content/0/handout.txt">'
-                '<span class="fp-filename">handout.txt</span></a></div></li></ul></div></div></main>'
+                '<span class="fp-filename">handout.txt</span></a>'
+                '<a href="/pluginfile.php/551/mod_folder/content/0/week/previous.txt">'
+                '<span class="fp-filename">previous.txt</span></a></div></li></ul></div></div></main>'
             ))
         if path.startswith("/pluginfile.php/"):
-            return httpx.Response(200, text="Публичное содержание файла")
+            return httpx.Response(200, text="Общее содержание файла")
         pytest.fail(f"Лишний запрос Moodle: {path}")
 
     def client_for(cookie):
@@ -85,15 +89,60 @@ async def test_discovers_public_group_files_without_a_source_list(db, monkeypatc
     assert materials.enabled()
     assert await materials.sync_user(101, import_files=True) == 2
     assert await materials.sync_user(101, import_files=True) == 0
-    assert all(cookie is None for _, cookie in calls)
+    assert calls and all(cookie == "MoodleSession=PrivateMoodleSession" for _, cookie in calls)
     await groups.enter(102)
     imported = await db.get_files()
     assert {row["source"] for row in imported} == {
         f"sdo:group:{GROUP}:{COURSE}:sdo:101",
         f"sdo:group:{GROUP}:{COURSE}:sdo:105:handout.txt",
+        "sdo:105:previous.txt",
     }
     for row in imported:
-        assert await storage.read(row["file_id"]) == "Публичное содержание файла".encode()
+        if storage.is_local(row["file_id"]):
+            assert await storage.read(row["file_id"]) == "Общее содержание файла".encode()
+    assert not any(path.endswith("/week/previous.txt") for path, _ in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", [None, set()])
+async def test_catalogue_fallback_only_for_unavailable_metadata(monkeypatch, scope):
+    course = {"id": COURSE, "name": "Алгоритмы"}
+    monkeypatch.setattr(availability, "course_module_scope", AsyncMock(return_value=scope))
+    scan = AsyncMock(return_value=files.SdoCourse(COURSE, course["name"], course["name"]))
+    monkeypatch.setattr(files, "scan_course", scan)
+    async with httpx.AsyncClient() as client:
+        batch = await materials._course_files(client, course, course["name"], set(), discover=True)
+    if scope is None:
+        assert batch == (scan.return_value, None)
+        scan.assert_awaited_once_with(client, course, course["name"], strict=True, allowed_modules=None)
+    else:
+        assert batch is None
+        scan.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_module_scope_excludes_restricted_sections_and_subsections(monkeypatch):
+    def module(module_id, section_id, **params):
+        return {
+            "id": module_id, "sectionid": section_id, "module": "resource", "plugin": "mod_resource",
+            "visible": True, "uservisible": True, "accessvisible": True, "stealth": False,
+            "url": f"/mod/resource/view.php?id={module_id}", **params,
+        }
+
+    state = {
+        "course": {"id": COURSE, "sectionlist": [10, 11, 12, 13]},
+        "section": [
+            {"id": 10, "visible": True, "cmlist": [101, 105], "hasrestrictions": False},
+            {"id": 11, "visible": True, "cmlist": [102], "hasrestrictions": True},
+            {"id": 12, "visible": True, "cmlist": [103], "parentsectionid": 11},
+            {"id": 13, "visible": False, "cmlist": [104]},
+        ],
+        "cm": [module(101, 10), module(102, 11), module(103, 12), module(104, 13),
+               module(105, 10, hascmrestrictions=True)],
+    }
+    monkeypatch.setattr(availability, "_course_state", AsyncMock(return_value=state))
+    async with httpx.AsyncClient() as client:
+        assert await availability.course_module_scope(client, COURSE) == {101}
 
 
 @pytest.mark.asyncio
