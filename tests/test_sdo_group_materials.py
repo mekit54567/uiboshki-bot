@@ -1,4 +1,5 @@
 import gzip
+import json
 from unittest.mock import AsyncMock
 
 import httpx
@@ -6,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from database import groups, sdo_materials
+from database.sdo import bind_sdo_group
 from kapibara.core import config
 from kapibara.features.ai import semantic_index
 from kapibara.features.lectures import storage
@@ -13,6 +15,8 @@ from kapibara.features.privacy import privacy
 from kapibara.features.sdo import availability, files, group_link, materials, membership
 from kapibara.ops import backup
 from tests.test_lecture_storage import _pdf
+from tests.test_sdo_files import _resource_row
+from tests.test_sdo_membership import _document, _html_response
 from tests.test_webapp_home import BOT_TOKEN, _make_init_data
 from webapp import deps, server
 
@@ -27,6 +31,64 @@ async def _student(db, uid, group=GROUP, *, connected=False):
     if connected:
         await privacy.give(uid, "sdo", "test")
         await db.save_sdo_session(uid, "test-session")
+
+
+async def test_existing_sdo_connection_imports_visible_course_files_for_the_group(db, monkeypatch):
+    monkeypatch.setenv("SDO_GROUP_MATERIALS", "1")
+    monkeypatch.delenv("SDO_GROUP_MATERIAL_SOURCES", raising=False)
+    await groups.upsert_group(GROUP, GROUP_NAME)
+    await _student(db, 101, connected=True)
+    await _student(db, 102)
+    await _student(db, 103, OTHER_GROUP)
+    existing_session = await db.get_sdo_session(101)
+    linked_group = {"id": GROUP, "name": GROUP_NAME}
+    assert await bind_sdo_group(101, existing_session["link_generation"], linked_group)
+
+    common = {"module": "resource", "plugin": "mod_resource", "sectionid": "8",
+              "visible": True, "uservisible": True, "accessvisible": True, "stealth": False}
+    state = {
+        "course": {"id": str(COURSE), "sectionlist": ["8"]},
+        "section": [{"id": "8", "visible": True, "cmlist": ["23", "24"]}],
+        "cm": [dict(common, id="23", url="/mod/resource/view.php?id=23"),
+               dict(common, id="24", url="/mod/resource/view.php?id=24", hascmrestrictions=True)],
+    }
+    course = {"id": COURSE, "fullname": "Алгоритмы"}
+    listing = (_resource_row("/mod/resource/view.php?id=23", "Лекция по алгоритмам")
+               + _resource_row("/mod/resource/view.php?id=24", "Индивидуальный материал"))
+    pdf = _pdf()
+    downloads = []
+
+    def moodle(request):
+        path = request.url.path
+        if path == "/my/":
+            return _html_response(_document().replace('\": ', '\":'))
+        if path == "/lib/ajax/service.php":
+            method = json.loads(request.content)[0]["methodname"]
+            data = json.dumps(state) if method == "core_courseformat_get_state" else {"courses": [course]}
+            return httpx.Response(200, json=[{"error": False, "data": data}])
+        if path == "/course/resources.php":
+            return _html_response(f'<main id="region-main"><table class="generaltable mod_index">{listing}</table></main>')
+        if path == "/mod/resource/view.php":
+            downloads.append(request.url.params["id"])
+            return httpx.Response(303, headers={"Location": "/pluginfile.php/33/mod_resource/content/0/lecture.pdf"})
+        assert path == "/pluginfile.php/33/mod_resource/content/0/lecture.pdf"
+        return httpx.Response(200, content=pdf, headers={"Content-Type": "application/pdf"})
+
+    monkeypatch.setattr(membership, "course_groups", AsyncMock(return_value={GROUP_NAME}))
+    monkeypatch.setattr(materials.accounts, "client_for",
+                        lambda _: httpx.AsyncClient(transport=httpx.MockTransport(moodle)))
+    monkeypatch.setattr(materials.accounts, "decrypt", lambda _: "synthetic")
+    monkeypatch.setattr(materials, "_sync_cursor", materials._BEFORE_FIRST_USER)
+    await materials.sync_all()
+
+    assert downloads == ["23"]
+    assert await db.get_sdo_session(101) == existing_session
+    await groups.enter(102)
+    (imported,) = await db.get_files()
+    assert imported["title"] == "Лекция по алгоритмам"
+    assert await storage.read(imported["file_id"]) == pdf
+    await groups.enter(103)
+    assert not await db.get_files()
 
 
 @pytest.mark.asyncio

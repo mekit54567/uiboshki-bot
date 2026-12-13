@@ -67,6 +67,31 @@ async def test_returns_canonical_resource_and_folder_only():
     assert [url.path for url in urls] == ["/my/", "/lib/ajax/service.php"]
 
 
+async def test_accepts_stock_state_with_sql_ids_serialized_as_strings():
+    state = {
+        "course": {"id": str(COURSE_ID), "sectionlist": ["8", 9, "10"]},
+        "section": [
+            {"id": "8", "visible": True, "cmlist": [23], "parentsectionid": None},
+            {"id": "9", "visible": True, "cmlist": ["24"], "parentsectionid": "8"},
+            {"id": 10, "visible": True, "hasrestrictions": True, "cmlist": ["25"]},
+        ],
+        "cm": [
+            _module("23", sectionid="8"),
+            _module(24, "folder", sectionid="9"),
+            _module("25", sectionid=10),
+        ],
+    }
+    async with _client(state) as client:
+        assert await availability.course_module_scope(client, COURSE_ID) == {23, 24}
+
+
+@pytest.mark.parametrize("aliases", [[23, "23"], [23, True], [23, "024"], [23, " 24"]])
+async def test_section_rejects_duplicate_or_noncanonical_module_ids(aliases):
+    state = _state([_module("23"), _module("24")], course_id=str(COURSE_ID), module_ids=aliases)
+    async with _client(state) as client:
+        assert await availability.course_module_scope(client, COURSE_ID) == set()
+
+
 @pytest.mark.parametrize("module", [
     _module(accessvisible=False),
     _module(accessvisible=1),
