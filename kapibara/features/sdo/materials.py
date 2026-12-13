@@ -24,6 +24,7 @@ MAX_FILES = 20
 MAX_ATTEMPTS = 40
 SYNC_BATCH_USERS = 8
 SYNC_TIMEOUT = 120
+MAX_SYNC_PASSES = 3
 _BEFORE_FIRST_USER = -(2**63)
 _PLUGIN = re.compile(r"/pluginfile\.php/[0-9]+/mod_(?:resource|folder)/content/.+")
 _MATERIAL_SOURCE = re.compile(r"sdo:([1-9][0-9]{0,17})(?::.+)?")
@@ -81,7 +82,12 @@ def request(user_id: int, *, import_files: bool = False) -> None:
 async def _run(user_id: int, import_files: bool):
     try:
         async with _slots:
-            await sync_user(user_id, import_files=import_files)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + SYNC_TIMEOUT
+            for _ in range(MAX_SYNC_PASSES):
+                count = await sync_user(user_id, import_files=import_files, deadline=deadline)
+                if not import_files or count < MAX_FILES or loop.time() >= deadline:
+                    break
     except (httpx.HTTPError, SdoSessionExpired, sqlite3.Error, OSError, KeyError, TypeError, ValueError) as exc:
         # URL сетевого исключения может содержать sesskey и имя файла.
         logger.warning("СДО: синхронизация материалов остановилась (%s)", type(exc).__name__)
@@ -156,14 +162,16 @@ async def _save(client: httpx.AsyncClient, material: files.SdoFile, user_id: int
     return saved is not None
 
 
-def _ordered_courses(user_id: int, student_courses: list[dict], *, resume: bool) -> list[dict]:
+def _ordered_courses(user_id: int, student_courses: list[dict], subjects: list[str], *,
+                     resume: bool) -> list[tuple[dict, str]]:
+    scheduled = set(subjects)
     active = sorted(
-        (course for course in student_courses
+        ((course, courses.match_subject(course["name"], subjects)) for course in student_courses
          if type(course["id"]) is int and course["id"] > 1 and not courses.is_old_semester(course["name"])),
-        key=lambda course: course["id"],
+        key=lambda item: (item[1] not in scheduled, item[0]["id"]),
     )
-    after = _next_course.get(user_id, 0) if resume else 0
-    start = next((i for i, course in enumerate(active) if course["id"] > after), 0)
+    after = _next_course.get(user_id) if resume else None
+    start = next((i + 1 for i, (course, _) in enumerate(active) if course["id"] == after), 0)
     return (active[start:] + active[:start])[:MAX_COURSES]
 
 
@@ -182,7 +190,7 @@ async def _course_files(client: httpx.AsyncClient, course: dict, subject: str, a
     return await files.scan_course(client, course, subject, strict=True, allowed_modules=modules), modules
 
 
-async def sync_user(user_id: int, *, import_files: bool = False) -> int:
+async def sync_user(user_id: int, *, import_files: bool = False, deadline: float | None = None) -> int:
     from kapibara.features.schedule.parser import get_group_subjects
 
     trusted_link = await db.connection(user_id, require_group=True)
@@ -205,15 +213,16 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
     subjects = await get_group_subjects(group_id=group_id, **courses.SEMESTER_WINDOW) if import_files else []
     count = attempts = 0
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + SYNC_TIMEOUT
+    if deadline is None:
+        deadline = loop.time() + SYNC_TIMEOUT
     async with accounts.client_for(cookie) as client:
         client.follow_redirects = False
         async with asyncio.timeout_at(deadline):
             moodle_id = await membership.current_user_id(client)
             if moodle_id is None:
                 return 0
-            student_courses = await files.list_courses(client)
-        for course in _ordered_courses(user_id, student_courses, resume=import_files):
+            student_courses = await files.list_courses(client, all_enrolled=import_files)
+        for course, subject in _ordered_courses(user_id, student_courses, subjects, resume=import_files):
             course_id = course["id"]
             if import_files:
                 if user_id not in _next_course and len(_next_course) >= 2048:
@@ -221,14 +230,14 @@ async def sync_user(user_id: int, *, import_files: bool = False) -> int:
                 _next_course[user_id] = course_id
             async with asyncio.timeout_at(deadline):
                 matches = await membership.course_group_matches(
-                    client, course_id, moodle_id, group["name"], allow_profile=trusted_link is not None)
+                    client, course_id, moodle_id, group["name"], allow_profile=trusted_link is not None,
+                    allow_profile_for_cohort=trusted_link is not None)
             if not matches:
                 await db.revoke_course_proof(user_id, group_id, generation, course_id)
                 continue
             await db.grant_course_proof(user_id, group_id, generation, course_id)
             if not import_files:
                 continue
-            subject = courses.match_subject(course["name"], subjects)
             async with asyncio.timeout_at(deadline):
                 batch = await _course_files(
                     client, course, subject, approved.get(course_id, set()), discover=trusted_link is not None)

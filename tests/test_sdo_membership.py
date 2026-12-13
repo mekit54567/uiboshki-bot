@@ -161,6 +161,33 @@ async def test_course_group_falls_back_to_profile_only_without_roster_confirmati
     assert any(url.path == "/user/view.php" for url in urls) is reads_profile
 
 
+@pytest.mark.parametrize(("roster_name", "department", "allow_profile", "cohort", "matches", "reads_profile"), [
+    ("Практическая подгруппа 2", GROUP, True, True, True, True),
+    ("Поток БИ", GROUP, True, False, False, False),
+    ("Поток БИ", GROUP, False, True, False, False),
+    ("Поток БИ", "БСБО-23-26", True, True, False, True),
+    (f"Подгруппа {GROUP}", GROUP, True, True, True, True),
+    ("Подгруппа БСБО‑23‑26", GROUP, True, True, False, False),
+    (f"Поток {GROUP} / БСБО-23-26", GROUP, True, True, False, False),
+])
+async def test_profile_for_materials_preserves_conflicting_academic_roster_code(
+    roster_name, department, allow_profile, cohort, matches, reads_profile,
+):
+    urls = []
+
+    def reply(request):
+        if request.url.path == "/user/index.php":
+            return httpx.Response(200, html=_roster(_row(USER_ID, roster_name)))
+        assert request.url.params["id"] == str(USER_ID) and request.url.params["course"] == str(COURSE_ID)
+        return httpx.Response(200, html=_course_profile(department))
+
+    async with _client(reply, urls) as client:
+        assert await membership.course_group_matches(client, COURSE_ID, USER_ID, GROUP,
+                                                     allow_profile=allow_profile,
+                                                     allow_profile_for_cohort=cohort) is matches
+    assert any(url.path == "/user/view.php" for url in urls) is reads_profile
+
+
 @pytest.mark.parametrize("body", [
     _course_profile(GROUP, user_id=USER_ID + 1),
     _course_profile(GROUP, course_id=COURSE_ID + 1),
