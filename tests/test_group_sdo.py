@@ -78,7 +78,7 @@ async def test_group_deadlines_follow_explicit_sharing_after_verification(group,
 @pytest.mark.asyncio
 async def test_first_verified_login_syncs_group_deadlines_and_rejects_personal_overrides(group, monkeypatch):
     from kapibara.features.groups import sync as group_sync
-    from kapibara.features.sdo import accounts as sdo_accounts
+    from kapibara.features.sdo import accounts as sdo_accounts, files
 
     await group.save_sdo_session(DONOR, sdo_accounts.encrypt("A" * 26),
                                  group={"id": OTHER, "name": "УИБО-01-24"})
@@ -96,8 +96,12 @@ async def test_first_verified_login_syncs_group_deadlines_and_rejects_personal_o
     async def subjects(*a, **k):
         return ["Финансовый анализ"]
 
+    async def unused_courses(client):
+        pytest.fail("Группа уже указана в списке участников курса")
+
     monkeypatch.setattr(sdo_parser, "fetch_calendar_events", calendar)
     monkeypatch.setattr("kapibara.features.schedule.parser.get_group_subjects", subjects)
+    monkeypatch.setattr(files, "list_courses", unused_courses)
     tasks = []
 
     def enqueue(coroutine, **kwargs):
@@ -114,6 +118,53 @@ async def test_first_verified_login_syncs_group_deadlines_and_rejects_personal_o
     assert await group.get_active_deadlines(STRANGER) == []
     assert not (await group.get_sdo_session(DONOR))["share"]
     assert (await group_sync.sync_all())[OTHER]["added"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verified", [True, False])
+async def test_profile_deadlines_require_matching_verified_group_and_enrolment(group, monkeypatch, verified):
+    from kapibara.features.groups import sync as group_sync
+    from kapibara.features.sdo import accounts as sdo_accounts, files, membership
+
+    if verified:
+        await group.save_sdo_session(DONOR, sdo_accounts.encrypt("A" * 26),
+                                     group={"id": OTHER, "name": "УИБО-01-24"})
+    else:
+        await group.set_sdo_share(DONOR, True)
+    enrolled_calls = []
+    profile_calls = []
+
+    async def calendar(client):
+        first, other, mismatch = _events(7, 8, 9)
+        return [first, dict(other, course=dict(other["course"], id=412)),
+                dict(mismatch, course=dict(mismatch["course"], id=413))]
+
+    async def enrolled_courses(client):
+        enrolled_calls.append(True)
+        return [{"id": 411}, {"id": 413}]
+
+    async def course_groups(client, course_id, moodle_user_id):
+        return {"УИБО-99-24"} if course_id == 413 else set()
+
+    async def department(client, course_id, moodle_user_id):
+        profile_calls.append(course_id)
+        return "УИБО-01-24"
+
+    async def subjects(*args, **kwargs):
+        return ["Финансовый анализ"]
+
+    monkeypatch.setattr(sdo_parser, "fetch_calendar_events", calendar)
+    monkeypatch.setattr(files, "list_courses", enrolled_courses)
+    monkeypatch.setattr(membership, "course_groups", course_groups)
+    monkeypatch.setattr(membership, "profile_department", department)
+    monkeypatch.setattr("kapibara.features.schedule.parser.get_group_subjects", subjects)
+    result = await group_sync.sync_group(OTHER)
+
+    assert enrolled_calls == ([True] if verified else [])
+    assert profile_calls == ([411] if verified else [])
+    assert result["added"] == int(verified)
+    saved = await group.get_active_deadlines(MATE)
+    assert [item["external_id"] for item in saved] == ([f"sdo:{OTHER}:7"] if verified else [])
 
 
 @pytest.mark.asyncio

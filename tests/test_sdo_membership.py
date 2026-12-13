@@ -127,6 +127,55 @@ async def test_profile_department_does_not_confirm_roster_membership():
         assert await membership.course_groups(client, COURSE_ID, USER_ID) == set()
 
 
+def _course_profile(group: str, *, user_id=USER_ID, course_id=COURSE_ID, description=""):
+    value = f"<li class='contentnode'><dl><dt>Подразделение (группа)</dt><dd>{group}</dd></dl></li>" if group else ""
+    return _document(
+        "<div class='userprofile'>"
+        f"<div class='description'>{description}</div>"
+        "<div class='profile_tree'><section class='node_category'><div class='card-body'>"
+        f"<ul>{value}</ul></div></section></div></div>",
+        user_id=user_id, course_id=course_id, context_id=course_id,
+    )
+
+
+@pytest.mark.parametrize(("roster_name", "allow_profile", "matches", "reads_profile"), [
+    ("Нет групп", False, False, False),
+    ("Нет групп", True, True, True),
+    ("БСБО-23-26", True, False, False),
+    (GROUP, True, True, False),
+])
+async def test_course_group_falls_back_to_profile_only_without_roster_confirmation(
+    roster_name, allow_profile, matches, reads_profile,
+):
+    urls = []
+
+    def reply(request):
+        if request.url.path == "/user/index.php":
+            return httpx.Response(200, html=_roster(_row(USER_ID, roster_name)))
+        assert request.url.params["id"] == str(USER_ID) and request.url.params["course"] == str(COURSE_ID)
+        return httpx.Response(200, html=_course_profile("БСБО‑22‑26"))
+
+    async with _client(reply, urls) as client:
+        assert await membership.course_group_matches(client, COURSE_ID, USER_ID, GROUP,
+                                                      allow_profile=allow_profile) is matches
+    assert any(url.path == "/user/view.php" for url in urls) is reads_profile
+
+
+@pytest.mark.parametrize("body", [
+    _course_profile(GROUP, user_id=USER_ID + 1),
+    _course_profile(GROUP, course_id=COURSE_ID + 1),
+    _course_profile("", description=(
+        "<div class='userprofile'><div class='profile_tree'><section class='node_category'><div class='card-body'>"
+        f"<ul><li class='contentnode'><dl><dt>Подразделение (группа)</dt><dd>{GROUP}</dd></dl></li></ul>"
+        "</div></section></div></div>"
+    )),
+])
+async def test_profile_fallback_requires_the_system_field_in_the_own_course_profile(body):
+    async with _client(body) as client:
+        assert not await membership.course_group_matches(client, COURSE_ID, USER_ID, GROUP,
+                                                         allow_profile=True, roster=set())
+
+
 async def test_course_groups_rejects_zero_id_without_request():
     urls = []
     async with _client(_roster(_row(USER_ID, GROUP)), urls) as client:

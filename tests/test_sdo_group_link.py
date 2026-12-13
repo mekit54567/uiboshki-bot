@@ -26,7 +26,9 @@ async def test_group_discovery_uses_the_linked_students_course_profile(monkeypat
         assert request.url.params["course"] == "41"
         return httpx.Response(200, html=(
             f"<head><script>M.cfg = {json.dumps(config)};</script></head>"
-            '<dl><dt>Подразделение (группа)</dt><dd>БСБО‑22‑26</dd></dl>'
+            '<div class="userprofile"><div class="profile_tree"><section class="node_category"><div class="card-body">'
+            '<ul><li class="contentnode"><dl><dt>Подразделение (группа)</dt><dd>БСБО‑22‑26</dd></dl></li></ul>'
+            '</div></section></div></div>'
         ))
 
     monkeypatch.setattr(membership, "current_user_id", AsyncMock(return_value=701))
