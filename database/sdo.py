@@ -81,6 +81,7 @@ async def save_sdo_session(user_id: int, cookie_enc: str, next_check_at: str | N
             (user_id, cookie_enc, next_check_at, via, secrets.token_hex(16)),
         )
         await db.execute("DELETE FROM ai_submission_pilot WHERE user_id=?", (user_id,))
+        await db.execute("DELETE FROM consents WHERE user_id=? AND kind='sdo_materials_member'", (user_id,))
         await db.commit()
 
 

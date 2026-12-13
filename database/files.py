@@ -83,17 +83,17 @@ async def undo_file_renames() -> int:
         return cur.rowcount
 
 
-def _fscope(group_id: int | None) -> tuple[str, tuple]:
+def _fscope(group_id: int | None, *, viewer_id: int | None = None) -> tuple[str, tuple]:
     """Файлы группы (свои и общие с ней — file_groups); None — своя группа бота."""
     from database.groups import file_scope_sql, g_or_home
     g = g_or_home(group_id)
-    return file_scope_sql("f"), (g, g)
+    return file_scope_sql("f", viewer_id=viewer_id), (g, g)
 
 
-async def file_visible(fid: int, group_id: int) -> bool:
+async def file_visible(fid: int, group_id: int, *, viewer_id: int | None = None) -> bool:
     """Файл виден группе (свой или общий с ней) — для обработчиков «по номеру»:
     скачать, страница, конспект (ревью безопасности 09.10)."""
-    sql, params = _fscope(group_id)
+    sql, params = _fscope(group_id, viewer_id=viewer_id)
     async with connect() as db:
         row = await (await db.execute(f"SELECT 1 FROM files f WHERE f.id = ? AND {sql}", (fid, *params))).fetchone()
     return row is not None

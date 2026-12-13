@@ -37,6 +37,9 @@ router = APIRouter()
 @router.get("/api/files")
 async def api_files(subject: str = "", q: str = "", user: dict = CurrentUser):
     from database import get_files, search_files
+    from kapibara.features.sdo import materials
+
+    await materials.verify_for_view(user["id"])
     if q.strip():
         items = await search_files(q.strip())
     else:
@@ -97,10 +100,11 @@ async def api_send_file(file_id: int, user: dict = CurrentUser):
 DL_TTL = 600
 
 
-def _dl_sig(file_id: int, exp: int) -> str:
+def _dl_sig(file_id: int, exp: int, viewer: int = 0) -> str:
     import hashlib
     import hmac
-    return hmac.new(deps.bot_token().encode(), f"dl:{file_id}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+    payload = f"dl:{file_id}:{exp}" + (f":{viewer}" if viewer else "")
+    return hmac.new(deps.bot_token().encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def _download_name(f: dict, file_path: str = "") -> str:
@@ -119,9 +123,22 @@ async def _visible_file(file_id: int, user: dict) -> dict:
     from database.files import file_visible
     from database.groups import viewer_group
     f = await get_file_by_id(file_id)
-    if not f or not await file_visible(file_id, await viewer_group(user["id"])):
+    if not f or not await file_visible(file_id, await viewer_group(user["id"]), viewer_id=user["id"]):
         raise HTTPException(404, "Файл не найден")
     return f
+
+
+def _signed_viewer(material: dict, user: dict) -> int:
+    return user["id"] if (material.get("source") or "").startswith("sdo:group:") else 0
+
+
+async def _check_signed_viewer(material: dict, viewer: int) -> None:
+    if (material.get("source") or "").startswith("sdo:group:"):
+        from kapibara.features.privacy.privacy import blocked
+
+        if not viewer or await blocked(viewer):
+            raise HTTPException(404, "Файл не найден")
+        await _visible_file(material["id"], {"id": viewer})
 
 
 async def _telegram_file(bot, f: dict):
@@ -203,7 +220,10 @@ async def api_file_link(file_id: int, request: Request, user: dict = CurrentUser
         tf = await _telegram_file(deps.tg_bot(), f)
         name = _download_name(f, tf.file_path or "")
     exp = int(time.time()) + DL_TTL
-    path = f"/dl/{file_id}/{quote(name, safe='')}?exp={exp}&sig={_dl_sig(file_id, exp)}"
+    viewer = _signed_viewer(f, user)
+    path = f"/dl/{file_id}/{quote(name, safe='')}?exp={exp}&sig={_dl_sig(file_id, exp, viewer)}"
+    if viewer:
+        path += f"&viewer={viewer}"
     return {"url": urljoin(deps.WEBAPP_URL or str(request.base_url), path), "file_name": name}
 
 
@@ -236,15 +256,16 @@ async def _presentation_pdf(data: bytes, suffix: str) -> bytes:
 
 
 @router.get("/dl/{file_id}/{name}")
-async def download_file(file_id: int, name: str, exp: int, sig: str, view: int = 0):
+async def download_file(file_id: int, name: str, exp: int, sig: str, view: int = 0, viewer: int = 0):
     import hmac
     import time
     from database import get_file_by_id
-    if exp < time.time() or not hmac.compare_digest(sig, _dl_sig(file_id, exp)):
+    if exp < time.time() or not hmac.compare_digest(sig, _dl_sig(file_id, exp, viewer)):
         raise HTTPException(403, "Ссылка устарела — нажми «Скачать» ещё раз")
     f = await get_file_by_id(file_id)
     if not f:
         raise HTTPException(404, "Файл не найден")
+    await _check_signed_viewer(f, viewer)
     # Имя в пути — только для красоты ссылки: подпись его не покрывает, так
     # что имя и Content-Type берём из базы (иначе подменой пути .pdf
     # превращается в .html с типом text/html).
@@ -435,10 +456,11 @@ _pdf_cache: dict[int, bytes] = {}           # последние PDF (байты
 _page_cache: dict[tuple[int, int], bytes] = {}
 
 
-def _pg_sig(file_id: int, page: int, exp: int) -> str:
+def _pg_sig(file_id: int, page: int, exp: int, viewer: int = 0) -> str:
     import hashlib
     import hmac
-    return hmac.new(deps.bot_token().encode(), f"pg:{file_id}:{page}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+    payload = f"pg:{file_id}:{page}:{exp}" + (f":{viewer}" if viewer else "")
+    return hmac.new(deps.bot_token().encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 @router.get("/api/files/{file_id}/page/{page}")
@@ -458,7 +480,10 @@ async def api_file_page(file_id: int, page: int, request: Request, user: dict = 
     out = {"id": file_id, "title": f["title"], "page": page, "pages": last, "kind": kind, "text": text, "image": None}
     if (f.get("file_name") or "").lower().endswith(".pdf"):
         exp = int(time.time()) + 600
-        path = f"/pg/{file_id}/{page}.jpg?exp={exp}&sig={_pg_sig(file_id, page, exp)}"
+        viewer = _signed_viewer(f, user)
+        path = f"/pg/{file_id}/{page}.jpg?exp={exp}&sig={_pg_sig(file_id, page, exp, viewer)}"
+        if viewer:
+            path += f"&viewer={viewer}"
         out["image"] = urljoin(deps.WEBAPP_URL or str(request.base_url), path)
     return out
 
@@ -484,19 +509,20 @@ def _render_pdf_page(data: bytes, page: int) -> bytes:
 
 
 @router.get("/pg/{file_id}/{page}.jpg")
-async def file_page_image(file_id: int, page: int, exp: int, sig: str):
+async def file_page_image(file_id: int, page: int, exp: int, sig: str, viewer: int = 0):
     import hmac
     import time
     from database import get_file_by_id
-    if exp < time.time() or not hmac.compare_digest(sig, _pg_sig(file_id, page, exp)):
+    if exp < time.time() or not hmac.compare_digest(sig, _pg_sig(file_id, page, exp, viewer)):
         raise HTTPException(403, "Ссылка устарела")
+    f = await get_file_by_id(file_id)
+    if not f:
+        raise HTTPException(404, "Файл не найден")
+    await _check_signed_viewer(f, viewer)
     key = (file_id, page)
     if key not in _page_cache:
         data = _pdf_cache.get(file_id)
         if data is None:
-            f = await get_file_by_id(file_id)
-            if not f:
-                raise HTTPException(404, "Файл не найден")
             if storage.is_local(f["file_id"]):
                 data = await _local_preview(f["file_id"])
             else:
@@ -517,4 +543,5 @@ async def file_page_image(file_id: int, page: int, exp: int, sig: str):
             raise HTTPException(422, "Страница не нарисовалась") from e
         while len(_page_cache) > 60:
             _page_cache.pop(next(iter(_page_cache)))
-    return Response(_page_cache[key], media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+    cache = "private, no-store" if viewer else "private, max-age=600"
+    return Response(_page_cache[key], media_type="image/jpeg", headers={"Cache-Control": cache})

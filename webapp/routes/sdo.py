@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from kapibara.core.config import is_starosta
+from kapibara.features.sdo import materials
 from webapp import deps
 from webapp.deps import CurrentUser
 
@@ -94,7 +95,9 @@ class SdoComment(BaseModel):
 @router.get("/api/sdo/status")
 async def api_sdo_status(user: dict = CurrentUser):
     from kapibara.features.sdo.accounts import status_for
-    return dict(await status_for(user["id"]), starosta=is_starosta(user["id"]))
+    user_id = user["id"]
+    await materials.verify_for_view(user_id)
+    return dict(await status_for(user_id), starosta=is_starosta(user_id), **await materials.status(user_id))
 
 
 @router.post("/api/sdo/recheck")
@@ -134,7 +137,8 @@ async def api_sdo_connect(body: SdoConnect, user: dict = CurrentUser,
     await save_sdo_session(user["id"], sdo_accounts.encrypt(cookie), sdo_accounts.first_check_at(), via)
     from kapibara.features.sdo import grades as sdo_grades
     sdo_grades.forget(user["id"])
-    return await sdo_accounts.status_for(user["id"])
+    materials.request(user["id"], import_files=True)
+    return dict(await sdo_accounts.status_for(user["id"]), **await materials.status(user["id"]))
 
 
 class SdoShare(BaseModel):
@@ -162,7 +166,7 @@ async def api_sdo_share(body: SdoShare, user: dict = CurrentUser):
         gid = await get_user_group(user["id"])
         if gid:
             spawn(group_sync.sync_group(gid), name="group_sync")     # задания группы — сразу, не ждать 6 ч
-    return await status_for(user["id"])
+    return dict(await status_for(user["id"]), **await materials.status(user["id"]))
 
 
 @router.post("/api/sdo/disconnect")
@@ -172,7 +176,7 @@ async def api_sdo_disconnect(user: dict = CurrentUser):
     await delete_sdo_session(user["id"])
     from kapibara.features.sdo import grades as sdo_grades
     sdo_grades.forget(user["id"])
-    return await status_for(user["id"])
+    return dict(await status_for(user["id"]), **await materials.status(user["id"]))
 
 
 @router.get("/api/sdo/submit-rules")
