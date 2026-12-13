@@ -24,6 +24,7 @@ MAX_FILES = 20
 MAX_ATTEMPTS = 40
 SYNC_BATCH_USERS = 8
 SYNC_TIMEOUT = 120
+_BEFORE_FIRST_USER = -(2**63)
 _PLUGIN = re.compile(r"/pluginfile\.php/[0-9]+/mod_(?:resource|folder)/content/.+")
 _MATERIAL_SOURCE = re.compile(r"sdo:([1-9][0-9]{0,17})(?::.+)?")
 _running: set[int] = set()
@@ -32,7 +33,7 @@ _retry_at: dict[str, float] = {}
 _next_course: dict[int, int] = {}
 _public_retry_at: dict[int, float] = {}
 _slots = asyncio.Semaphore(2)
-_sync_cursor = 0
+_sync_cursor = _BEFORE_FIRST_USER
 
 
 def enabled() -> bool:
@@ -103,7 +104,7 @@ async def sync_all():
         if approved := approved_sources():
             legacy = await db.connected_users(set(approved), _sync_cursor, SYNC_BATCH_USERS)
             users = sorted(set(users) | set(legacy))[:SYNC_BATCH_USERS]
-        _sync_cursor = users[-1] if len(users) == SYNC_BATCH_USERS else 0
+        _sync_cursor = users[-1] if len(users) == SYNC_BATCH_USERS else _BEFORE_FIRST_USER
         for user_id in users:
             if user_id not in _running:
                 _running.add(user_id)

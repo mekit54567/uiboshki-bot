@@ -1,5 +1,6 @@
 """Дедлайны СДО для других групп по подтверждённым входам студентов."""
 
+import asyncio
 import html
 import logging
 
@@ -10,6 +11,7 @@ from kapibara.core.errors import NETWORK, aside
 
 logger = logging.getLogger(__name__)
 MAX_COURSES = 30
+MAX_DONORS = 4
 _pending: set[int] = set()
 
 
@@ -115,17 +117,18 @@ async def _sync_group(group_id: int) -> dict:
     donors = await get_group_donors(group_id, include_personal=True)
     last = "нет входа СДО с подтверждённой группой"
     tried = False
-    for donor in sorted(donors, key=lambda row: not row["share"]):
+    for donor in sorted(donors, key=lambda row: not row["share"])[:MAX_DONORS]:
         cookie = crypto.decrypt(donor["cookie_enc"])
         if not cookie:
             continue
         tried = True
         try:
-            items = await _calendar_items(cookie, group["name"])
+            async with asyncio.timeout(45):
+                items = await _calendar_items(cookie, group["name"])
         except sdo_parser.SdoSessionExpired:
             last = "вход погас"
             continue                                    # keepalive сам пометит и напишет человеку
-        except (*NETWORK, RuntimeError, ValueError, KeyError, TypeError) as e:
+        except (*NETWORK, TimeoutError, RuntimeError, ValueError, KeyError, TypeError) as e:
             last = type(e).__name__
             continue
         if items is None:

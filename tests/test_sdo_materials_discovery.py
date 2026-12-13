@@ -113,7 +113,7 @@ async def test_background_import_moves_past_the_first_batch(monkeypatch):
     monkeypatch.delenv("SDO_GROUP_MATERIALS", raising=False)
     monkeypatch.delenv("SDO_GROUP_MATERIAL_SOURCES", raising=False)
     monkeypatch.setattr(materials, "SYNC_BATCH_USERS", 2)
-    monkeypatch.setattr(materials, "_sync_cursor", 0)
+    monkeypatch.setattr(materials, "_sync_cursor", materials._BEFORE_FIRST_USER)
     monkeypatch.setattr(materials, "_running", set())
     users = AsyncMock(side_effect=[[31, 32], [33], [31, 32]])
     monkeypatch.setattr(materials.db, "connected_users", users)
@@ -128,7 +128,8 @@ async def test_background_import_moves_past_the_first_batch(monkeypatch):
     for _ in range(3):
         await materials.sync_all()
     assert imported == [31, 32, 33, 31, 32]
-    assert [call.args for call in users.await_args_list] == [(None, 0, 2), (None, 32, 2), (None, 0, 2)]
+    first = materials._BEFORE_FIRST_USER
+    assert [call.args for call in users.await_args_list] == [(None, first, 2), (None, 32, 2), (None, first, 2)]
 
 
 def test_automatic_import_can_be_disabled(monkeypatch):
