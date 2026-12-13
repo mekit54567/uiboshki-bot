@@ -24,8 +24,8 @@ async def test_lecture_search_route(db, monkeypatch):
     async def ready():
         return True
 
-    async def search(q, subject="", k=10):
-        asked.append((q, subject, k))
+    async def search(q, subject="", k=10, *, include_sdo=False):
+        asked.append((q, subject, k, include_sdo))
         return [{"file_id": 7, "title": "Лекция 5", "subject": "Анализ данных", "page_from": 12, "page_to": 12,
                  "kind": "слайд", "text": "NPV — чистая приведённая стоимость"}]
 
@@ -36,7 +36,7 @@ async def test_lecture_search_route(db, monkeypatch):
     r = c.get("/api/lecture-search?q=NPV", headers=h).json()
     assert r["items"] == [{"file_id": 7, "title": "Лекция 5", "subject": "Анализ данных", "place": "слайд 12",
                            "page": 12, "snippet": "NPV — чистая приведённая стоимость"}]
-    assert asked == [("NPV", "", 8)]
+    assert asked == [("NPV", "", 8, True)]
 
     async def not_ready():
         return False
