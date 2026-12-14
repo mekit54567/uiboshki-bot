@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.executors.asyncio import AsyncIOExecutor
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.schedulers.base import STATE_RUNNING
 from aiogram import Bot
 
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -600,19 +601,20 @@ def start_scheduler(bot: Bot, executor: AsyncIOExecutor | None = None) -> AsyncI
     # обход прервался (редеплой), и обновлять раз в месяц (см. schedule_index).
     from kapibara.features.schedule import index as schedule_index
     scheduler.add_job(schedule_index.ensure_fresh, "cron", hour=4, minute=10)
-    # Поиск по смыслу: нарезать лекции по страницам и досчитать векторы —
-    # понемногу, в пределах бесплатных лимитов Gemini (semantic_index.py).
-    from kapibara.features.ai import semantic_index
+    from kapibara.features.ai import embedder, semantic_index
+
+    local_frida = embedder.provider() == "rubert-mini-frida" and embedder.precompute() != embedder.GEMINI
 
     async def index_lectures():
         with aside(logger, "индекс поиска"):
-            st = await semantic_index.index_pending(bot)
+            st = await semantic_index.index_pending(bot, should_stop=lambda: scheduler.state != STATE_RUNNING)
             from kapibara.ops import health
             await health.note("semantic", True, f"{st['chunks']} фрагментов из {st['files']} файлов, "
                                                 f"с векторами {st['embedded']}")
-    # первый проход — не сразу: после выкладки все разом открывают приложение,
-    # а на Amvera пол-ядра (17.10: в первые минуты ответы по 35 с)
-    scheduler.add_job(index_lectures, "interval", minutes=20, next_run_time=datetime.now(TZ) + timedelta(minutes=INDEX_FIRST_DELAY))
+    # После выкладки первый проход даёт время запросам приложения.
+    scheduler.add_job(index_lectures, "interval", minutes=10 if local_frida else 20,
+                      max_instances=1, coalesce=True,
+                      next_run_time=datetime.now(TZ) + timedelta(minutes=INDEX_FIRST_DELAY))
     from kapibara.features.ai import local_embed
     scheduler.add_job(local_embed.unload_idle, "interval", minutes=5)    # своя модель векторов — из памяти после простоя
     # Копия базы старосте каждую ночь, без звука (backup.py).
