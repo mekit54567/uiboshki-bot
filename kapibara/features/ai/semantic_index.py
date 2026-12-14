@@ -27,6 +27,7 @@ import re
 import struct
 import time
 import sqlite3
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 
 import aiosqlite
@@ -300,7 +301,8 @@ async def index_file(file_id: int, data: bytes | None = None, file_name: str = "
     return len(chunks)
 
 
-async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None = None, *, reserved_cpu: bool = False) -> int:
+async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None = None, *,
+                        reserved_cpu: bool = False, should_stop: Callable[[], bool] | None = None) -> int:
     """Досчитать векторы кускам без них — пачками, пока не кончатся или Gemini
     не скажет «лимит» (тогда — в следующий проход). p — модель (embedder.py),
     по умолчанию та, что ищет сейчас. → сколько посчитано."""
@@ -321,7 +323,7 @@ async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None 
         if not VEC_OK:
             return 0
         while done < limit * (2 if reserved else 1):
-            if local and time.monotonic() - began > LOCAL_BUDGET:
+            if (should_stop and should_stop()) or (local and time.monotonic() - began > LOCAL_BUDGET):
                 break
             rows = await (await db.execute(
                 "SELECT c.id, c.text, COALESCE(f.title, '') FROM chunks c LEFT JOIN m.files f ON f.id = c.file_id "
@@ -342,6 +344,8 @@ async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None 
                 await db.executemany("UPDATE chunks SET embedded=1 WHERE id=?", [(r[0],) for r in rows])
             await db.commit()
             done += len(rows)
+            if should_stop and should_stop():
+                break
             reserved = reserved_cpu and local and local_embed.has_cpu_reserve()
             rest_factor = LOCAL_RESERVED_REST if reserved else LOCAL_REST
             rest = max(pause, rest_factor * (time.monotonic() - started) if local else 0)
@@ -350,23 +354,32 @@ async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None 
     return done
 
 
-async def index_pending(bot, max_files: int = 40, max_batches: int = 8) -> dict:
+async def index_pending(bot, max_files: int = 40, max_batches: int = 8, *,
+                        should_stop: Callable[[], bool] | None = None) -> dict:
     """Фоновый проход (scheduler): убрать куски удалённых файлов, нарезать
     файлы с текстом, которых в индексе нет (PDF и PPTX — заново скачав, ради
     страниц), и досчитать векторы. → статистика для /status."""
     from kapibara.features.lectures import pdf_page, storage
 
+    if should_stop and should_stop():
+        return dict(await stats(), new_files=0, new_vectors=0)
     async with open_index() as db:
         gone = [r[0] for r in await (await db.execute(
             "SELECT file_id FROM indexed_files WHERE file_id NOT IN (SELECT file_id FROM m.file_text)")).fetchall()]
         for fid in gone:
+            if should_stop and should_stop():
+                break
             await _replace_chunks(db, fid, "", [], "gone")
             await db.execute("DELETE FROM indexed_files WHERE file_id=?", (fid,))
         todo = await (await db.execute(
             "SELECT f.id, f.file_id, COALESCE(f.file_name, '') FROM m.files f JOIN m.file_text t ON t.file_id = f.id "
             "WHERE f.id NOT IN (SELECT file_id FROM indexed_files) ORDER BY f.id LIMIT ?", (max_files,))).fetchall()
         await db.commit()
+    new_files = 0
     for fid, ref, name in todo:
+        if should_stop and should_stop():
+            break
+        new_files += 1
         data = None
         if name.lower().endswith(tuple(KINDS)):
             try:
@@ -379,12 +392,12 @@ async def index_pending(bot, max_files: int = 40, max_batches: int = 8) -> dict:
                 logger.info(f"индекс: файл {fid} не скачался ({type(e).__name__}) — без страниц")
         with aside(logger, f"индекс: файл {fid}"):
             await index_file(fid, data, name)
-    embedded = await embed_pending(max_batches, reserved_cpu=True)
+    embedded = await embed_pending(max_batches, reserved_cpu=True, should_stop=should_stop)
     from kapibara.features.ai import embedder
-    if embedder.precompute():           # векторы другой модели заранее (до переезда)
-        embedded += await embed_pending(max_batches, pause=0, p=embedder.precompute())
+    if precompute := embedder.precompute():
+        embedded += await embed_pending(max_batches, pause=0, p=precompute, should_stop=should_stop)
     st = await stats()                  # в /status это пишет планировщик (scheduler.index_lectures)
-    return dict(st, new_files=len(todo), new_vectors=embedded)
+    return dict(st, new_files=new_files, new_vectors=embedded)
 
 
 async def stats() -> dict:

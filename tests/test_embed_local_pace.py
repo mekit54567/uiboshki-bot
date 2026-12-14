@@ -97,6 +97,38 @@ async def test_index_pace_uses_a_confirmed_cpu_reserve(db, monkeypatch, reserved
     assert sleeps == [expected_rest] * (expected_count // si.LOCAL_BATCH)
 
 
+async def test_paused_index_finishes_and_resumes_after_the_saved_batch(db, monkeypatch):
+    from kapibara.features.ai import local_embed
+
+    calls, sleeps = [], []
+
+    async def fake_local(key, texts, query=False):
+        calls.extend(texts)
+        return [[1.0] + [0.0] * 311 for _ in texts]
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setenv("EMBED_PROVIDER", "rubert-mini-frida")
+    monkeypatch.delenv("EMBED_PRECOMPUTE", raising=False)
+    monkeypatch.setattr(local_embed, "embed", fake_local)
+    monkeypatch.setattr(si, "LOCAL_BATCH", 8)
+    monkeypatch.setattr(si.asyncio, "sleep", fake_sleep)
+    await _fill(db, 20)
+
+    paused = await si.index_pending(None, should_stop=lambda: bool(calls))
+    assert paused["new_vectors"] == paused["embedded"] == si.LOCAL_BATCH
+    assert paused["chunks"] > paused["embedded"]
+    assert not sleeps
+    first_batch = set(calls)
+    calls.clear()
+
+    resumed = await si.index_pending(None)
+    assert not first_batch.intersection(calls)
+    assert resumed["new_vectors"] == paused["chunks"] - paused["embedded"]
+    assert resumed["embedded"] == paused["chunks"]
+
+
 @pytest.mark.parametrize(("quota", "cpus", "expected"), [
     ("max 100000", {0, 1, 14, 15}, True),
     ("max 100000", {1, 15}, False),
