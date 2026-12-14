@@ -2,6 +2,8 @@
 раз в 20 минут — троттлинг CPU до 90%, ответы по 10–60 с): пачки по
 LOCAL_BATCH, после каждой отдых втрое дольше счёта, проход ограничен по
 времени. Gemini — как было: пачки по 64 без отдыха."""
+import os
+
 import pytest
 
 from kapibara.features.ai import semantic_index as si
@@ -65,9 +67,78 @@ async def test_gemini_keeps_big_batches_without_rest(db, embed, monkeypatch):  #
     assert sleeps == []
 
 
+@pytest.mark.parametrize("reserved", [False, True])
+async def test_index_pace_uses_a_confirmed_cpu_reserve(db, monkeypatch, reserved):
+    from kapibara.features.ai import local_embed
+
+    monkeypatch.setenv("EMBED_PROVIDER", "rubert-mini-frida")
+    await _fill(db, 100)
+    sleeps, clock = [], [0.0]
+
+    async def fake_local(key, texts, query=False):
+        clock[0] += 2
+        return [[1.0] + [0.0] * 311 for _ in texts]
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    # Резерв появляется после инициализации потока при первой пачке.
+    monkeypatch.setattr(local_embed, "has_cpu_reserve", lambda: reserved and clock[0] > 0)
+    monkeypatch.setattr(local_embed, "embed", fake_local)
+    monkeypatch.setattr(si, "EMBED_BATCH", 32)
+    monkeypatch.setattr(si, "LOCAL_BATCH", 8)
+    monkeypatch.setattr(si.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(si.asyncio, "sleep", fake_sleep)
+
+    count = await si.embed_pending(1, p="rubert-mini-frida", reserved_cpu=True)
+    expected_count, expected_rest = (64, 2.0) if reserved else (32, 6.0)
+    assert count == expected_count
+    assert sleeps == [expected_rest] * (expected_count // si.LOCAL_BATCH)
+
+
+@pytest.mark.parametrize(("quota", "cpus", "expected"), [
+    ("max 100000", {0, 1, 14, 15}, True),
+    ("max 100000", {1, 15}, False),
+    ("140000 100000", {0, 1, 14, 15}, False),
+])
+def test_pin_worker_requires_another_physical_core(tmp_path, monkeypatch, quota, cpus, expected):
+    from kapibara.features.ai import local_embed
+
+    quota_path = tmp_path / "cpu.max"
+    quota_path.write_text(quota)
+    topology = tmp_path / "cpu15/topology"
+    topology.mkdir(parents=True)
+    (topology / "thread_siblings").write_text("00000000,00008002\n")
+    worker = set(cpus)
+
+    def set_worker(pid, choice):
+        assert pid == 0
+        worker.clear()
+        worker.update(choice)
+
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.delenv("OPENBLAS_DEFAULT_NUM_THREADS", raising=False)
+    monkeypatch.setenv("TOKENIZERS_PARALLELISM", "false")
+    monkeypatch.setattr(local_embed, "_CPU_MAX", quota_path)
+    monkeypatch.setattr(local_embed, "_CPU_TOPOLOGY", tmp_path)
+    monkeypatch.setattr(local_embed, "_worker_siblings", 0)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: worker if pid == 0 else cpus)
+    monkeypatch.setattr(os, "sched_setaffinity", set_worker)
+
+    local_embed._pin_worker()
+
+    assert worker == ({1} if expected else cpus)
+    assert local_embed.has_cpu_reserve() is expected
+    if expected:
+        assert cpus == {0, 1, 14, 15}
+        cpus.intersection_update({1, 15})
+        assert not local_embed.has_cpu_reserve()
+
+
 @pytest.mark.asyncio
 async def test_local_model_runs_in_low_priority_thread(monkeypatch):
-    import os
     from kapibara.features.ai import local_embed
     seen = []
     monkeypatch.setattr(local_embed, "_pool", None)
