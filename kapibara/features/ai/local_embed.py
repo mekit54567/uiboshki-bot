@@ -20,6 +20,7 @@ import contextlib
 import json
 import logging
 import os
+from pathlib import Path
 import struct
 import threading
 from typing import Any
@@ -265,11 +266,54 @@ _lock = threading.Lock()
 # semantic_index.embed_pending.
 NICE = 19
 _pool = None
+_worker_siblings = 0
+_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
+_CPU_TOPOLOGY = Path("/sys/devices/system/cpu")
+
+
+def _uncapped_cpu() -> bool:
+    with contextlib.suppress(OSError, ValueError):
+        return _CPU_MAX.read_text(encoding="ascii").startswith("max ")
+    return False
+
+
+def _pin_worker() -> None:
+    global _worker_siblings
+    # Поток модели должен занимать одно ядро. Остальные потоки NumPy и
+    # токенизатора отключены в образе, а для API нужно другое ядро.
+    if (any(os.getenv(name) != "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"))
+            or os.getenv("OPENBLAS_DEFAULT_NUM_THREADS", "1") != "1"
+            or os.getenv("TOKENIZERS_PARALLELISM") != "false" or not _uncapped_cpu()):
+        return
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        allowed = os.sched_getaffinity(0)
+        cpu = max(allowed)
+        path = _CPU_TOPOLOGY / f"cpu{cpu}" / "topology/thread_siblings"
+        siblings = int(path.read_text(encoding="ascii").strip().replace(",", ""), 16)
+        core = {number for number in allowed if siblings & (1 << number)}
+        if cpu not in core or not allowed - core:
+            return
+        worker_cpu = {min(core)}
+        os.sched_setaffinity(0, worker_cpu)
+        if os.sched_getaffinity(0) == worker_cpu:
+            _worker_siblings = siblings
+            logger.info("локальные векторы: CPU %d, отдельное ядро доступно приложению", min(core))
+
+
+def has_cpu_reserve() -> bool:
+    """Поток модели закреплён, у основного процесса доступно другое ядро."""
+    if _worker_siblings and _uncapped_cpu():
+        with contextlib.suppress(AttributeError, OSError):
+            allowed = os.sched_getaffinity(os.getpid())
+            mask = sum(1 << cpu for cpu in allowed)
+            return bool(mask & _worker_siblings and mask & ~_worker_siblings)
+    return False
 
 
 def _lower_priority():
     with contextlib.suppress(AttributeError, OSError):       # не Linux — без приоритета
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), NICE)
+        _pin_worker()
 
 
 def _executor():

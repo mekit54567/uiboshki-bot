@@ -46,6 +46,7 @@ EMBED_BATCH = 64
 # больше четверти процессора), и на проход не больше LOCAL_BUDGET секунд.
 LOCAL_BATCH = 16
 LOCAL_REST = 3.0
+LOCAL_RESERVED_REST = 1.0
 LOCAL_BUDGET = 15 * 60
 KINDS = {".pdf": "стр.", ".pptx": "слайд"}    # у DOCX/TXT страниц нет — «часть»
 
@@ -299,11 +300,11 @@ async def index_file(file_id: int, data: bytes | None = None, file_name: str = "
     return len(chunks)
 
 
-async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None = None) -> int:
+async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None = None, *, reserved_cpu: bool = False) -> int:
     """Досчитать векторы кускам без них — пачками, пока не кончатся или Gemini
     не скажет «лимит» (тогда — в следующий проход). p — модель (embedder.py),
     по умолчанию та, что ищет сейчас. → сколько посчитано."""
-    from kapibara.features.ai import embedder
+    from kapibara.features.ai import embedder, local_embed
     p = p or embedder.provider()
     table, done_t = embedder.vec_table(p), embedder.done_table(p)
     todo = f"c.id NOT IN (SELECT id FROM {done_t})" if done_t else "c.embedded = 0"
@@ -312,12 +313,14 @@ async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None 
         # Импортированные материалы Moodle остаются в локальном индексе.
         todo += " AND COALESCE(f.source, '') NOT GLOB 'sdo:group:*'"
     batch = LOCAL_BATCH if local else EMBED_BATCH
+    limit = max_batches * EMBED_BATCH
     done = 0
     began = time.monotonic()
+    reserved = reserved_cpu and local and local_embed.has_cpu_reserve()
     async with open_index() as db:
         if not VEC_OK:
             return 0
-        while done < max_batches * EMBED_BATCH:
+        while done < limit * (2 if reserved else 1):
             if local and time.monotonic() - began > LOCAL_BUDGET:
                 break
             rows = await (await db.execute(
@@ -339,7 +342,9 @@ async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None 
                 await db.executemany("UPDATE chunks SET embedded=1 WHERE id=?", [(r[0],) for r in rows])
             await db.commit()
             done += len(rows)
-            rest = max(pause, LOCAL_REST * (time.monotonic() - started) if local else 0)
+            reserved = reserved_cpu and local and local_embed.has_cpu_reserve()
+            rest_factor = LOCAL_RESERVED_REST if reserved else LOCAL_REST
+            rest = max(pause, rest_factor * (time.monotonic() - started) if local else 0)
             if rest:
                 await asyncio.sleep(rest)
     return done
@@ -374,7 +379,7 @@ async def index_pending(bot, max_files: int = 40, max_batches: int = 8) -> dict:
                 logger.info(f"индекс: файл {fid} не скачался ({type(e).__name__}) — без страниц")
         with aside(logger, f"индекс: файл {fid}"):
             await index_file(fid, data, name)
-    embedded = await embed_pending(max_batches)
+    embedded = await embed_pending(max_batches, reserved_cpu=True)
     from kapibara.features.ai import embedder
     if embedder.precompute():           # векторы другой модели заранее (до переезда)
         embedded += await embed_pending(max_batches, pause=0, p=embedder.precompute())
