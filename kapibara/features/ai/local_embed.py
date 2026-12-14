@@ -305,7 +305,8 @@ def has_cpu_reserve() -> bool:
     if _worker_siblings and _uncapped_cpu():
         with contextlib.suppress(AttributeError, OSError):
             allowed = os.sched_getaffinity(os.getpid())
-            return any(not (_worker_siblings & (1 << cpu)) for cpu in allowed)
+            mask = sum(1 << cpu for cpu in allowed)
+            return bool(mask & _worker_siblings and mask & ~_worker_siblings)
     return False
 
 

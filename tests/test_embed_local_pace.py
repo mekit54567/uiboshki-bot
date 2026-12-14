@@ -133,8 +133,10 @@ def test_pin_worker_requires_another_physical_core(tmp_path, monkeypatch, quota,
     assert local_embed.has_cpu_reserve() is expected
     if expected:
         assert cpus == {0, 1, 14, 15}
-        cpus.intersection_update({1, 15})
-        assert not local_embed.has_cpu_reserve()
+        for remaining_core in ({0, 14}, {1, 15}):
+            cpus.clear()
+            cpus.update(remaining_core)
+            assert not local_embed.has_cpu_reserve()
 
 
 @pytest.mark.asyncio
