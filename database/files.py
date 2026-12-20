@@ -1,5 +1,7 @@
 """Файлы курсов, тексты лекций для ИИ и поиск по файлам."""
 
+import asyncio
+
 import aiosqlite
 
 from database._conn import connect
@@ -214,18 +216,19 @@ async def get_file_ids_with_summary() -> set[int]:
         return own | same
 
 
-async def save_file_text(file_id: int, text: str):
+async def save_file_text(file_id: int, text: str, *, pdf_lengths: str | None = None):
     """Сохраняет извлечённый из файла лекции текст (см. file_text.py). Вызывается
     один раз при загрузке/синхронизации файла — не при каждом решении задачи,
     это и есть "кэш" контекста лекций, о котором шла речь в обсуждении."""
+    digest = await asyncio.to_thread(text_hash, text)
     async with connect() as db:
         await db.execute("""
-            INSERT INTO file_text (file_id, content, char_count, extracted_at, text_hash)
-            VALUES (?, ?, ?, datetime('now'), ?)
+            INSERT INTO file_text (file_id, content, char_count, extracted_at, text_hash, pdf_lengths)
+            VALUES (?, ?, ?, datetime('now'), ?, ?)
             ON CONFLICT(file_id) DO UPDATE SET
                 content=excluded.content, char_count=excluded.char_count, extracted_at=excluded.extracted_at,
-                text_hash=excluded.text_hash
-        """, (file_id, text, len(text), text_hash(text)))
+                text_hash=excluded.text_hash, pdf_lengths=excluded.pdf_lengths
+        """, (file_id, text, len(text), digest, pdf_lengths))
         await db.commit()
 
 

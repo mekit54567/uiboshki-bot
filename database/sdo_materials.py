@@ -1,5 +1,7 @@
 """Разрешения и записи группового импорта материалов СДО."""
 
+import asyncio
+
 from database._conn import connect
 from database.files import text_hash
 from database.groups import SDO_MATERIAL_MEMBER, file_scope_sql, home
@@ -83,8 +85,12 @@ async def legacy_sources(group_id: int) -> set[str]:
 
 
 async def save_file(user_id: int, group_id: int, generation: str, *, course_id: int, source: str, title: str,
-                    subject: str, ref: str, name: str, category: str, text: str) -> int | None:
+                    subject: str, ref: str, name: str, category: str, text: str,
+                    pdf_lengths: str | None = None) -> int | None:
     """Публикация атомарна: смена входа/группы во время загрузки её отменяет."""
+    # Большую лекцию нормализуем до BEGIN IMMEDIATE. Право на запись
+    # проверяем уже под блокировкой, как и при обычной загрузке.
+    digest = await asyncio.to_thread(text_hash, text) if text else None
     async with connect() as db:
         await db.execute("BEGIN IMMEDIATE")
         await db.execute("CREATE TABLE IF NOT EXISTS files_skipped (source TEXT PRIMARY KEY)")
@@ -107,8 +113,8 @@ async def save_file(user_id: int, group_id: int, generation: str, *, course_id: 
         if not cur.rowcount:
             return None
         if text:
-            await db.execute("INSERT INTO file_text (file_id, content, char_count, extracted_at, text_hash) "
-                             "VALUES (?, ?, ?, datetime('now'), ?)",
-                             (cur.lastrowid, text, len(text), text_hash(text)))
+            await db.execute("INSERT INTO file_text (file_id, content, char_count, extracted_at, text_hash, pdf_lengths) "
+                             "VALUES (?, ?, ?, datetime('now'), ?, ?)",
+                             (cur.lastrowid, text, len(text), digest, pdf_lengths))
         await db.commit()
         return cur.lastrowid

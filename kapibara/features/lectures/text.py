@@ -11,12 +11,12 @@ Telegram file_id (bot.get_file + bot.download_file) и парсит в обыч�
 в контексте лекций для решалки).
 """
 
-import sqlite3
 import asyncio
+import sqlite3
 import logging
 
 # сам разбор файлов — в lectures/extract (его зовут и поиск по смыслу, и файлы СДО)
-from kapibara.features.lectures.extract import SUPPORTED_EXTENSIONS, extract_text  # noqa: F401
+from kapibara.features.lectures.extract import SUPPORTED_EXTENSIONS, extract_text, read_document  # noqa: F401
 from kapibara.core.errors import EXTERNAL, aside
 
 logger = logging.getLogger(__name__)
@@ -43,16 +43,13 @@ async def extract_and_save(bot, db_file_id: int, tg_file_id: str, file_name: str
         logger.warning(f"Не смог скачать файл для извлечения текста (file_id={db_file_id}): {e}")
         return False
 
-    # В отдельном потоке: pypdf/python-docx/python-pptx — синхронный CPU-код,
-    # и разбор большой лекции прямо в event loop на несколько секунд
-    # замораживал весь бот (все остальные пользователи ждали ответа).
-    text = await asyncio.to_thread(extract_text, data, file_name)
-    if not text.strip():
+    doc = await read_document(data, file_name)
+    if not doc.text.strip():
         return False
 
     from database import save_file_text
     try:
-        await save_file_text(db_file_id, text)
+        await save_file_text(db_file_id, doc.text, pdf_lengths=doc.pdf_lengths)
     except sqlite3.Error as e:
         # Тот же контракт, что и выше: сбой не должен ронять аплоад/синк
         # (в /syncfiles исключение отсюда обрывало импорт всех оставшихся файлов).
@@ -62,5 +59,5 @@ async def extract_and_save(bot, db_file_id: int, tg_file_id: str, file_name: str
     # рукой (векторы досчитает фоновый проход, semantic_index.index_pending)
     with aside(logger, f"индекс поиска: файл {db_file_id}", level=logging.INFO):
         from kapibara.features.ai import semantic_index
-        await semantic_index.index_file(db_file_id, data, file_name, text)
+        await semantic_index.index_file(db_file_id, data, file_name, doc.text, pdf_pages=await asyncio.to_thread(doc.pages))
     return True

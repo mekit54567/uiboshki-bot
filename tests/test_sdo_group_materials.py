@@ -161,6 +161,19 @@ async def test_connect_imports_a_hundred_group_materials_in_batches(db, monkeypa
     await groups.enter(101)
     assert len(await db.get_files()) == 100
 
+    # Некорректная кодировка одного нового ресурса не останавливает всю
+    # группу. Следующий загружается, повреждённый повторно сразу не берём.
+    monkeypatch.setattr(materials, "_retry_at", {})
+    extra = [files.SdoFile(COURSE, "Алгоритмы", "Ещё", "other", f"sdo:{mid}",
+                           f"/mod/resource/view.php?id={mid}&redirect=1") for mid in (202, 203)]
+    monkeypatch.setattr(materials, "_course_files", AsyncMock(return_value=(
+        files.SdoCourse(COURSE, course["name"], "Алгоритмы", extra), {202, 203})))
+    save = AsyncMock(side_effect=[UnicodeEncodeError("utf-8", "\ud800", 0, 1, "test"), True])
+    monkeypatch.setattr(materials, "_save", save)
+    assert await materials.sync_user(101, import_files=True) == 1
+    assert save.await_count == 2 and save.await_args_list[1].args[1].source == "sdo:203"
+    assert list(materials._retry_at) == [f"sdo:group:{GROUP}:{COURSE}:sdo:202"]
+
 
 @pytest.mark.asyncio
 async def test_group_matching_and_signed_links_are_rechecked(db, monkeypatch):

@@ -640,6 +640,9 @@ async def init_db():
         # Отпечаток текста лекции (этап 1 (в)): та же лекция у другой группы —
         # готовый конспект без ИИ. Старым строкам — посчитать один раз.
         await _add_column(db, "file_text", "text_hash TEXT")
+        # Длины страниц PDF рядом с текстом. Старые строки без разметки
+        # остаются пригодны для поиска и прежнего способа индексации.
+        await _add_column(db, "file_text", "pdf_lengths TEXT")
         rows = await (await db.execute("SELECT file_id, content FROM file_text WHERE text_hash IS NULL")).fetchall()
         if rows:
             from database.files import text_hash
