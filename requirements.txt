@@ -19,5 +19,5 @@ cryptography==41.0.7
 Pillow>=10.0
 sqlite-vec==0.1.9
 numpy>=1.26
-tokenizers>=0.19
+tokenizers==0.23.3  # Encoder использует no_padding, enable_truncation и encode_batch из API 0.x
 pypdfium2==5.13.0
