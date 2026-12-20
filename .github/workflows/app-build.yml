@@ -93,6 +93,14 @@ jobs:
           NAME=()
           if [ -n "$VERSION" ]; then NAME=(--build-name="$VERSION"); fi
           flutter build apk --release --build-number=${{ github.run_number }} "${NAME[@]}"
+          # RuStore Push 7.2.0 использует WorkManager 2.7.1. Room вызывает этот
+          # конструктор через reflection, поэтому проверяем его после R8.
+          if [ -n "$RUSTORE_PROJECT_ID" ]; then
+            APK=build/app/outputs/flutter-apk/app-release.apk
+            "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" dex code \
+              --class androidx.work.impl.WorkDatabase_Impl --method '<init>()V' "$APK" \
+              | grep -Fx '.method public constructor <init>()V'
+          fi
           flutter build appbundle --release --build-number=${{ github.run_number }} "${NAME[@]}"
           mv build/app/outputs/flutter-apk/app-release.apk kapibara-${{ github.run_number }}.apk
           mv build/app/outputs/bundle/release/app-release.aab kapibara-${{ github.run_number }}.aab
