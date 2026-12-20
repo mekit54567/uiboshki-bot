@@ -138,14 +138,39 @@ async def test_root_in_plain_browser_goes_to_site(db, monkeypatch):
         await bot.stop_webapp(server, task)
 
 
-def _pwa(url: str, token: str, standalone: bool = False) -> tuple[bool, bool, list]:
-    """/app вне Telegram: (экран «Войти» открыт, главная загрузилась, ошибки JS).
-    standalone — как с экрана «Домой» на iPhone; тогда вместо главной — отступ шапки сверху."""
+async def _pwa_user(db, monkeypatch) -> str:
+    """Знакомый пользователь с выбранной группой. Внешние источники в тесте не нужны."""
+    from database.privacy import give_consent
+    from database.sessions import create_session
+    from kapibara.core import config
+    from kapibara.features.privacy import privacy
+    from kapibara.features.schedule import parser
+    from kapibara.features.weather import forecast
+
+    async def no_weather(*args, **kwargs):
+        return ""
+
+    async def offline(*args, **kwargs):
+        raise RuntimeError("МИРЭА не отвечает")
+
+    monkeypatch.setattr(parser, "fetch_schedule_raw", offline)
+    monkeypatch.setattr(forecast, "get_weather_for_morning", no_weather)
+    await db.upsert_user(222, "", "Alice")
+    await db.set_user_group(222, config.HOME_GROUP_ID)
+    await give_consent(222, "pd", privacy.VERSION, "app")
+    return await create_session(222, "test")
+
+
+def _pwa(url: str, token: str, standalone: bool = False) -> tuple[bool, bool | float, list]:
+    """Дождаться фактического экрана /app. На iPhone измерить начало шапки «Сегодня»."""
     import json
     errors = []
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROMIUM)
-        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page = browser.new_page(
+            viewport={"width": 390, "height": 844}, is_mobile=True,
+            user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile",
+        )
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.route("https://telegram.org/**", lambda route: route.abort())
         page.add_init_script(TG_STUB % json.dumps(""))
@@ -153,14 +178,26 @@ def _pwa(url: str, token: str, standalone: bool = False) -> tuple[bool, bool, li
             page.add_init_script(f"localStorage.setItem('uib_token', {json.dumps(token)})")
         if standalone:
             page.add_init_script("Object.defineProperty(navigator, 'standalone', { get: () => true })")
+            # Передаём вырез браузеру. Если в CSS пропадёт env(safe-area-inset-top), проверка упадёт.
+            page.context.new_cdp_session(page).send(
+                "Emulation.setSafeAreaInsetsOverride", {"insets": {"top": 44, "bottom": 34}},
+            )
         page.goto(url)
-        page.wait_for_timeout(800)
-        login = page.evaluate("document.getElementById('login').classList.contains('open')")
-        home = page.evaluate("document.getElementById('greeting') ? document.getElementById('greeting').textContent : ''")
+        login = page.get_by_role("button", name="Войти через Telegram")
+        home = page.locator(".td-top")
+        (home if token else login).wait_for(timeout=10000)
+        if token:
+            assert page.evaluate("localStorage.getItem('uib_token') === null")
+            assert page.evaluate("JSON.parse(localStorage.getItem('flutter.uib_token'))") == token
         if standalone:
-            home = page.evaluate("parseFloat(getComputedStyle(document.querySelector('header.top')).paddingTop)")
+            assert page.locator("html.ios-home").count() == 1
+        visible = login.is_visible()
+        content = home.locator(".td-chip").first
+        if token:
+            content.wait_for(timeout=5000)
+        result = content.evaluate("e => e.getBoundingClientRect().top") if standalone else content.is_visible()
         browser.close()
-    return login, (home if standalone else bool(home)), errors
+    return visible, result, errors
 
 
 @pytest.mark.asyncio
@@ -168,10 +205,8 @@ async def test_pwa_login_screen_and_token(db, monkeypatch):
     """Этап 2: /app вне Telegram — без входа «Войти через Telegram», с токеном — приложение."""
     import bot
     import webapp.deps as deps
-    from database.sessions import create_session
     monkeypatch.setattr(deps, "BOT_TOKEN", BOT_TOKEN)
-    await db.upsert_user(222, "", "Alice")
-    token = await create_session(222, "test")
+    token = await _pwa_user(db, monkeypatch)
     port = _free_port()
     server, task = bot.start_webapp(port)
     try:
@@ -181,8 +216,8 @@ async def test_pwa_login_screen_and_token(db, monkeypatch):
             await asyncio.sleep(0.1)
         login, _, errors = await asyncio.to_thread(_pwa, f"http://127.0.0.1:{port}/app", "")
         assert login and not errors, errors
-        login, _, errors = await asyncio.to_thread(_pwa, f"http://127.0.0.1:{port}/app", token)
-        assert not login and not errors, errors
+        login, home, errors = await asyncio.to_thread(_pwa, f"http://127.0.0.1:{port}/app", token)
+        assert not login and home and not errors, errors
     finally:
         await bot.stop_webapp(server, task)
 
@@ -190,13 +225,11 @@ async def test_pwa_login_screen_and_token(db, monkeypatch):
 @pytest.mark.asyncio
 async def test_pwa_home_screen_header_below_clock(db, monkeypatch):
     """Баг (скрин владельца, iPhone 16 Pro): PWA с экрана «Домой» — шапка под часами.
-    В режиме standalone шапка отступает как в полном экране Telegram (не меньше 44 + 8)."""
+    В режиме standalone учитываются и вырез (44 px), и собственный отступ шапки."""
     import bot
     import webapp.deps as deps
-    from database.sessions import create_session
     monkeypatch.setattr(deps, "BOT_TOKEN", BOT_TOKEN)
-    await db.upsert_user(222, "", "Alice")
-    token = await create_session(222, "test")
+    token = await _pwa_user(db, monkeypatch)
     port = _free_port()
     server, task = bot.start_webapp(port)
     try:
@@ -275,11 +308,11 @@ async def test_site_narrow_layout(db, monkeypatch):
             if server.started:
                 break
             await asyncio.sleep(0.1)
-        for width in (320, 375, 700):
+        for width in (320, 375, 430, 681, 700, 901):
             res = await asyncio.to_thread(_site_layout, f"http://127.0.0.1:{port}", width)
             assert res["scroll"] <= res["inner"], (width, res)
             assert not res["expandUnderPhone"], width
-            if width < 700:
+            if width <= 680:
                 assert all(n == 1 for _, n in res["words"]), (width, res["words"])
     finally:
         await bot.stop_webapp(server, task)
@@ -440,21 +473,20 @@ def _token_in_url(url: str, token: str, pending: bool) -> bool:
             page.add_init_script("if (!sessionStorage.getItem('x')) { sessionStorage.setItem('x', 1);"
                                  " localStorage.setItem('uib_oauth_at', String(Date.now())); }")
         page.goto(f"{url}#token={token}")
-        page.wait_for_timeout(600)
-        saved = page.evaluate("localStorage.getItem('uib_token')") == token
-        clean = "#token" not in page.url
+        page.wait_for_function("!location.hash.includes('token=')", timeout=5000)
+        assert page.evaluate("['uib_oauth_at', 'flutter.uib_oauth_at', 'uib_token'].every(k => !localStorage.getItem(k))")
+        saved = page.evaluate("JSON.parse(localStorage.getItem('flutter.uib_token'))")
+        assert saved == (token if pending else None)
         browser.close()
-    return saved and clean
+    return saved == token
 
 
 @pytest.mark.asyncio
 async def test_foreign_token_link_is_ignored(db, monkeypatch):
     import bot
     import webapp.deps as deps
-    from database.sessions import create_session
     monkeypatch.setattr(deps, "BOT_TOKEN", BOT_TOKEN)
-    await db.upsert_user(222, "", "Alice")
-    token = await create_session(222, "test")
+    token = await _pwa_user(db, monkeypatch)
     port = _free_port()
     server, task = bot.start_webapp(port)
     try:
@@ -473,46 +505,56 @@ async def test_foreign_token_link_is_ignored(db, monkeypatch):
 #    пропадала после любого тумблера (лист перерисовывается целиком) ──
 PUSH_STUB = """
 const reg = { pushManager: { getSubscription: async () => null } };
-Object.defineProperty(navigator, 'serviceWorker', { value: { ready: Promise.resolve(reg), register: async () => reg } });
+Object.defineProperty(navigator, 'serviceWorker', { value: { ready: Promise.resolve(reg), register: async () => reg,
+    getRegistration: async () => reg } });
 window.PushManager = function () {};
 window.Notification = { permission: 'default' };
 """
 
 
-def _push_row(url: str, token: str) -> list:
-    """Лист «Уведомления» в PWA: что идёт по порядку до и после тумблера (id или класс)."""
+def _push_row(url: str, token: str) -> None:
+    """Строка веб-пушей ровно одна, под заголовком и до общей настройки, даже после перерисовки."""
     import json
-    order = []
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROMIUM)
         page = browser.new_page(viewport={"width": 390, "height": 844})
         page.route("https://telegram.org/**", lambda route: route.abort())
         page.add_init_script(TG_STUB % json.dumps(""))
-        page.add_init_script(f"localStorage.setItem('uib_token', {json.dumps(token)})")
-        page.add_init_script(PUSH_STUB)        # без https service worker не ставится
+        page.add_init_script(f"localStorage.setItem('uib_token', {json.dumps(token)});"
+                             "localStorage.setItem('flutter.uib_toured', 'true');"
+                             "localStorage.setItem('flutter.uib_fresh_moved', 'true');")
+        page.add_init_script(PUSH_STUB)
         page.goto(url)
-        page.wait_for_timeout(800)
-        kids = """() => [...document.getElementById('notify-body').children].slice(0, 3)
-                  .map(e => e.id || e.className)"""
+        page.wait_for_selector(".td-top", timeout=10000)
         page.evaluate("openNotify()")
-        page.wait_for_selector("#push-row")
-        order.append(page.evaluate(kids))
-        page.evaluate("toggleNotifyMaster()")
-        page.wait_for_timeout(600)
-        order.append(page.evaluate(kids))
-        order.append(page.evaluate("document.querySelectorAll('#push-row').length"))
+        push = page.locator('[role="switch"][data-k="push"]')
+        master = page.locator('[role="switch"][data-k="subscribed"]')
+        heading = page.locator(".ttl").filter(has_text="Уведомления")
+        push.wait_for(timeout=8000)
+
+        def ordered():
+            assert push.count() == 1 and push.is_visible()
+            title_end = heading.evaluate("e => e.getBoundingClientRect().bottom", timeout=5000)
+            top, bottom = push.evaluate("e => [e.getBoundingClientRect().top, e.getBoundingClientRect().bottom]")
+            assert title_end <= top < bottom <= master.evaluate("e => e.getBoundingClientRect().top")
+
+        ordered()
+        old = master.get_attribute("aria-checked")
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/v1/notify")) as saved:
+            master.click()
+        assert saved.value.ok
+        assert saved.value.json()["subscribed"] == (old == "false")
+        page.wait_for_selector(f'[data-k="subscribed"][aria-checked="{str(old == "false").lower()}"]')
+        ordered()
         browser.close()
-    return order
 
 
 @pytest.mark.asyncio
 async def test_pwa_push_row_under_header(db, monkeypatch):
     import bot
     import webapp.deps as deps
-    from database.sessions import create_session
     monkeypatch.setattr(deps, "BOT_TOKEN", BOT_TOKEN)
-    await db.upsert_user(222, "", "Alice")
-    token = await create_session(222, "test")
+    token = await _pwa_user(db, monkeypatch)
     port = _free_port()
     server, task = bot.start_webapp(port)
     try:
@@ -520,10 +562,7 @@ async def test_pwa_push_row_under_header(db, monkeypatch):
             if server.started:
                 break
             await asyncio.sleep(0.1)
-        before, after, count = await asyncio.to_thread(_push_row, f"http://127.0.0.1:{port}/app", token)
-        assert before[:2] == ["sec-hero", "push-row"], before
-        assert after[:2] == ["sec-hero", "push-row"], after
-        assert count == 1
+        await asyncio.to_thread(_push_row, f"http://127.0.0.1:{port}/app", token)
     finally:
         await bot.stop_webapp(server, task)
 
