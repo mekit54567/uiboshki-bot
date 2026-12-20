@@ -321,10 +321,9 @@ async def _solve(history: list, subject: str, context: str, lectures: str,
                  attachment: ChatAttachment | None) -> dict:
     """Вопрос (и вложение — фото решает Gemini по картинке, у документа текст
     уходит в сообщение) → {"content", "reasoning"} от модели."""
-    import asyncio
     import base64
     from kapibara.features.ai.solver import solve_image
-    from kapibara.features.lectures.text import SUPPORTED_EXTENSIONS, extract_text
+    from kapibara.features.lectures.extract import SUPPORTED_EXTENSIONS, read_document
     if not attachment:
         return await _chat_with_fallback(history, subject, context, lectures)
     try:
@@ -346,7 +345,7 @@ async def _solve(history: list, subject: str, context: str, lectures: str,
         return {"content": content, "reasoning": ""}
     if not name.lower().endswith(SUPPORTED_EXTENSIONS):
         raise HTTPException(status_code=415, detail="умею читать PDF, DOCX, PPTX и TXT, а ещё фото")
-    text = (await asyncio.to_thread(extract_text, raw, name)).strip()
+    text = (await read_document(raw, name)).text.strip()
     if not text:
         raise HTTPException(status_code=422, detail="не смог достать текст из файла (скан без текстового слоя?)")
     note = "\n\n(файл обрезан — слишком длинный)" if len(text) > DOC_TEXT_LIMIT else ""

@@ -296,10 +296,13 @@ async def check_lesson_reminders(bot: Bot):
             """Есть ли у группы пары в ближайшие часы (иначе её людей не трогаем)."""
             if gid not in upcoming_of:
                 raw, _ = await raw_of(gid)
+                # При нескольких группах календари вытесняют друг друга
+                # из кэша. Не держим цикл бота на полном разборе всех групп.
                 with no_filter():
-                    upcoming_of[gid] = raw is not None and any(
+                    events = await asyncio.to_thread(parse_events_for_date, raw, today) if raw is not None else []
+                    upcoming_of[gid] = any(
                         e["time_start"] and 0 <= (e["time_start"] - now).total_seconds() <= horizon
-                        for e in parse_events_for_date(raw, today))
+                        for e in events)
             return upcoming_of[gid]
 
         if not await upcoming_for(None) and not await _any_other_group():
@@ -322,7 +325,7 @@ async def check_lesson_reminders(bot: Bot):
             if key_h not in by_hide:
                 token = HIDE.set(hide)
                 try:
-                    by_hide[key_h] = parse_events_for_date(raw, today)
+                    by_hide[key_h] = await asyncio.to_thread(parse_events_for_date, raw, today)
                 finally:
                     HIDE.reset(token)
 

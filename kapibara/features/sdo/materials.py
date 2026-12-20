@@ -144,18 +144,19 @@ async def _download(client: httpx.AsyncClient, material: files.SdoFile) -> tuple
 
 async def _save(client: httpx.AsyncClient, material: files.SdoFile, user_id: int, group_id: int,
                 generation: str, source: str, deadline: float) -> bool:
-    from kapibara.features.lectures.extract import extract_text
+    from kapibara.features.lectures.extract import read_document
 
     async with asyncio.timeout_at(deadline):
         data, name = await _download(client, material)
-    text = await asyncio.to_thread(extract_text, data, name)
+        doc = await read_document(data, name, retry_busy=True)
     ref = await storage.save(data)
     saved = None
     try:
         saved = await db.save_file(user_id, group_id, generation, course_id=material.course_id,
                                    source=source, title=material.title,
                                    subject=material.subject, ref=ref, name=name, category=material.category,
-                                   text=text.strip())
+                                   text=doc.text if doc.pdf_lengths else doc.text.strip(),
+                                   pdf_lengths=doc.pdf_lengths)
     finally:
         if saved is None:
             await storage.remove(ref)
@@ -261,7 +262,8 @@ async def sync_user(user_id: int, *, import_files: bool = False, deadline: float
                     if await _save(client, material, user_id, group_id, generation, source, deadline):
                         known.add(source)
                         count += 1
-                except (files.NotAFile, files.TooBig, httpx.HTTPError, storage.TooBig, TimeoutError) as exc:
+                except (files.NotAFile, files.TooBig, httpx.HTTPError, storage.TooBig,
+                        TimeoutError, UnicodeEncodeError) as exc:
                     if len(_retry_at) >= 2048:
                         _retry_at.pop(next(iter(_retry_at)))
                     _retry_at[source] = time.monotonic() + 1800

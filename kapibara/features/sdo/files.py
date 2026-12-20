@@ -420,7 +420,7 @@ async def import_files(bot, chat_id: int, client: httpx.AsyncClient, files: list
     from aiogram.types import BufferedInputFile
 
     from database import add_file, get_file_sources, save_file_text
-    from kapibara.features.lectures.extract import extract_text
+    from kapibara.features.lectures.extract import read_document
 
     known = await get_file_sources()
     todo = [f for f in files if f.source not in known]
@@ -439,9 +439,9 @@ async def import_files(bot, chat_id: int, client: httpx.AsyncClient, files: list
                 continue
             fid = await add_file(f.title, f.subject, tg_file_id, name, 0, category=f.category, source=f.source)
             stats["added"] += 1
-            text = await asyncio.to_thread(extract_text, data, name)
-            if text.strip():
-                await save_file_text(fid, text)
+            doc = await read_document(data, name)
+            if doc.text.strip():
+                await save_file_text(fid, doc.text, pdf_lengths=doc.pdf_lengths)
                 stats["with_text"] += 1
             await asyncio.sleep(SEND_PAUSE)
         except SdoSessionExpired:

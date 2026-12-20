@@ -34,6 +34,8 @@ import aiosqlite
 from aiogram.exceptions import TelegramAPIError
 
 from kapibara.core.errors import NETWORK, aside
+from kapibara.features.lectures import pdf_text
+from kapibara.features.lectures.extract import Document
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +94,8 @@ def pages_of(data: bytes, file_name: str) -> tuple[str, list[str]]:
     name = (file_name or "").lower()
     with aside(logger, f"страницы {file_name}", level=logging.INFO):
         if name.endswith(".pdf"):
-            from pypdf import PdfReader
-            return KINDS[".pdf"], [(p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages]
+            pages = pdf_text.pages_of(data)
+            return (KINDS[".pdf"], pages) if pages else ("", [])
         if name.endswith(".pptx"):
             from pptx import Presentation
             slides = []
@@ -278,13 +280,29 @@ async def _replace_chunks(db, file_id: int, kind: str, chunks: list[tuple[int, i
                      (file_id, mode))
 
 
-async def index_file(file_id: int, data: bytes | None = None, file_name: str = "", text: str = "") -> int:
+async def _saved_pages(file_id: int) -> list[str]:
+    """Берём один файл, не держим соединение во время нарезки или загрузки."""
+    from database._conn import connect
+
+    async with connect() as db:
+        row = await (await db.execute(
+            "SELECT content, pdf_lengths FROM file_text WHERE file_id=? AND pdf_lengths IS NOT NULL",
+            (file_id,))).fetchone()
+    return await asyncio.to_thread(Document(*row).pages) if row else []
+
+
+async def index_file(file_id: int, data: bytes | None = None, file_name: str = "", text: str = "", *,
+                     pdf_pages: list[str] | None = None) -> int:
     """Нарезать файл в индекс (векторы — потом, фоном). data — байты файла:
     тогда с номерами страниц и слайдов; без них — части сохранённого текста.
     → сколько кусков."""
     kind: str = ""
     pages: list[str] = []
-    if data:
+    if pdf_pages:
+        kind, pages = KINDS[".pdf"], pdf_pages
+    elif data and file_name.lower().endswith(".pdf"):
+        kind, pages = KINDS[".pdf"], await pdf_text.read(data, retry_busy=True)
+    elif data:
         kind, pages = await asyncio.to_thread(pages_of, data, file_name)
     mode = "pages"
     if not any(p.strip() for p in pages):
@@ -293,8 +311,8 @@ async def index_file(file_id: int, data: bytes | None = None, file_name: str = "
             async with connect() as m:
                 row = await (await m.execute("SELECT content FROM file_text WHERE file_id=?", (file_id,))).fetchone()
             text = row[0] if row else ""
-        kind, pages, mode = "часть", text_parts(text), "text"
-    chunks = chunk_pages(pages)
+        kind, pages, mode = "часть", await asyncio.to_thread(text_parts, text), "text"
+    chunks = await asyncio.to_thread(chunk_pages, pages)
     async with open_index() as db:
         await _replace_chunks(db, file_id, kind, chunks, mode)
         await db.commit()
@@ -357,8 +375,8 @@ async def embed_pending(max_batches: int = 8, pause: float = 1.0, p: str | None 
 async def index_pending(bot, max_files: int = 40, max_batches: int = 8, *,
                         should_stop: Callable[[], bool] | None = None) -> dict:
     """Фоновый проход (scheduler): убрать куски удалённых файлов, нарезать
-    файлы с текстом, которых в индексе нет (PDF и PPTX — заново скачав, ради
-    страниц), и досчитать векторы. → статистика для /status."""
+    ещё не нарезанные файлы и досчитать векторы. Заново забираем только
+    презентации и PDF без сохранённой разметки. → статистика для /status."""
     from kapibara.features.lectures import pdf_page, storage
 
     if should_stop and should_stop():
@@ -381,7 +399,8 @@ async def index_pending(bot, max_files: int = 40, max_batches: int = 8, *,
             break
         new_files += 1
         data = None
-        if name.lower().endswith(tuple(KINDS)):
+        pages = await _saved_pages(fid) if name.lower().endswith(".pdf") else []
+        if not pages and name.lower().endswith(tuple(KINDS)):
             try:
                 if storage.is_local(ref):
                     data = await storage.read(ref, limit=pdf_page.MAX_SOURCE)
@@ -391,7 +410,7 @@ async def index_pending(bot, max_files: int = 40, max_batches: int = 8, *,
             except (TelegramAPIError, *NETWORK, OSError, storage.TooBig) as e:   # по сохранённому тексту
                 logger.info(f"индекс: файл {fid} не скачался ({type(e).__name__}) — без страниц")
         with aside(logger, f"индекс: файл {fid}"):
-            await index_file(fid, data, name)
+            await index_file(fid, data, name, pdf_pages=pages)
     embedded = await embed_pending(max_batches, reserved_cpu=True, should_stop=should_stop)
     from kapibara.features.ai import embedder
     if precompute := embedder.precompute():
