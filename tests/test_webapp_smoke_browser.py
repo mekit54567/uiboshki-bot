@@ -147,14 +147,15 @@ async def _pwa_user(db, monkeypatch) -> str:
     from kapibara.features.schedule import parser
     from kapibara.features.weather import forecast
 
-    async def no_weather(*args, **kwargs):
-        return ""
+    async def fixed_weather(*args, **kwargs):
+        # В пустой тестовой базе нет названия группы. Шапка всегда содержит прогноз с нашего API.
+        return "+18°C, ясно"
 
     async def offline(*args, **kwargs):
         raise RuntimeError("МИРЭА не отвечает")
 
     monkeypatch.setattr(parser, "fetch_schedule_raw", offline)
-    monkeypatch.setattr(forecast, "get_weather_for_morning", no_weather)
+    monkeypatch.setattr(forecast, "get_weather_for_morning", fixed_weather)
     await db.upsert_user(222, "", "Alice")
     await db.set_user_group(222, config.HOME_GROUP_ID)
     await give_consent(222, "pd", privacy.VERSION, "app")
@@ -192,7 +193,7 @@ def _pwa(url: str, token: str, standalone: bool = False) -> tuple[bool, bool | f
         if standalone:
             assert page.locator("html.ios-home").count() == 1
         visible = login.is_visible()
-        content = home.locator(".td-chip").first
+        content = home.locator('[data-act="wx"]').filter(has_text="+18")
         if token:
             content.wait_for(timeout=5000)
         result = content.evaluate("e => e.getBoundingClientRect().top") if standalone else content.is_visible()
