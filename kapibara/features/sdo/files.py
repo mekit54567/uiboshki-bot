@@ -414,25 +414,6 @@ async def _download(client: httpx.AsyncClient, f: SdoFile) -> tuple[bytes, str]:
         return data, f.file_name or _file_name_from(resp)
 
 
-async def home_import(operator: int) -> tuple[str, HomeImport | None]:
-    """Привязать пробный прогон к входу, не сохраняя куку в списке выгрузки."""
-    from database import get_sdo_session
-    from kapibara.features.sdo import accounts, parser
-
-    cookie, via = await parser.home_cookie()
-    if not cookie:
-        return "", None
-    if via is None:
-        generation = accounts._fingerprint(cookie)
-    else:
-        session = await get_sdo_session(via)
-        if not session or not session["link_generation"] or accounts.decrypt(session["cookie_enc"]) != cookie:
-            return cookie, None
-        generation = session["link_generation"]
-    context = HomeImport(operator, via, generation)
-    return cookie, context if await context.active() else None
-
-
 async def import_files(bot, chat_id: int, client: httpx.AsyncClient, files: list[SdoFile],
                        progress=None, *, context: HomeImport) -> dict:
     """Выгружает файлы, которых ещё нет в боте (по source). progress(done,

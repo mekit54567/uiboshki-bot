@@ -88,6 +88,25 @@ def _sdo_report(courses, known: set[str], current: dict | None = None) -> tuple[
     return chunks + [cur], new
 
 
+async def _home_import(operator: int) -> tuple[str, HomeImport | None]:
+    """Привязать пробный прогон к входу, не сохраняя куку в списке выгрузки."""
+    from database import get_sdo_session
+    from kapibara.features.sdo import accounts, parser
+
+    cookie, via = await parser.home_cookie()
+    if not cookie:
+        return "", None
+    if via is None:
+        generation = accounts._fingerprint(cookie)
+    else:
+        session = await get_sdo_session(via)
+        if not session or not session["link_generation"] or accounts.decrypt(session["cookie_enc"]) != cookie:
+            return cookie, None
+        generation = session["link_generation"]
+    context = HomeImport(operator, via, generation)
+    return cookie, context if await context.active() else None
+
+
 @router.message(Command("sdofiles"))
 async def cmd_sdo_files(message: Message):
     if not is_starosta(sender(message).id):
@@ -100,7 +119,7 @@ async def cmd_sdo_files(message: Message):
     uid = sender(message).id
     _sdo_scans.pop(uid, None)
     _sdo_moves.pop(uid, None)
-    cookie, context = await sdo_files.home_import(uid)
+    cookie, context = await _home_import(uid)
     if not cookie:
         await message.answer("⚠️ Кука СДО не задана (SDO_SESSION_COOKIE в переменных хостинга) — см. /syncsdo.")
         return
@@ -151,8 +170,7 @@ async def sdo_files_move(callback: CallbackQuery):
         await callback.answer("Список устарел — запусти /sdofiles ещё раз", show_alert=True)
         return
     context, moves = preview
-    from kapibara.features.sdo.files import home_import
-    if (await home_import(callback.from_user.id))[1] != context:
+    if (await _home_import(callback.from_user.id))[1] != context:
         await callback.answer(_STALE, show_alert=True)
         return
     from database import set_files_subject
@@ -201,7 +219,7 @@ async def _sdo_import(bot: Bot, chat_id: int, status: Message, files: list, cont
                 await status.edit_text(f"📥 Выгружаю файлы из СДО… {done} из {total}")
 
     try:
-        cookie, current = await sdo_files.home_import(context.operator)
+        cookie, current = await _home_import(context.operator)
         if current != context:
             await status.edit_text(_STALE)
             return
@@ -210,7 +228,8 @@ async def _sdo_import(bot: Bot, chat_id: int, status: Message, files: list, cont
     except (*EXTERNAL, sqlite3.Error, OSError) as e:     # по файлу сбои считает import_files; тут — общее
         await bot.send_message(chat_id, f"❌ Выгрузка прервалась: {esc(str(e) or type(e).__name__)}", parse_mode="HTML")
         return
-    lines = [f"✅ <b>Из СДО добавлено: {st['added']}</b>"]
+    mark = "⚠️" if st.get("stale") else "✅"
+    lines = [f"{mark} <b>Из СДО добавлено: {st['added']}</b>"]
     if st["with_text"]:
         lines.append(f"📖 ИИ прочитал: {st['with_text']} — отвечает по ним в чате и /solve_lectures")
     if st["skipped"]:

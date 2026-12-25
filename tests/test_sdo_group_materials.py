@@ -66,6 +66,47 @@ async def test_stale_download_is_discarded_before_publication(db, monkeypatch, t
     assert not list((tmp_path / storage.DIRECTORY).iterdir())
 
 
+async def test_file_list_and_telegram_button_follow_group_change(db, monkeypatch):
+    from aiogram import Bot, Dispatcher
+    from aiogram.types import CallbackQuery, Chat, Message, Update, User
+    from handlers import files as file_handlers, start
+    from kapibara.bot.middleware import GroupContextMiddleware
+    from tests.test_solver_render import RecordingSession
+
+    monkeypatch.setattr(config, "HOME_GROUP_ID", GROUP)
+    monkeypatch.setattr(deps, "BOT_TOKEN", BOT_TOKEN)
+    monkeypatch.setattr(deps, "tg_bot", lambda: None)
+    await _student(db, 101, connected=True)
+    await _student(db, 102)
+    generation = (await db.get_sdo_session(101))["link_generation"]
+    await sdo_materials.grant_course_proof(101, GROUP, generation, COURSE)
+    fid = await sdo_materials.save_file(101, GROUP, generation, course_id=COURSE,
+                                        source=f"sdo:group:{GROUP}:{COURSE}:sdo:511", title="Лекция",
+                                        subject="Курс", ref="local:test", name="file.pdf", category="lecture", text="")
+    assert fid
+    send = AsyncMock()
+    monkeypatch.setattr(start, "send_stored_file", send)
+    client = TestClient(server.app)
+    headers = {"X-Telegram-Init-Data": _make_init_data(user={"id": 102, "first_name": "Test"})}
+    bot = Bot(token=BOT_TOKEN, session=RecordingSession())
+    dp = Dispatcher()
+    dp.update.outer_middleware(GroupContextMiddleware())
+    dp.include_router(file_handlers.router)
+    user = User(id=102, is_bot=False, first_name="Тест")
+    message = Message(message_id=1, date=0, chat=Chat(id=102, type="private"), text="Файл")
+    try:
+        for index, group in enumerate((GROUP, OTHER_GROUP)):
+            await groups.set_user_group(102, group)
+            items = client.get("/api/v1/files", headers=headers).json()["items"]
+            assert [item["id"] for item in items] == ([fid] if group == GROUP else [])
+            button = CallbackQuery(id=str(index), from_user=user, chat_instance="c",
+                                   data=f"fget:{fid}", message=message)
+            await dp.feed_update(bot, Update(update_id=index + 1, callback_query=button))
+            send.assert_awaited_once()  # в другой группе старая кнопка ничего не отправила
+    finally:
+        file_handlers.router._parent_router = None
+
+
 async def test_existing_sdo_connection_imports_visible_course_files_for_the_group(db, monkeypatch):
     monkeypatch.setenv("SDO_GROUP_MATERIALS", "1")
     monkeypatch.delenv("SDO_GROUP_MATERIAL_SOURCES", raising=False)
