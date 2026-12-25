@@ -57,7 +57,8 @@ def test_claude_guide_requires_opt_in_and_public_client(override):
     assert not ai_connect._claude_manual_ready(cfg | override)
 
 
-async def test_claude_manual_connection_survives_hiding_guide_until_revoked(db, monkeypatch):
+@pytest.mark.parametrize("method", [None, "none", "client_secret_basic", "client_secret_post"])
+async def test_claude_manual_or_registered_client_keeps_read_access_until_revoked(db, monkeypatch, method):
     cfg = {"manual": True, "redirects": [CLAUDE_CALLBACK], "listing": "https://example.test/listing"}
     monkeypatch.setenv("PERSONAL_AI_REVIEWERS", "222")
     monkeypatch.setattr(ai_connect.deps, "WEBAPP_URL", "https://fixture.example/app")
@@ -83,6 +84,15 @@ async def test_claude_manual_connection_survives_hiding_guide_until_revoked(db, 
         cfg["manual_ready"] = True
         data = overview()
         assert guide(data) is True and data["mcp_url"] == "https://fixture.example/mcp"
+        if method:
+            reg = c.post("/ai/register", json={
+                "client_name": "Claude", "redirect_uris": [CLAUDE_CALLBACK],
+                "token_endpoint_auth_method": method, "grant_types": ["authorization_code", "refresh_token"],
+            })
+            assert reg.status_code == 201
+            assert reg.json()["client_id"] == params["client_id"]
+            assert reg.json()["token_endpoint_auth_method"] == "none"
+            assert "client_secret" not in reg.json()
         assert c.get("/ai/authorize", params=params, follow_redirects=False).status_code == 307
         accepted = c.post("/api/v1/my-ai/consent", json={"params": params, "scopes": ["study.read"]}, headers=headers)
         dest = urlsplit(accepted.json()["redirect"])
@@ -99,6 +109,22 @@ async def test_claude_manual_connection_survives_hiding_guide_until_revoked(db, 
         assert c.delete("/api/v1/my-ai/claude", headers=headers).is_success
         assert rpc(c, tokens, "tools/call", {"name": "find_deadlines", "arguments": {}}).status_code == 401
         assert overview()["connections"] == []
+
+
+@pytest.mark.parametrize("override,redirects,method", [
+    ({}, [CLAUDE_CALLBACK + "/"], "client_secret_post"),
+    ({}, [CLAUDE_CALLBACK, CALLBACK], "client_secret_basic"),
+    ({"secret": "fixture-only"}, [CLAUDE_CALLBACK], "client_secret_basic"),
+    ({"secret": "fixture-only"}, [CLAUDE_CALLBACK], "none"),
+    ({}, [CLAUDE_CALLBACK], "private_key_jwt"),
+])
+def test_claude_dcr_never_adds_callbacks_or_exposes_confidential_clients(monkeypatch, override, redirects, method):
+    cfg = {"redirects": [CLAUDE_CALLBACK]} | override
+    monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({"claude": cfg}))
+    with TestClient(app) as c:
+        response = c.post("/ai/register", json={"redirect_uris": redirects, "token_endpoint_auth_method": method})
+        assert response.status_code == 400
+        assert "client_id" not in response.json() and "client_secret" not in response.json()
 
 
 async def test_chatgpt_discovers_issuer_and_uses_registered_stable_callback(db, monkeypatch):

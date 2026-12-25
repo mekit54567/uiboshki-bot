@@ -19,16 +19,17 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, create_model
 
-from database import ai_connections as store, ai_submission_pilot
+from database import ai_connections as store, ai_submission_pilot, ai_usage
 from database.groups import enter
 from kapibara.core import ratelimit
+from kapibara.core.errors import aside
 from kapibara.features.ai import submission_pilot as pilot
 from kapibara.features.groups.optional_subjects import apply_for
 from kapibara.features.lectures import pdf_page
 from kapibara.features.sdo.submit import MAX_BYTES
 from webapp import deps
 from webapp.routes import ai_pilot, deadlines, files, schedule, sdo
-from webapp.routes.ai_connect import check_access, clients, issuer
+from webapp.routes.ai_connect import check_access, clients, excluded_accounts, issuer
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -618,6 +619,9 @@ async def mcp(request: Request):
             if isinstance(data, VisualPage):
                 content.append({"type": "image", "mimeType": "image/jpeg", "data": data.jpeg})
             result = {"content": content}
+            with aside(logger, "счётчик успешных обращений MCP"):
+                if str(grant["user_id"]) not in excluded_accounts():
+                    await ai_usage.tool_success(grant)
         logger.info(
             "MCP client=%s tool=%s outcome=%s elapsed_ms=%d",
             grant["client"],

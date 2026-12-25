@@ -315,7 +315,7 @@ window.showMyAI = async function (root, api, params = null, focusClient = null) 
       const second = setupStep(steps, "Добавь Капибару",
         "Нажми Add → Custom → Web (или Add custom connector). Укажи имя «Капибара» и адрес MCP, затем продолжи с OAuth.");
       copyValue("Адрес MCP", claudeAddress, "Скопировать адрес", "Адрес скопирован.", second);
-      add("p", "В OAuth client выбери Use your own OAuth client, введи Client ID. Client Secret оставь пустым.", second);
+      add("p", "В OAuth client выбери Automatic registration (DCR). Если регистрация не проходит, выбери Use your own OAuth client и введи Client ID. Client Secret оставь пустым.", second);
       copyValue("Client ID", "claude", "Скопировать Client ID", "Client ID скопирован.", second);
       setupStep(steps, "Разреши доступ", "Нажми Add, затем Connect. В Капибаре выбери, что разрешить Claude.");
     }

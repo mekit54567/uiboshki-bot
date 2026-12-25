@@ -382,7 +382,8 @@ class _MyAiScreenState extends State<MyAiScreen> with WidgetsBindingObserver {
       Text(
         'Нажми Add → Custom → Web (или Add custom connector). '
         'Укажи имя «Капибара» и адрес MCP, затем продолжи с OAuth. '
-        'В OAuth client выбери Use your own OAuth client, введи Client ID. Client Secret оставь пустым.',
+        'В OAuth client выбери Automatic registration (DCR). Если регистрация не проходит, '
+        'выбери Use your own OAuth client и введи Client ID. Client Secret оставь пустым.',
         style: body,
       ),
       _setupValue(

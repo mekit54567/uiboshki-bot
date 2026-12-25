@@ -87,6 +87,28 @@ void main() {
     expect(find.descendant(of: find.byKey(const Key('chat:subject')), matching: find.text('Все предметы')), findsOne);
   });
 
+  testWidgets('подсказка про личный ИИ закрывается и не остаётся в переписке', (t) async {
+    phone(t);
+    final fx = _fx();
+    fx['POST /api/chat'] = {'content': 'Учебный ответ', 'agent_hint': true};
+    fx['POST /api/my-ai/hint'] = {'ok': true};
+    await t.pumpWidget(_wrap(ChatScreen(api: fakeApi(overrides: fx))));
+    await settle(t);
+    expect(find.text('Как подключить'), findsNothing);
+    await t.enterText(find.byType(TextField), 'Какие есть задания?');
+    await t.tap(find.byTooltip('Отправить'));
+    await settle(t);
+    expect(find.text('Как подключить'), findsOneWidget);
+    final close = find.widgetWithText(TextButton, 'Закрыть');
+    await t.ensureVisible(close);
+    await t.tap(close);
+    await settle(t);
+    expect(find.text('Как подключить'), findsNothing);
+    final log = (await SharedPreferences.getInstance()).getString(chatsStoreKey)!;
+    expect(log, contains('Учебный ответ'));
+    expect(log, isNot(contains('Спроси своего ИИ')));
+  });
+
   testWidgets('«Разобрать задачу» подставляет начало в поле и ничего не отправляет', (t) async {
     phone(t);
     final asked = <String>[];

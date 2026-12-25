@@ -6,6 +6,7 @@ import time
 
 import aiosqlite
 
+from database import ai_usage
 from database._conn import connect
 
 PILOT_TOOL = "submit_pilot"
@@ -73,7 +74,7 @@ async def issue(uid, client, redirect, challenge, scopes, *, scope_chosen_at=Non
     return code
 
 
-async def exchange(client, code, redirect, challenge, refresh=False):
+async def exchange(client, code, redirect, challenge, refresh=False, *, excluded=None):
     now = int(time.time())
     async with connect() as db:
         db.row_factory = aiosqlite.Row
@@ -106,6 +107,8 @@ async def exchange(client, code, redirect, challenge, refresh=False):
                    VALUES(?,?,?,?,?,?)""",
                 (row["user_id"], client, row["scopes"], now, row["scope_chosen_at"], row["pilot_tag"]),
             )
+            uid = row["user_id"]
+            await ai_usage.connection(db, uid, client, "connected", count=excluded is not None and str(uid) not in excluded)
         access, renewal = secret(), secret()
         await db.execute(
             """UPDATE ai_connections SET access_hash=?, access_until=?,
@@ -162,7 +165,7 @@ async def overview(uid):
     return [dict(r) for r in grants], [dict(r) for r in history]
 
 
-async def restrict(uid, client, remove):
+async def restrict(uid, client, remove, *, count=False):
     async with connect() as db:
         await db.execute("DELETE FROM ai_codes WHERE user_id=? AND client=?", (uid, client))
         if not remove or remove == "submit.write":
@@ -175,7 +178,9 @@ async def restrict(uid, client, remove):
                 scopes = " ".join(s for s in row[0].split() if s != remove)
                 await db.execute("UPDATE ai_connections SET scopes=? WHERE user_id=? AND client=?", (scopes, uid, client))
         else:
-            await db.execute("DELETE FROM ai_connections WHERE user_id=? AND client=?", (uid, client))
+            removed = await db.execute("DELETE FROM ai_connections WHERE user_id=? AND client=?", (uid, client))
+            if removed.rowcount:
+                await ai_usage.connection(db, uid, client, "revoked", count=count)
         await db.commit()
 
 

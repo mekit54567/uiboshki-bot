@@ -401,6 +401,18 @@ async def reply(history: list, subject: str, context: str, lectures: str, source
     return result
 
 
+async def _answered(uid: int, result: dict) -> dict:
+    from database import ai_usage
+    from webapp.routes.ai_connect import excluded_accounts, offer_hint
+
+    with aside(logger, "счётчик ответов и подсказка о личном ИИ"):
+        if str(uid) not in excluded_accounts():
+            await ai_usage.chat_answer()
+        if await offer_hint(uid):
+            result["agent_hint"] = True
+    return result
+
+
 @router.post("/api/chat")
 async def api_chat(body: ChatBody, user: dict = CurrentUser, x_app: str = Header(default="")):
     """Чат WebApp: история (последние 20), по желанию предмет (если по нему
@@ -442,10 +454,11 @@ async def api_chat(body: ChatBody, user: dict = CurrentUser, x_app: str = Header
     if not body.attachment and not again:
         found = await _chat_file_request(last, body.subject.strip(), user["id"])
         if found:
-            return found
+            return await _answered(user["id"], found)
         schedule = await chat_schedule.answer(user["id"], history, subject)
         if schedule is not None:
-            return {"content": schedule, "html": esc(schedule).replace("\n", "<br>"), "reasoning": ""}
+            timetable = {"content": schedule, "html": esc(schedule).replace("\n", "<br>"), "reasoning": ""}
+            return await _answered(user["id"], timetable)
 
     query = lecture_picker.search_query(history)
     lecture_number = lecture_day.requested_number(last)
@@ -553,4 +566,4 @@ async def api_chat(body: ChatBody, user: dict = CurrentUser, x_app: str = Header
         result["think"] = offer
     if picked_subject:
         result["subject"] = picked_subject
-    return result
+    return await _answered(user["id"], result)
