@@ -351,7 +351,9 @@ async def report() -> str:
     if not SDO_SESSION_COOKIE:
         lines.append("⚠️ Кука СДО не задана (SDO_SESSION_COOKIE) — синк дедлайнов выключен")
     else:
-        lines.append(_line(await _get("sdo_cookie"), "Кука жива", now, "ещё не проверялась после запуска"))
+        cookie_note = await _get("sdo_cookie")
+        cookie_title = "Кука жива" if cookie_note and cookie_note.get("ok") else "Проверка куки СДО"
+        lines.append(_line(cookie_note, cookie_title, now, "ещё не проверялась после запуска"))
         if idle := await _idle_timeout():
             lines.append(f"Сессия СДО без запросов живёт {idle} (бот заходит раз в 55 мин)")
         lines.append(_line(await _get("sdo_sync"), "Синк дедлайнов", now, "ещё не было"))

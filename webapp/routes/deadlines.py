@@ -3,7 +3,10 @@
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
+from aiohttp import ClientError
 
+from kapibara.core.errors import NETWORK
 from webapp import deps
 from webapp.deps import CurrentUser
 
@@ -157,9 +160,22 @@ async def api_homework(user: dict = CurrentUser):
 async def api_send_hw(hw_id: int, user: dict = CurrentUser):
     from handlers.start import send_hw_to
     from kapibara.core import ratelimit
+    from database.identities import is_local
+    if is_local(user["id"]):
+        raise HTTPException(400, "Telegram не подключён — сначала подключи Telegram")
     if not ratelimit.allow("send", user["id"]):
         raise HTTPException(429, "Много файлов подряд — подожди минутку")
-    if not await send_hw_to(deps.tg_bot(), user["id"], hw_id):
+    try:
+        sent = await send_hw_to(deps.tg_bot(), user["id"], hw_id)
+    except TelegramForbiddenError as e:
+        raise HTTPException(403, "Не могу отправить файл в Telegram. Открой чат с ботом, разблокируй его и нажми /start") from e
+    except TelegramBadRequest as e:
+        if "chat not found" in e.message.lower():
+            raise HTTPException(403, "Не могу найти чат с ботом в Telegram. Открой его и нажми /start") from e
+        raise HTTPException(502, "Telegram не принял файл ДЗ — попробуй позже") from e
+    except (TelegramAPIError, ClientError, *NETWORK) as e:
+        raise HTTPException(502, "Telegram сейчас недоступен — попробуй ещё раз") from e
+    if not sent:
         raise HTTPException(404, "Файл ДЗ не найден")
     return {"ok": True}
 
