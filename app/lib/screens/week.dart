@@ -597,11 +597,17 @@ class WeekLabelText extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, box) {
         final scaler = MediaQuery.textScalerOf(context);
-        var pick = forms(text).last;
-        for (final f in forms(text)) {
+        // Text наследует от темы в том числе межбуквенный интервал.
+        // Для выбора подписи измеряем тот же стиль, который попадёт в строку.
+        final inherited = DefaultTextStyle.of(context).style.merge(style);
+        final measured = MediaQuery.boldTextOf(context) ? inherited.copyWith(fontWeight: FontWeight.bold) : inherited;
+        final variants = forms(text);
+        var pick = variants.last;
+        for (final f in variants) {
           final tp = TextPainter(
-            text: TextSpan(text: f, style: style),
-            textDirection: TextDirection.ltr,
+            text: TextSpan(text: f, style: measured),
+            textDirection: Directionality.of(context),
+            locale: Localizations.maybeLocaleOf(context),
             textScaler: scaler,
             maxLines: 1,
           )..layout();
