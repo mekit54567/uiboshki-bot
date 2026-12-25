@@ -8,6 +8,7 @@ from aiogram.types import (
     Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery,
 )
 
+from database.sdo_materials import HomeImport
 from kapibara.core.config import is_starosta
 from kapibara.bot.tg import bot_of, msg, sender
 from kapibara.core.utils import esc
@@ -22,8 +23,9 @@ router = Router()
 # См. sdo_files.py. Результат пробного прогона держим в памяти до нажатия
 # кнопки: после перезапуска бота кнопка просит прогнать /sdofiles заново.
 
-_sdo_scans: dict[int, list] = {}
-_sdo_moves: dict[int, list[tuple[int, str]]] = {}
+_sdo_scans: dict[int, tuple[HomeImport, list]] = {}
+_sdo_moves: dict[int, tuple[HomeImport, list[tuple[int, str]]]] = {}
+_STALE = "Группа или вход в СДО изменились. Проверь группу и запусти /sdofiles заново."
 _sdo_tasks: set[asyncio.Task] = set()
 
 
@@ -95,9 +97,15 @@ async def cmd_sdo_files(message: Message):
     from kapibara.features.sdo import parser as sdo_parser
     from database import get_file_sources, get_sdo_file_subjects
     from kapibara.features.schedule.parser import get_group_subjects
-    cookie, _ = await sdo_parser.home_cookie()
+    uid = sender(message).id
+    _sdo_scans.pop(uid, None)
+    _sdo_moves.pop(uid, None)
+    cookie, context = await sdo_files.home_import(uid)
     if not cookie:
         await message.answer("⚠️ Кука СДО не задана (SDO_SESSION_COOKIE в переменных хостинга) — см. /syncsdo.")
+        return
+    if context is None:
+        await message.answer("Для /sdofiles выбери основную группу бота и проверь вход в СДО этой группы.")
         return
     wait = await message.answer("⏳ Смотрю, что лежит в СДО: курсы, файлы, папки… Это может занять минуту.")
     subjects = await get_group_subjects(**sdo_parser.SEMESTER_WINDOW)
@@ -119,12 +127,12 @@ async def cmd_sdo_files(message: Message):
     from kapibara.core.utils import plural
     rows = []
     if moves:
-        _sdo_moves[sender(message).id] = moves
+        _sdo_moves[uid] = context, moves
         rows.append([InlineKeyboardButton(
             text=f"🔀 Переложить {len(moves)} {plural(len(moves), 'файл', 'файла', 'файлов')} по предметам",
             callback_data="sdof:mv")])
     if new:
-        _sdo_scans[sender(message).id] = courses
+        _sdo_scans[uid] = context, courses
         rows.append([InlineKeyboardButton(
             text=f"📥 Загрузить {new} {plural(new, 'файл', 'файла', 'файлов')}", callback_data="sdof:go")])
     kb = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
@@ -138,9 +146,14 @@ async def sdo_files_move(callback: CallbackQuery):
     if not is_starosta(callback.from_user.id):
         await callback.answer("Только для старосты", show_alert=True)
         return
-    moves = _sdo_moves.pop(callback.from_user.id, None)
-    if not moves:
+    preview = _sdo_moves.pop(callback.from_user.id, None)
+    if not preview:
         await callback.answer("Список устарел — запусти /sdofiles ещё раз", show_alert=True)
+        return
+    context, moves = preview
+    from kapibara.features.sdo.files import home_import
+    if (await home_import(callback.from_user.id))[1] != context:
+        await callback.answer(_STALE, show_alert=True)
         return
     from database import set_files_subject
     await set_files_subject(moves)
@@ -161,23 +174,23 @@ async def sdo_files_go(callback: CallbackQuery):
         # вторая выгрузка тех же файлов параллельно — дубли в «Файлах»
         await callback.answer("Выгрузка уже идёт — дождись сообщения о ней", show_alert=True)
         return
-    courses = _sdo_scans.pop(callback.from_user.id, None)
-    if not courses:
+    preview = _sdo_scans.pop(callback.from_user.id, None)
+    if not preview:
         await callback.answer("Список устарел — запусти /sdofiles ещё раз", show_alert=True)
         return
     await callback.answer()
     with cosmetic("files_sdo.sdo_files_go"):
         await msg(callback).edit_reply_markup(reply_markup=None)
+    context, courses = preview
     files = [f for c in courses for f in c.files]
     status = await msg(callback).answer("📥 Выгружаю файлы из СДО… Займёт несколько минут, я напишу.")
-    task = spawn(_sdo_import(bot_of(callback), msg(callback).chat.id, status, files), name="sdo_import")
+    task = spawn(_sdo_import(bot_of(callback), msg(callback).chat.id, status, files, context), name="sdo_import")
     _sdo_tasks.add(task)
     task.add_done_callback(_sdo_tasks.discard)
 
 
-async def _sdo_import(bot: Bot, chat_id: int, status: Message, files: list):
+async def _sdo_import(bot: Bot, chat_id: int, status: Message, files: list, context: HomeImport):
     from kapibara.features.sdo import files as sdo_files
-    from kapibara.features.sdo import parser as sdo_parser
     last = [0.0]
 
     async def progress(done, total):
@@ -188,8 +201,12 @@ async def _sdo_import(bot: Bot, chat_id: int, status: Message, files: list):
                 await status.edit_text(f"📥 Выгружаю файлы из СДО… {done} из {total}")
 
     try:
-        async with sdo_files.make_client((await sdo_parser.home_cookie())[0]) as client:
-            st = await sdo_files.import_files(bot, chat_id, client, files, progress)
+        cookie, current = await sdo_files.home_import(context.operator)
+        if current != context:
+            await status.edit_text(_STALE)
+            return
+        async with sdo_files.make_client(cookie) as client:
+            st = await sdo_files.import_files(bot, chat_id, client, files, progress, context=context)
     except (*EXTERNAL, sqlite3.Error, OSError) as e:     # по файлу сбои считает import_files; тут — общее
         await bot.send_message(chat_id, f"❌ Выгрузка прервалась: {esc(str(e) or type(e).__name__)}", parse_mode="HTML")
         return
@@ -206,6 +223,8 @@ async def _sdo_import(bot: Bot, chat_id: int, status: Message, files: list):
         lines.append(f"⚠️ Не скачались: {st['failed']} — можно повторить /sdofiles")
     if st.get("expired"):
         lines.append("⚠️ Кука СДО протухла посередине — обнови SDO_SESSION_COOKIE и повтори /sdofiles.")
+    if st.get("stale"):
+        lines.append(f"⚠️ Выгрузка остановлена. {_STALE}")
     lines.append("\nСмотреть: /files или в приложении: ☰ Ещё → Файлы.")
     if st["added"]:
         lines.append("Названия как в СДО — сделать понятными («Лекция 3. Тема»): /tidyfiles")

@@ -323,13 +323,16 @@ def bot():
 
 @pytest.mark.asyncio
 async def test_import_saves_files_text_and_skips_known(db, bot, monkeypatch):
+    from database.sdo_materials import HomeImport
+    await db.upsert_user(STAROSTA_ID, "", "")
+    context = HomeImport(STAROSTA_ID, None, "synthetic")
     monkeypatch.setattr(sdo_files, "SEND_PAUSE", 0)
     client, _ = _sdo()
     async with client:
         files = [f for c in await sdo_files.scan(client, SUBJECTS) for f in c.files]
-        stats = await sdo_files.import_files(bot, STAROSTA_ID, client, files)
+        stats = await sdo_files.import_files(bot, STAROSTA_ID, client, files, context=context)
         assert stats == {"added": 5, "with_text": 4, "skipped": 0, "failed": 0, "too_big": 0, "not_file": 1}
-        again = await sdo_files.import_files(bot, STAROSTA_ID, client, files)
+        again = await sdo_files.import_files(bot, STAROSTA_ID, client, files, context=context)
     assert again["added"] == 0 and again["skipped"] == 6 - again["not_file"]
 
     assert bot.session.documents[:2] == ["lec.txt", "1.txt"]
@@ -350,7 +353,7 @@ async def test_expired_cookie_is_reported():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["none", "group", "login", "during_download"])
+@pytest.mark.parametrize("change", ["none", "backup", "group", "login", "during_download", "during_upload"])
 async def test_sdofiles_command_dry_run_then_import(db, bot, monkeypatch, change):
     from database import groups
     from kapibara.bot.middleware import GroupContextMiddleware
@@ -370,7 +373,7 @@ async def test_sdofiles_command_dry_run_then_import(db, bot, monkeypatch, change
     await db.upsert_user(STAROSTA_ID, "", "")
     await groups.set_user_group(STAROSTA_ID, home)
     monkeypatch.setattr(sdo_parser, "SDO_SESSION_COOKIE", "x")
-    if change in {"login", "during_download"}:
+    if change in {"backup", "login", "during_download", "during_upload"}:
         monkeypatch.setattr(sdo_parser, "SDO_SESSION_COOKIE", "")
         monkeypatch.setattr(accounts, "decrypt", lambda value: value)
         await db.save_sdo_session(STAROSTA_ID, "first")
@@ -383,6 +386,16 @@ async def test_sdofiles_command_dry_run_then_import(db, bot, monkeypatch, change
             return result
 
         monkeypatch.setattr(sdo_files, "download", reconnect)
+    if change == "during_upload":
+        request = bot.session.make_request
+
+        async def change_group(bot, method, timeout=None):
+            result = await request(bot, method, timeout)
+            if type(method).__name__ == "SendDocument":
+                await groups.set_user_group(STAROSTA_ID, other)
+            return result
+
+        monkeypatch.setattr(bot.session, "make_request", change_group)
     monkeypatch.setattr(sdo_files, "SEND_PAUSE", 0)
     calls = []
     monkeypatch.setattr(sdo_files, "make_client", lambda cookie: _sdo(calls)[0])
@@ -413,10 +426,11 @@ async def test_sdofiles_command_dry_run_then_import(db, bot, monkeypatch, change
         await asyncio.gather(*files_sdo._sdo_tasks)
     finally:
         hf.router._parent_router = None
-    if change != "none":
+    if change not in {"none", "backup"}:
         assert not await db.get_files(group_id=other)
         assert not await db.get_files(group_id=home)
-        assert not bot.session.documents
+        assert len(bot.session.documents) == len(bot.session.deleted) == int(change == "during_upload")
+        assert "запусти /sdofiles заново" in bot.session.sent_texts[-1][1]
         return
     final = bot.session.sent_texts[-1][1]
     assert "Из СДО добавлено: 5" in final and "ИИ прочитал: 4" in final and "Не файлы (ссылки/страницы): 1" in final

@@ -1,6 +1,7 @@
 """Разрешения и записи группового импорта материалов СДО."""
 
 import asyncio
+from dataclasses import dataclass
 
 from database._conn import connect
 from database.files import text_hash
@@ -10,6 +11,51 @@ from database.sdo import SDO_GROUP_LINK
 
 _BOUND = "EXISTS (SELECT 1 FROM consents c WHERE c.user_id=s.user_id AND c.kind=? " \
          "AND c.version=u.group_id || ':' || s.link_generation)"
+
+
+@dataclass(frozen=True)
+class HomeImport:
+    """Ручной /sdofiles берёт материалы только для своей группы бота."""
+
+    operator: int
+    via: int | None
+    generation: str
+
+    async def _allowed(self, db) -> bool:
+        group = home()
+        if group and not await (await db.execute(
+            "SELECT 1 FROM users WHERE user_id=? AND COALESCE(group_id, ?) = ?",
+            (self.operator, group, group),
+        )).fetchone():
+            return False
+        if self.via is None:
+            return True  # общая сессия из настроек процесса
+        from kapibara.core.config import is_starosta
+
+        return await (await db.execute(
+            "SELECT 1 FROM sdo_sessions s JOIN users u USING(user_id) "
+            "WHERE s.user_id=? AND s.status='ok' AND s.link_generation=? "
+            "AND (?=0 OR COALESCE(u.group_id, ?)=?) AND (? OR s.share=1)",
+            (self.via, self.generation, group, group, group, is_starosta(self.via)),
+        )).fetchone() is not None
+
+    async def active(self) -> bool:
+        async with connect() as db:
+            return await self._allowed(db)
+
+    async def save(self, title: str, subject: str, ref: str, name: str, category: str, source: str) -> int | None:
+        async with connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            if not await self._allowed(db):
+                return None
+            # NULL всегда означает свою группу. Контекст нажатия кнопки здесь не участвует.
+            cur = await db.execute(
+                "INSERT INTO files (title, subject, file_id, file_name, uploaded_by, category, source, group_id) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?, NULL)",
+                (title, subject, ref, name, category, source),
+            )
+            await db.commit()
+            return cur.lastrowid
 
 
 async def connection(user_id: int, *, require_group: bool = False) -> tuple[int, str] | None:
