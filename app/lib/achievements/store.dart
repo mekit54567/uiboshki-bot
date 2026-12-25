@@ -169,7 +169,9 @@ class AchStore {
               prefs['lessons'] == true || prefs.entries.any((e) => '${e.key}'.startsWith('remind_') && e.value is int);
           if (on) await unlock('remind');
         }
-        if (p == '/sdo/submit' && body is Map) await _submitted(body['deadline_id'], at);
+        if (p == '/sdo/submit' && body is Map && result is Map && result['state'] == 'submitted') {
+          await _submitted(body['deadline_id'], at);
+        }
       }
     } catch (_) {
       // ачивка — не главное: странный ответ экран не ломает

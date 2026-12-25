@@ -153,7 +153,7 @@ const AcStore = {
           const pr = body.prefs;
           if (pr.lessons === true || Object.entries(pr).some(([k, v]) => k.startsWith("remind_") && Number.isInteger(v))) this.unlock("remind");
         }
-        if (p === "/sdo/submit" && body) this._submitted(body.deadline_id);
+        if (p === "/sdo/submit" && body && result?.state === "submitted") this._submitted(body.deadline_id);
       }
     } catch (e) { /* ачивка — не главное */ }
   },

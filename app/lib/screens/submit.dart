@@ -84,6 +84,16 @@ String fileSize(int bytes) {
   return '${mb.toStringAsFixed(mb >= 10 ? 0 : 1).replaceAll('.', ',')} МБ';
 }
 
+/// СДО подтверждает сдачу только явным статусом submitted.
+String submissionState(Object? response) {
+  final value = response is Map ? response['state'] : null;
+  return switch (value) {
+    'submitted' => 'submitted',
+    'draft' => 'draft',
+    _ => 'unknown',
+  };
+}
+
 /// Открыть лист сдачи. Задание — по сроку (deadlineId) или из работ предмета (cmid).
 /// replace — «Редактировать ответ»: новые файлы заменят прежние (как в СДО).
 Future<bool?> showSubmitSheet(
@@ -130,8 +140,7 @@ class SubmitSheet extends StatefulWidget {
 class _SubmitSheetState extends State<SubmitSheet> {
   SubmitRules? _rules;
   String? _error, _done;
-  // submitted / draft / unknown (сервер, sdo_done.submit_state); старый сервер без state — как раньше
-  String _state = 'submitted';
+  String _state = 'unknown';
   String _url = '';
   // why — почему задание не примет (только в новом дизайне: плохой файл
   // остаётся в списке с причиной, а не отбрасывается молча).
@@ -213,8 +222,8 @@ class _SubmitSheetState extends State<SubmitSheet> {
       HapticFeedback.mediumImpact();
       if (!mounted) return;
       setState(() {
-        _done = (r is Map && r['status'] is String) ? r['status'] as String : 'Отправлено в СДО';
-        _state = (r is Map && r['state'] is String) ? r['state'] as String : 'submitted';
+        _state = submissionState(r);
+        _done = (r is Map && r['status'] is String) ? r['status'] as String : '';
         final u = (r is Map && r['url'] is String) ? r['url'] as String : '';
         _url = u.startsWith('https://') ? u : '';
       });
@@ -405,7 +414,7 @@ class _SubmitSheetState extends State<SubmitSheet> {
 Future<void> showSubmitDone(
   BuildContext context, {
   required String status,
-  String state = 'submitted',
+  required String state,
   String url = '',
 }) => showModalBottomSheet<void>(
   useSafeArea: true,
@@ -427,7 +436,7 @@ Future<void> showSubmitDone(
 class _Done extends StatelessWidget {
   final String status, state, url;
   final VoidCallback onClose;
-  const _Done({required this.status, this.state = 'submitted', this.url = '', required this.onClose});
+  const _Done({required this.status, required this.state, this.url = '', required this.onClose});
 
   @override
   Widget build(BuildContext context) {
@@ -435,12 +444,12 @@ class _Done extends StatelessWidget {
     final p = s.p;
     final ok = state == 'submitted';
     final color = ok ? p.ok : (state == 'draft' ? p.warn : p.accent);
-    final title = ok ? 'Сдано' : (state == 'draft' ? 'Сохранено черновиком' : 'Файл в СДО');
+    final title = ok ? 'Сдано' : (state == 'draft' ? 'Сохранено черновиком' : 'Проверь сдачу в СДО');
     final hint = ok
         ? status
         : state == 'draft'
-        ? 'Файл лежит в СДО, но на проверку ещё не отправлен. Открой задание и нажми там «Отправить на проверку». Статус: $status'
-        : 'СДО не подтвердил сдачу — загляни в задание, чтобы убедиться.${status.isEmpty ? '' : ' Статус: $status'}';
+        ? 'Файл сохранён. Открой задание и нажми там «Отправить на проверку».'
+        : 'СДО не подтвердил сдачу. Проверь задание перед повторной отправкой.';
     // не сдано — без прыжка: дело ещё не доделано (UX-аудит 02.11, п. 6)
     final capy = ok ? CapyHop(size: 104, color: color) : CapyImage(pose: CapyPose.day, size: 104, color: color);
     return Column(

@@ -420,13 +420,12 @@ function renderSubmit(state, info) {
   const files = submitting.files, n = files.length, lim = submitting.limit;
   const names = files.map(f => f.name).join(", ");
   if (state === "done") {
-    // «Отправлено» — только когда СДО подтвердил (аудит 21.10, R5); старый сервер без state — как раньше
-    const st = (info && info.state) || "submitted";
+    const st = info?.state;
     const head = st === "submitted" ? "Отправлено" : st === "draft" ? "Сохранено черновиком — нажми «Отправить» в СДО"
       : "СДО не подтвердил сдачу — проверь задание";
     box.innerHTML = '<div class="sub-done"><div class="big">' + icon(st === "submitted" ? "checkCircle" : "warning", "xl" + (st === "submitted" ? " ok" : "")) + '</div><h3>' + head + '</h3>' +
       '<p class="sheet-hint">' + escapeHtml(submitting.item.subject) + ' · ' + escapeHtml(names) +
-      (info && info.status ? '<br>Статус в СДО: «' + escapeHtml(info.status) + '»' : '') + '</p>' +
+      (st === "submitted" && typeof info.status === "string" && info.status ? '<br>Статус в СДО: «' + escapeHtml(info.status) + '»' : '') + '</p>' +
       '<button class="primary" onclick="openLink(' + escapeHtml(JSON.stringify(submitting.item.description)) + ')">Открыть в СДО</button>' +
       '<button class="ghost" onclick="closeSheet(\'submit-sheet\')">Готово</button></div>';
     return;
@@ -492,14 +491,15 @@ async function sendSubmission() {
     const res = await api("/api/sdo/submit", { method: "POST", body: JSON.stringify({
       deadline_id: s.item.id || 0, cmid: s.item.cmid || 0,
       files: s.files.map(f => ({ name: f.name, data: f.data })) }) });
-    haptic("success");
+    const submitted = res?.state === "submitted";
+    if (submitted) haptic("success");
     if (submitting === s) renderSubmit("done", res);
-    else showToast((res && res.state && res.state !== "submitted" ? "⚠️ «" + s.item.subject + "»: проверь статус в СДО"
-      : "✓ «" + s.item.subject + "» сдано"));
+    else showToast(submitted ? "✓ «" + s.item.subject + "» сдано"
+      : "⚠️ «" + s.item.subject + "»: проверь статус в СДО");
     if (s.item.cmid && typeof refreshTk === "function") refreshTk();
   } catch (e) {
     if (submitting === s) { renderSubmit(); showToast("⚠️ " + e.message); }
-    else showToast("⚠️ «" + s.item.subject + "» не сдано: " + e.message);
+    else showToast("⚠️ «" + s.item.subject + "»: проверь статус в СДО");
     if (/подключи/.test(e.message)) { loadSdoStatus(); }
   }
 }
