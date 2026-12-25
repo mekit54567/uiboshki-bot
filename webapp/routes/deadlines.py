@@ -185,15 +185,14 @@ async def _visible_deadline(deadline_id: int, user_id: int) -> dict:
 async def api_deadline_remind(deadline_id: int, body: RemindBody, user: dict = CurrentUser):
     """Своё напоминание о дедлайне (deadline_reminders.py)."""
     from kapibara.features.deadlines import reminders as deadline_reminders
-    from database import add_deadline_reminder, get_user_deadline_reminders
+    from database import add_deadline_reminder
     d = await _visible_deadline(deadline_id, user["id"])
     try:
         at = deadline_reminders.resolve(d, body.preset, body.at)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    if len((await get_user_deadline_reminders(user["id"])).get(deadline_id, [])) >= 5:
+    if not await add_deadline_reminder(user["id"], deadline_id, at):
         raise HTTPException(status_code=400, detail="хватит пяти напоминаний на дедлайн")
-    await add_deadline_reminder(user["id"], deadline_id, at)
     return {"ok": True, "at": at, "label": deadline_reminders.label(at)}
 
 
