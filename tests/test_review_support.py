@@ -141,6 +141,11 @@ async def test_morning_broadcast_continues_after_telegram_refusals(monkeypatch):
     async def push(*_args, **_kwargs):
         return 0
 
+    paced = []
+
+    async def pace():
+        paced.append(True)
+
     class FakeBot:
         def __init__(self):
             self.attempted = []
@@ -158,7 +163,7 @@ async def test_morning_broadcast_continues_after_telegram_refusals(monkeypatch):
     monkeypatch.setattr(scheduler, "get_all_subscribed_users", all_users)
     monkeypatch.setattr(scheduler, "_group_raws", group_raws)
     monkeypatch.setattr(scheduler, "get_today_schedule", schedule)
-    monkeypatch.setattr(scheduler, "pace", nothing)
+    monkeypatch.setattr(scheduler, "pace", pace)
     monkeypatch.setattr(database, "get_user_group", nothing)
     monkeypatch.setattr(database, "get_user", get_user)
     monkeypatch.setattr(inbox, "add", nothing)
@@ -171,3 +176,4 @@ async def test_morning_broadcast_continues_after_telegram_refusals(monkeypatch):
     await scheduler.send_morning_schedule(bot)
     assert bot.attempted == list(range(1000, 1028))
     assert bot.delivered == [1027]
+    assert len(paced) == len(bot.attempted)
