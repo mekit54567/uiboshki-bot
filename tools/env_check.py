@@ -177,9 +177,12 @@ async def check_openrouter() -> list[tuple[str, Result]]:
     money = f", осталось ${left:.2f}" if isinstance(left, (int, float)) else ""
     spent = f", потрачено ${usage:.2f}" if isinstance(usage, (int, float)) else ""
     out = [("OPENROUTER_API_KEY", Result(OK, f"ключ принят{spent}{money}"))]
-    spare = os.getenv("AI_SPARE_MODEL", "inclusionai/ling-3.0-flash-vl").strip()
+    from kapibara.core.config import openrouter_models
+    spare, vision = openrouter_models()
     out.append(("AI_SPARE_MODEL", await _openrouter_chat(spare) if spare
                 else Result(OFF, "пусто — Ling выключен, всё идёт в Gemini")))
+    if vision:
+        out.append(("AI_VISION_MODEL", Result(NOTE, f"{vision} · фото не отправлялось")))
     think = os.getenv("AI_THINK_MODEL", "deepseek/deepseek-v4.1-flash").strip()
     out.append(("AI_THINK_MODEL", await _openrouter_chat(think, deny=True)))
     return out

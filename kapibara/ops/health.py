@@ -397,10 +397,12 @@ async def report() -> str:
         if config.OPENROUTER_API_KEY and gemini_solver.AI_SPARE_MODEL:
             mode = await gemini_solver.ai_main()
             answered = gemini_solver.answered
-            lines.append(f"Ling ({esc(gemini_solver.AI_SPARE_MODEL)}) основная: {gemini_solver.MAIN_MODES[mode]}"
-                         " · сменить — /aimain")
+            lines.append(f"Ling основная: {gemini_solver.MAIN_MODES[mode]} · сменить — /aimain")
+            lines.append(f"Текст · {esc(gemini_solver.AI_SPARE_MODEL)}")
+            lines.append(f"Фото · {esc(gemini_solver.AI_VISION_MODEL)}")
             if sum(answered.values()):
-                lines.append(f"С запуска ответили: Ling {answered['ling']}, Gemini {answered['gemini']}"
+                lines.append(f"С запуска ответили: Ling {answered['ling']} (фото {answered['ling_photo']}), "
+                             f"Gemini {answered['gemini']}"
                              + (f" · Ling не смогла {answered['ling_failed']}" if answered["ling_failed"] else ""))
         rest, spare = gemini_solver.rest_status()
         if rest > 0:

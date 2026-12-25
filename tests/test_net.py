@@ -86,7 +86,7 @@ async def test_gemini_geoblock_goes_to_spare(monkeypatch):
     monkeypatch.setattr(gemini_solver, "GEMINI_MODEL", "main")
     monkeypatch.setattr(gemini_solver, "GEMINI_FALLBACK_MODELS", ["spare"])
     monkeypatch.setattr(gemini_solver, "OPENROUTER_API_KEY", "or")
-    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "inclusionai/ling-3.0-flash-vl")
+    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "inclusionai/ling-3.1-flash")
     assert await gemini_solver.generate_text([{"role": "user", "content": "?"}], "s") == "ответ Ling"
     assert calls == ["main", "ling"]
 

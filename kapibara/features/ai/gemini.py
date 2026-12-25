@@ -36,8 +36,8 @@ import httpx
 
 from kapibara.core import net
 
-from kapibara.core.config import (AI_MAIN, AI_SPARE_MODEL, GEMINI_API_KEY, GEMINI_FALLBACK_MODELS, GEMINI_MODEL,
-                    OPENROUTER_API_KEY)
+from kapibara.core.config import (AI_MAIN, AI_SPARE_MODEL, AI_VISION_MODEL, GEMINI_API_KEY,
+                                  GEMINI_FALLBACK_MODELS, GEMINI_MODEL, OPENROUTER_API_KEY)
 from kapibara.core.errors import aside
 
 logger = logging.getLogger(__name__)
@@ -115,22 +115,32 @@ async def _generate(contents: list[dict], system_instruction: str | None = None,
     forced = forced_model.get()
     if forced:                  # «Подумать ещё» (think.py): только эта модель, без запасных
         return await _openrouter_once(contents, system_instruction, generation_config, timeout,
-                                      mark_truncated, model=forced)
-    if openrouter_only():
-        text = await _openrouter_once(contents, system_instruction, generation_config, timeout,
-                                      mark_truncated, model=AI_SPARE_MODEL)
+                                      mark_truncated, model=forced, private=True)
+
+    photo = any("inlineData" in part for message in contents for part in message["parts"])
+    route = AI_VISION_MODEL if photo else AI_SPARE_MODEL
+
+    async def ask_ling(*, private: bool = False) -> str:
+        try:
+            text = await _openrouter_once(contents, system_instruction, generation_config, timeout,
+                                          mark_truncated, model=route, private=private)
+        except GeminiError:
+            answered["ling_failed"] += 1
+            raise
         answered["ling"] += 1
+        if photo:
+            answered["ling_photo"] += 1
         return text
+
+    if openrouter_only():
+        return await ask_ling(private=True)
     ling_tried = False
     if fallback and AI_SPARE_MODEL and await ling_first():
         # Ling основная (ai_main, по умолчанию у всех): Gemini — запасная, если Ling не ответила
         try:
-            text = await _openrouter_once(contents, system_instruction, generation_config, timeout, mark_truncated)
-            answered["ling"] += 1
-            return text
+            return await ask_ling()
         except GeminiError as e:
-            logger.warning(f"{AI_SPARE_MODEL} не ответила: {e} — пробую Gemini")
-            answered["ling_failed"] += 1
+            logger.warning(f"{route} не ответила: {e} — пробую Gemini")
             ling_tried = True
     if not GEMINI_API_KEY:
         raise GeminiError("GEMINI_API_KEY не настроен на сервере")
@@ -175,12 +185,11 @@ async def _generate(contents: list[dict], system_instruction: str | None = None,
             raise
     if limited and fallback and AI_SPARE_MODEL and not ling_tried:     # у всех Gemini лимит (или страна) — запасная через OpenRouter
         try:
-            text = await _openrouter_once(contents, system_instruction, generation_config, timeout, mark_truncated)
-            logger.info(f"Gemini: лимит у всех моделей — ответила {AI_SPARE_MODEL}")
-            answered["ling"] += 1
+            text = await ask_ling()
+            logger.info(f"Gemini: лимит у всех моделей — ответила {route}")
             return text
         except GeminiError as e:
-            logger.warning(f"Запасная {AI_SPARE_MODEL} не ответила: {e}")
+            logger.warning(f"Запасная {route} не ответила: {e}")
     raise limited or GeminiError("Gemini не ответил")
 
 
@@ -337,16 +346,14 @@ def _to_messages(contents: list[dict], system_instruction: str | None) -> list[d
 
 
 async def _openrouter_once(contents: list[dict], system_instruction: str | None, generation_config: dict,
-                           timeout: float, mark_truncated: bool, model: str | None = None) -> str:
-    """Тот же запрос через OpenRouter: запасная модель (AI_SPARE_MODEL) или
-    заданная (model — «Подумать ещё»: ошибки не временные, чтобы решалка не
-    звала вместо неё другой ИИ; только провайдеры, которые не учатся на
-    запросах, — 152-ФЗ)."""
-    payload = {"model": model or AI_SPARE_MODEL, "messages": _to_messages(contents, system_instruction),
-               "temperature": generation_config.get("temperature", 0.3)}
+                           timeout: float, mark_truncated: bool, *, model: str, private: bool = False) -> str:
+    """Тот же запрос через OpenRouter. Для «Подумать ещё» и режима без Gemini
+    сохраняем запрет обучения на запросах и учёт расходов."""
+    payload: dict = {"model": model, "messages": _to_messages(contents, system_instruction),
+                     "temperature": generation_config.get("temperature", 0.3)}
     if generation_config.get("maxOutputTokens"):
         payload["max_tokens"] = generation_config["maxOutputTokens"]
-    if model:
+    if private:
         payload["provider"] = {"data_collection": "deny"}
         payload["usage"] = {"include": True}
     try:
@@ -354,13 +361,12 @@ async def _openrouter_once(contents: list[dict], system_instruction: str | None,
             resp = await client.post(OPENROUTER_URL, json=payload,
                                      headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"})
     except httpx.HTTPError as e:
-        raise GeminiError(f"Не достучался до модели ({type(e).__name__})", transient=not model) from e
+        raise GeminiError(f"Не достучался до модели ({type(e).__name__})", transient=not private) from e
     if resp.status_code != 200:
-        logger.warning(f"OpenRouter HTTP {resp.status_code}: {resp.text[:500]}")
         raise GeminiError(f"Модель ответила ошибкой HTTP {resp.status_code}", status=resp.status_code)
     data = resp.json()
     holder = ai_usage.get()
-    if model and holder is not None:
+    if private and holder is not None:
         u = data.get("usage") or {}
         holder["in"] = holder.get("in", 0) + int(u.get("prompt_tokens") or 0)
         holder["out"] = holder.get("out", 0) + int(u.get("completion_tokens") or 0)

@@ -9,10 +9,21 @@ BOT_TOKEN     = os.getenv("BOT_TOKEN")
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 # OpenRouter — выбор модели ИИ для других групп (/aitest, ai_bench.py); без ключа команда объясняет, что задать
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-# Запасная модель через OpenRouter, когда у всех моделей Gemini кончился
-# бесплатный лимит (429): по отбору /aitest 10.10 — Ling 3.0 Flash VL, почти
-# на уровне Gemini, видит фото, ~10 ₽ за 1000 вопросов. Пусто — без неё.
-AI_SPARE_MODEL = os.getenv("AI_SPARE_MODEL", "inclusionai/ling-3.0-flash-vl") if OPENROUTER_API_KEY else ""
+
+
+def openrouter_models() -> tuple[str, str]:
+    """Модели для текста и изображений. У старой Ling VL больше нет провайдеров."""
+    text = os.getenv("AI_SPARE_MODEL", "inclusionai/ling-3.1-flash").strip()
+    if not text:
+        return "", ""
+    if text == "inclusionai/ling-3.0-flash-vl":
+        text = "inclusionai/ling-3.1-flash"
+    # Сторонняя модель, выбранная для обоих сценариев, продолжает получать оба.
+    default_photo = "inclusionai/ling-3.2-flash" if text == "inclusionai/ling-3.1-flash" else text
+    return text, os.getenv("AI_VISION_MODEL", "").strip() or default_photo
+
+
+AI_SPARE_MODEL, AI_VISION_MODEL = openrouter_models() if OPENROUTER_API_KEY else ("", "")
 # Кому эта модель (Ling) — основная, а Gemini — запасная (Никита 18.10: «Ling
 # основной у всех», своя группа — как все): all — все; на случай отката: plus —
 # староста и у кого «Капибара+», me — только старосты, gemini — все на Gemini.

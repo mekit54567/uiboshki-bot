@@ -53,7 +53,9 @@ class Run:
         assert not self.stopped and self.completed < len(self.stages), "повторная отправка заблокирована"
         assert str(request.url) == gemini.OPENROUTER_URL
         payload = json.loads(request.content)
-        assert payload["model"] == gemini.AI_SPARE_MODEL
+        # Условие теста известно заранее: среди восьми разных запросов только одно фото.
+        assert payload["model"] == (gemini.AI_VISION_MODEL if self.marker == "data:image/png;base64,"
+                                    else gemini.AI_SPARE_MODEL)
         from kapibara.features.ai.intent import SYSTEM_PROMPT
         messages = payload["messages"]
         stage = "classify" if any(isinstance(m, dict) and m.get("role") == "system" and
@@ -94,7 +96,10 @@ async def prepare(db, monkeypatch, *, live, size):
     if not key:
         pytest.fail("Для живой проверки нужен CAPY_QA_OPENROUTER_KEY тестового проекта")
     monkeypatch.setattr(gemini, "OPENROUTER_API_KEY", key)
-    monkeypatch.setattr(gemini, "AI_SPARE_MODEL", os.getenv("AI_SPARE_MODEL") or "inclusionai/ling-3.0-flash-vl")
+    from kapibara.core.config import openrouter_models
+    text_model, vision_model = openrouter_models()
+    monkeypatch.setattr(gemini, "AI_SPARE_MODEL", text_model)
+    monkeypatch.setattr(gemini, "AI_VISION_MODEL", vision_model)
     monkeypatch.setattr(gemini, "GEMINI_API_KEY", "")
     monkeypatch.setattr(solver, "DEEPSEEK_API_KEY", "synthetic")
     monkeypatch.setenv("EMBED_PROVIDER", "rubert-mini-frida")
@@ -167,6 +172,10 @@ async def exercise(db, monkeypatch, live=False):
 @pytest.mark.asyncio
 async def test_chat_openrouter_only(db, monkeypatch):
     await exercise(db, monkeypatch)
+    from kapibara.features.ai import quota
+    # Семь текстовых обращений и фото расходуют восемь вопросов одной квоты.
+    remaining = await quota.left(222)
+    assert remaining and remaining["limit"] - remaining["left"] == 8
 
 @pytest.mark.asyncio
 async def test_lecture_solver_and_intent_without_gemini(monkeypatch):

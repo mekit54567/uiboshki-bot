@@ -15,6 +15,96 @@ from kapibara.features.ai import gemini as gemini_solver
 from kapibara.bot import intent_router
 
 
+def test_openrouter_model_defaults_and_overrides(monkeypatch):
+    from kapibara.core.config import openrouter_models
+
+    monkeypatch.delenv("AI_SPARE_MODEL", raising=False)
+    monkeypatch.delenv("AI_VISION_MODEL", raising=False)
+    defaults = ("inclusionai/ling-3.1-flash", "inclusionai/ling-3.2-flash")
+    assert openrouter_models() == defaults
+    monkeypatch.setenv("AI_SPARE_MODEL", "inclusionai/ling-3.0-flash-vl")
+    assert openrouter_models() == defaults
+    monkeypatch.setenv("AI_SPARE_MODEL", "custom/both")
+    assert openrouter_models() == ("custom/both", "custom/both")
+    monkeypatch.setenv("AI_VISION_MODEL", "custom/vision")
+    assert openrouter_models() == ("custom/both", "custom/vision")
+    monkeypatch.setenv("AI_SPARE_MODEL", "")
+    assert openrouter_models() == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_ling_routes_by_content_and_keeps_forced_model(monkeypatch):
+    from collections import Counter
+
+    sent = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert str(request.url) == gemini_solver.OPENROUTER_URL
+        sent.append(body)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "готово"}}]})
+
+    async def primary():
+        return True
+
+    monkeypatch.setattr(gemini_solver.net, "client", lambda **kw: httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(gemini_solver, "answered", Counter())
+    monkeypatch.setattr(gemini_solver, "ling_first", primary)
+    monkeypatch.setattr(gemini_solver, "GEMINI_API_KEY", "synthetic")
+    monkeypatch.setattr(gemini_solver, "OPENROUTER_API_KEY", "synthetic")
+    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "test/text")
+    monkeypatch.setattr(gemini_solver, "AI_VISION_MODEL", "test/vision")
+    await ai_solver.solve_text("Назови формат image/png", lectures="Лекция о фото")
+    await ai_solver.solve_image(b"img", lectures="Лекция о фото")
+    await ai_solver.extract_text_from_image(b"img")
+    await ai_solver.solve_text("Продолжи без фотографии")
+    token = gemini_solver.forced_model.set("test/think")
+    try:
+        await ai_solver.solve_image(b"img")
+    finally:
+        gemini_solver.forced_model.reset(token)
+    assert [r["model"] for r in sent] == ["test/text", "test/vision", "test/vision", "test/text", "test/think"]
+    assert "Лекция о фото" in sent[1]["messages"][-1]["content"][-1]["text"]
+    assert sent[2]["temperature"] == 0
+    assert all("reasoning" not in p for p in sent)
+    assert sent[-1]["provider"]["data_collection"] == "deny"
+    assert gemini_solver.answered["ling"] == 4
+    assert gemini_solver.answered["ling_photo"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["missing", "empty", "timeout"])
+async def test_photo_failure_uses_gemini_once(monkeypatch, reason):
+    seen = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        if request.url.host == "openrouter.ai":
+            seen.append(body["model"])
+            if reason == "timeout":
+                raise httpx.ReadTimeout("timeout")
+            if reason == "empty":
+                return httpx.Response(200, json={"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
+            return httpx.Response(404, json={"error": {"message": "no provider"}})
+        seen.append("gemini")
+        assert body["contents"][0]["parts"][0]["inlineData"]["data"] == base64.b64encode(b"img").decode()
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "запасная"}]}}]})
+
+    async def primary():
+        return True
+
+    monkeypatch.setattr(gemini_solver.net, "client", lambda **kw: httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(gemini_solver, "ling_first", primary)
+    monkeypatch.setattr(gemini_solver, "GEMINI_API_KEY", "synthetic")
+    monkeypatch.setattr(gemini_solver, "OPENROUTER_API_KEY", "synthetic")
+    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "text-only")
+    monkeypatch.setattr(gemini_solver, "AI_VISION_MODEL", "test/photo")
+    assert await ai_solver.solve_image(b"img") == "запасная"
+    assert seen == ["test/photo", "gemini"]
+
+
 @pytest.fixture
 def gemini(monkeypatch):
     """Перехватывает запросы к Gemini. requests — что ушло, reply — что ответить."""
@@ -256,12 +346,13 @@ async def test_spare_openrouter_model_when_gemini_limited(monkeypatch):
     monkeypatch.setattr(gemini_solver, "GEMINI_MODEL", "main")
     monkeypatch.setattr(gemini_solver, "GEMINI_FALLBACK_MODELS", ["spare"])
     monkeypatch.setattr(gemini_solver, "OPENROUTER_API_KEY", "or")
-    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "inclusionai/ling-3.0-flash-vl")
+    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "inclusionai/ling-3.1-flash")
+    monkeypatch.setattr(gemini_solver, "AI_VISION_MODEL", "inclusionai/ling-3.2-flash")
     monkeypatch.setattr(gemini_solver, "AI_MAIN", "gemini")     # своя группа — на Gemini (Ling только запасная)
     text = await gemini_solver.generate_from_image(b"img", "image/png", "реши", "система")
     assert text == "ответ Ling" and calls == ["main", "spare", "ling"]
     msg = sent[0]
-    assert msg["model"] == "inclusionai/ling-3.0-flash-vl" and msg["messages"][0] == {"role": "system", "content": "система"}
+    assert msg["model"] == "inclusionai/ling-3.2-flash" and msg["messages"][0] == {"role": "system", "content": "система"}
     parts = msg["messages"][1]["content"]
     assert parts[0]["image_url"]["url"].startswith("data:image/png;base64,") and parts[1] == {"type": "text", "text": "реши"}
 
@@ -305,7 +396,7 @@ async def test_ling_main_by_subscription(db, monkeypatch):
     monkeypatch.setattr(gemini_solver, "GEMINI_API_KEY", "k")
     monkeypatch.setattr(gemini_solver, "GEMINI_FALLBACK_MODELS", [])
     monkeypatch.setattr(gemini_solver, "OPENROUTER_API_KEY", "or")
-    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "inclusionai/ling-3.0-flash-vl")
+    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "inclusionai/ling-3.1-flash")
     monkeypatch.setattr(gemini_solver, "AI_MAIN", "all")
     ask = lambda **kw: gemini_solver.generate_text([{"role": "user", "content": "?"}], "s", **kw)  # noqa: E731
 
@@ -357,7 +448,7 @@ async def test_aimain_command(db, monkeypatch):
 
     from kapibara.core.config import STAROSTA_ID
     from handlers.group_tools import cmd_aimain
-    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "inclusionai/ling-3.0-flash-vl")
+    monkeypatch.setattr(gemini_solver, "AI_SPARE_MODEL", "inclusionai/ling-3.1-flash")
     monkeypatch.setattr(gemini_solver, "AI_MAIN", "all")
     sent = []
 
