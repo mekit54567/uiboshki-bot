@@ -374,11 +374,16 @@ function dlReadFile(file) {
     fr.readAsDataURL(file);
   });
 }
+function dlSubmissionState(result) {
+  const state = result?.state;
+  return state === "submitted" || state === "draft" ? state : "unknown";
+}
+
 /** Лист сдачи: задание по сроку (deadlineId) или из работ предмета (cmid).
  *  replace — «Редактировать ответ». → true — сдано. */
 function dlSubmitSheet({ title, deadlineId = 0, cmid = 0, replace = false }) {
   return Sheet.show(`<div class="dl-sub"></div>`, (body, close) => {
-    let rules = null, error = null, done = null, doneState = "submitted", doneUrl = "", sending = false;
+    let rules = null, error = null, done = null, doneState = "unknown", doneUrl = "", sending = false;
     const files = [];   // {f, why}
     const d2 = Theme.design2;
     const good = () => files.filter((e) => !e.why).map((e) => e.f);
@@ -401,10 +406,10 @@ function dlSubmitSheet({ title, deadlineId = 0, cmid = 0, replace = false }) {
         // «Сдано» — только когда СДО подтвердил отправку (аудит 21.10, R5), как в приложении
         const ok = doneState === "submitted", draft = doneState === "draft";
         const col = ok ? "var(--ok)" : draft ? "var(--warn)" : "var(--accent)";
-        const ttl = ok ? "Сдано" : draft ? "Сохранено черновиком" : "Файл в СДО";
+        const ttl = ok ? "Сдано" : draft ? "Сохранено черновиком" : "Проверь сдачу в СДО";
         const hint = ok ? done : draft
-          ? `Файл лежит в СДО, но на проверку ещё не отправлен. Открой задание и нажми там «Отправить на проверку». Статус: ${done}`
-          : `СДО не подтвердил сдачу — загляни в задание, чтобы убедиться.${done ? ` Статус: ${done}` : ""}`;
+          ? "Файл сохранён. Открой задание и нажми там «Отправить на проверку»."
+          : "СДО не подтвердил сдачу. Проверь задание перед повторной отправкой.";
         // не сдано — без прыжка и радости: дело ещё не доделано (UX-аудит, п. 6)
         box.innerHTML = `<div class="dl-donebox"><div class="${ok ? "dl-hop" : "dl-hop dl-calm"}">${capy(ok ? "joy" : "day", 104, col)}
           <span class="dl-hopcheck" style="background:${col}">${icon(ok ? "check" : "priority_high", "", "font-size:22px")}</span></div>
@@ -465,9 +470,9 @@ function dlSubmitSheet({ title, deadlineId = 0, cmid = 0, replace = false }) {
         try {
           const r = await Api._req("POST", "/sdo/submit", { deadline_id: deadlineId, cmid, ...(replace ? { replace: true } : {}),
             files: good().map((f) => ({ name: f.name, data: f.data })) }, 120000);
-          try { navigator.vibrate && navigator.vibrate(18); } catch (er) {}
-          done = r && typeof r.status === "string" ? r.status : "Отправлено в СДО";
-          doneState = r && typeof r.state === "string" ? r.state : "submitted";
+          if (r?.state === "submitted") { try { navigator.vibrate && navigator.vibrate(18); } catch (er) {} }
+          done = typeof r?.status === "string" ? r.status : "";
+          doneState = dlSubmissionState(r);
           doneUrl = r && typeof r.url === "string" && /^https:\/\//.test(r.url) ? r.url : "";
         } catch (e) { error = e.status ? e.message : "Связь оборвалась — не знаем, дошёл ли файл. Проверь задание в СДО, прежде чем сдавать снова."; }
         sending = false; draw();
@@ -1314,14 +1319,14 @@ function openTaskFresh(work, course = "", { deadline = null, onDeadline = null }
         try {
           const r = await Api._req("POST", "/sdo/submit", { deadline_id: d ? d.id : 0, cmid: w.cmid, ...(replace ? { replace: true } : {}),
             ...(text ? { comment: text } : {}), files: good().map((f) => ({ name: f.name, data: f.data })) }, 120000);
-          try { navigator.vibrate && navigator.vibrate(18); } catch (er) {}
-          const state = r && typeof r.state === "string" ? r.state : "submitted";
+          const state = dlSubmissionState(r);
+          if (state === "submitted") { try { navigator.vibrate && navigator.vibrate(18); } catch (er) {} }
           files.length = 0; replace = false; sending = false;
           if (!(r && r.comment === "failed")) note = "";
           if (state === "submitted") dlCheer();
-          await dlDoneSheet(r && typeof r.status === "string" ? r.status : "Отправлено в СДО", state,
+          await dlDoneSheet(typeof r?.status === "string" ? r.status : "", state,
             r && typeof r.url === "string" && /^https:\/\//.test(r.url) ? r.url : "");
-          if (r && r.comment === "failed") { toast("Файл ушёл, а комментарий нет. Он ждёт в поле ниже, отправь ещё раз", "info"); comment = text; note = ""; }
+          if (r && r.comment === "failed") { toast("Комментарий не отправлен. Текст остался в поле ниже.", "info"); comment = text; note = ""; }
           if (d) await refreshDeadline(null);   // сдано в СДО — сервер сам отметил срок сданным
           await load();
         } catch (e) {
@@ -1372,10 +1377,10 @@ function dlDoneSheet(status, state, url) {
   return Sheet.show(`<div class="dl-sub"></div>`, (body, close) => {
     const ok = state === "submitted", draft = state === "draft";
     const col = ok ? "var(--ok)" : draft ? "var(--warn)" : "var(--accent)";
-    const ttl = ok ? "Сдано" : draft ? "Сохранено черновиком" : "Файл в СДО";
+    const ttl = ok ? "Сдано" : draft ? "Сохранено черновиком" : "Проверь сдачу в СДО";
     const hint = ok ? status : draft
-      ? `Файл лежит в СДО, но на проверку ещё не отправлен. Открой задание и нажми там «Отправить на проверку». Статус: ${status}`
-      : `СДО не подтвердил сдачу — загляни в задание, чтобы убедиться.${status ? ` Статус: ${status}` : ""}`;
+      ? "Файл сохранён. Открой задание и нажми там «Отправить на проверку»."
+      : "СДО не подтвердил сдачу. Проверь задание перед повторной отправкой.";
     body.querySelector(".dl-sub").innerHTML = `<div class="dl-donebox"><div class="${ok ? "dl-hop" : "dl-hop dl-calm"}">${capy(ok ? "joy" : "day", 104, col)}
       <span class="dl-hopcheck" style="background:${col}">${icon(ok ? "check" : "priority_high", "", "font-size:22px")}</span></div>
       <div class="ttl" style="--sz:28px;margin-top:var(--l);text-align:center">${ttl}</div>

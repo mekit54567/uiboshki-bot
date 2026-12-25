@@ -8,6 +8,7 @@
 import asyncio
 import os
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,51 @@ except Exception:          # нет пакета — пропускаем
 
 pytestmark = pytest.mark.skipif(sync_playwright is None or not os.path.exists(CHROMIUM),
                                 reason="нужны Playwright и Chromium")
+
+
+def test_submission_requires_explicit_confirmation():
+    """Результат без state не должен превращаться в успех даже при наличии status."""
+    root = Path(__file__).resolve().parents[1] / "webapp" / "static"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=CHROMIUM)
+        try:
+            page = browser.new_page()
+            page.route("**/*", lambda route: route.abort())
+            page.set_content('<input id="submit-file" type="file"><div id="submit-body"></div><main></main>')
+            page.add_script_tag(content="""
+                const esc = String, escapeHtml = String, icon = () => "", capy = () => "", on = () => {};
+                const Sheet = {show(html, init) {
+                    const box = document.querySelector("main");
+                    box.innerHTML = html;
+                    init(box, () => {});
+                }};
+                const Api = {get() {}, post() {}, put() {}, del() {}};
+            """)
+            for name in ("js/more.js", "app-html/js/screens/deadlines.js", "app-html/js/screens/extras.js"):
+                page.add_script_tag(path=root / name)
+            for payload, expected in [
+                (None, "unknown"), ({"status": "Отправлено для оценивания"}, "unknown"),
+                ({"state": True}, "unknown"), ({"state": "pending"}, "unknown"),
+                ({"state": "draft"}, "draft"), ({"state": "submitted"}, "submitted"),
+            ]:
+                state, award = page.evaluate("""r => {
+                    const state = dlSubmissionState(r);
+                    dlDoneSheet("", state, "");
+                    submitting = {item:{subject:"Тест", description:""}, files:[]};
+                    renderSubmit("done", r);
+                    let award = false;
+                    AcStore._submitted = () => { award = true; };
+                    AcStore.onApi("POST", "/sdo/submit", {deadline_id:7}, r);
+                    return [state, award];
+                }""", payload)
+                assert state == expected
+                assert award == (state == "submitted")
+                assert page.locator("main .ttl").inner_text() == {
+                    "submitted": "Сдано", "draft": "Сохранено черновиком", "unknown": "Проверь сдачу в СДО",
+                }[state]
+                assert (page.locator("#submit-body h3").inner_text() == "Отправлено") == (state == "submitted")
+        finally:
+            browser.close()
 
 TG_STUB = """
 window.Telegram = { WebApp: {

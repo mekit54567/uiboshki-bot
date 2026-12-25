@@ -212,7 +212,7 @@ class _TaskScreenState extends State<TaskScreen> {
       HapticFeedback.mediumImpact();
       if (!mounted) return;
       final m = r is Map ? r : const {};
-      final state = m['state'] is String ? m['state'] as String : 'submitted';
+      final state = submissionState(m);
       final url = m['url'] is String && (m['url'] as String).startsWith('https://') ? m['url'] as String : '';
       setState(() {
         _files.clear();
@@ -222,13 +222,13 @@ class _TaskScreenState extends State<TaskScreen> {
       if (state == 'submitted') cheer(context);
       await showSubmitDone(
         context,
-        status: m['status'] is String ? m['status'] as String : 'Отправлено в СДО',
+        status: m['status'] is String ? m['status'] as String : '',
         state: state,
         url: url,
       );
       if (!mounted) return;
       if (m['comment'] == 'failed') {
-        showToast(context, 'Файл ушёл, а комментарий нет. Он ждёт в поле ниже, отправь ещё раз', kind: ToastKind.info);
+        showToast(context, 'Комментарий не отправлен. Текст остался в поле ниже.', kind: ToastKind.info);
         _commentCtl.text = note;
         _noteCtl.clear();
       }

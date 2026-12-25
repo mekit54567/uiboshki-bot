@@ -717,10 +717,15 @@ def test_submit_result_of_old_task_only_toasts():
       submitting = { item: { subject: "D", cmid: 4 }, files: [] };
       calls[1].rej(new Error("СДО упал")); await p2;
       const p3 = sendSubmission(); calls[2].res({}); await p3;      // своё задание — лист как раньше
+      submitting = { item: { subject: "E", cmid: 5 }, files: [] };
+      const p4 = sendSubmission();
+      submitting = { item: { subject: "F", cmid: 6 }, files: [] };
+      calls[3].res({ state: "submitted" }); await p4;
       console.log(JSON.stringify([renders, toasts, calls[0].body.cmid]));
     """)
-    assert renders == ["sending:A", "sending:C", "sending:D", "done:D"]
-    assert toasts == ["✓ «A» сдано", "⚠️ «C» не сдано: СДО упал"] and cmid == 1
+    assert renders == ["sending:A", "sending:C", "sending:D", "done:D", "sending:E"]
+    assert toasts == ["⚠️ «A»: проверь статус в СДО", "⚠️ «C»: проверь статус в СДО", "✓ «E» сдано"]
+    assert cmid == 1
 
 
 CHAT_STUBS = """

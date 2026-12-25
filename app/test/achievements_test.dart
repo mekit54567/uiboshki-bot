@@ -87,6 +87,16 @@ void main() {
     expect(AchStore.has('clean'), isTrue);
   });
 
+  test('черновик и неподтверждённая отправка не приносят достижений', () async {
+    for (final state in [null, true, 'unknown', 'draft', 'pending']) {
+      await api('POST', '/sdo/submit', {'deadline_id': 3}, {'state': state});
+    }
+    await api('POST', '/sdo/submit', {'deadline_id': 3}, {});
+    expect(AchStore.has('submit'), isFalse);
+    expect(AchStore.has('early'), isFalse);
+    expect(AchStore.has('calm'), isFalse);
+  });
+
   test('сдал из приложения: за три дня — «Заранее», три раза не в последний день — «Без паники»', () async {
     await api('GET', '/deadlines', null, {
       'items': [
@@ -95,15 +105,15 @@ void main() {
         {'id': 3, 'due_date': '2026-10-16'},
       ],
     });
-    await api('POST', '/sdo/submit', {'deadline_id': 3});
+    await api('POST', '/sdo/submit', {'deadline_id': 3}, {'state': 'submitted'});
     expect(AchStore.has('submit'), isTrue);
     expect(AchStore.has('early'), isFalse); // за день — ещё не «заранее»
-    await api('POST', '/sdo/submit', {'deadline_id': 3});
-    await api('POST', '/sdo/submit', {'deadline_id': 2}); // в последний день — серия сначала
-    await api('POST', '/sdo/submit', {'deadline_id': 3});
-    await api('POST', '/sdo/submit', {'deadline_id': 3});
+    await api('POST', '/sdo/submit', {'deadline_id': 3}, {'state': 'submitted'});
+    await api('POST', '/sdo/submit', {'deadline_id': 2}, {'state': 'submitted'}); // в последний день — серия сначала
+    await api('POST', '/sdo/submit', {'deadline_id': 3}, {'state': 'submitted'});
+    await api('POST', '/sdo/submit', {'deadline_id': 3}, {'state': 'submitted'});
     expect(AchStore.has('calm'), isFalse);
-    await api('POST', '/sdo/submit', {'deadline_id': 1});
+    await api('POST', '/sdo/submit', {'deadline_id': 1}, {'state': 'submitted'});
     expect(AchStore.has('early'), isTrue);
     expect(AchStore.has('calm'), isTrue);
   });

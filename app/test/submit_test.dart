@@ -129,9 +129,27 @@ void main() {
       ),
     );
     expect(find.text('Сдано'), findsNothing);
-    expect(find.text('Файл в СДО'), findsOneWidget);
+    expect(find.text('Проверь сдачу в СДО'), findsOneWidget);
     expect(find.textContaining('не подтвердил'), findsOneWidget);
   });
+
+  for (final (label, response) in <(String, Map<String, Object?>)>[
+    ('нет поля', {'status': 'Отправлено для оценивания'}),
+    ('нет значения', {'state': null}),
+    ('логическое значение', {'state': true}),
+    ('незнакомый статус', {'state': 'processing'}),
+  ]) {
+    testWidgets('СДО без подтверждения ($label) не показывает успех', (t) async {
+      phone(t);
+      final requests = <String>[];
+      await sendZip(t, fakeApi(requests: requests, overrides: {'POST /api/sdo/submit': response}));
+      expect(find.text('Проверь сдачу в СДО'), findsOneWidget);
+      expect(find.text('Сдано'), findsNothing);
+      expect(find.text('Отлично'), findsNothing);
+      expect(find.byType(CapyHop), findsNothing);
+      expect(requests.where((r) => r == 'POST /api/sdo/submit'), hasLength(1));
+    });
+  }
 
   testWidgets('связь оборвалась во время сдачи — не «файл не ушёл»', (t) async {
     phone(t);
