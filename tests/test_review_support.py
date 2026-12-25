@@ -11,7 +11,7 @@ from fastapi import FastAPI
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case,expected", [
     ("ok", 200), ("missing", 404), ("chat", 403), ("blocked", 403),
-    ("bad_file", 502), ("network", 502), ("local", 400),
+    ("bad_file", 502), ("network", 502), ("photo", 200), ("local", 400),
 ])
 async def test_homework_send_boundary(monkeypatch, case, expected):
     from kapibara.core import ratelimit
@@ -19,12 +19,16 @@ async def test_homework_send_boundary(monkeypatch, case, expected):
     from webapp import deps
     from webapp.routes.deadlines import router
 
-    item = {"id": 7, "subject": "Тест", "content": "", "file_id": "synthetic", "file_type": "document"}
+    item = {"id": 7, "subject": "Тест", "content": "", "file_id": "synthetic",
+            "file_type": "photo" if case == "photo" else "document"}
 
     async def homework(_limit):
         return [] if case == "missing" else [item]
 
     class FakeBot:
+        async def send_photo(self, *args, **kwargs):
+            return True
+
         async def send_document(self, *args, **kwargs):
             method = SendDocument(chat_id=222, document="synthetic")
             if case == "chat":
@@ -102,3 +106,68 @@ async def test_lecture_search_synthetic_concurrency(db, monkeypatch):
     assert total >= 200
     results = await asyncio.wait_for(asyncio.gather(*(ss.search("регрессия коэффициенты") for _ in range(24))), 90)
     assert all(result and all(hit["subject"] == "Анализ данных" for hit in result) for result in results)
+
+
+@pytest.mark.asyncio
+async def test_morning_broadcast_continues_after_telegram_refusals(monkeypatch):
+    from aiogram.methods import SendMessage
+    import database
+    from database import inbox
+    from kapibara.features.groups import optional_subjects
+    from kapibara.features.notifications import delivery, prefs
+    from kapibara.jobs import scheduler
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    async def all_users():
+        return list(range(1000, 1028))
+
+    async def raw_of(_gid):
+        return None, None
+
+    async def group_raws():
+        return raw_of
+
+    async def preferences(_uid):
+        return {**prefs.merge(None), "weather": False, "campus": False, "skip_empty": False}
+
+    async def schedule(_gid):
+        return "Синтетическое расписание"
+
+    async def get_user(_uid):
+        return None
+
+    async def push(*_args, **_kwargs):
+        return 0
+
+    class FakeBot:
+        def __init__(self):
+            self.attempted = []
+            self.delivered = []
+
+        async def send_message(self, uid, *_args, **_kwargs):
+            self.attempted.append(uid)
+            method = SendMessage(chat_id=uid, text="test")
+            if uid < 1021:
+                raise TelegramForbiddenError(method, "blocked")
+            if uid < 1027:
+                raise TelegramBadRequest(method, "chat not found")
+            self.delivered.append(uid)
+
+    monkeypatch.setattr(scheduler, "get_all_subscribed_users", all_users)
+    monkeypatch.setattr(scheduler, "_group_raws", group_raws)
+    monkeypatch.setattr(scheduler, "get_today_schedule", schedule)
+    monkeypatch.setattr(scheduler, "pace", nothing)
+    monkeypatch.setattr(database, "get_user_group", nothing)
+    monkeypatch.setattr(database, "get_user", get_user)
+    monkeypatch.setattr(inbox, "add", nothing)
+    monkeypatch.setattr(optional_subjects, "apply_for", nothing)
+    monkeypatch.setattr(prefs, "get", preferences)
+    monkeypatch.setattr(prefs, "allowed", lambda *_: True)
+    monkeypatch.setattr(prefs, "quiet_now", lambda *_: False)
+    monkeypatch.setattr(delivery, "push", push)
+    bot = FakeBot()
+    await scheduler.send_morning_schedule(bot)
+    assert bot.attempted == list(range(1000, 1028))
+    assert bot.delivered == [1027]
