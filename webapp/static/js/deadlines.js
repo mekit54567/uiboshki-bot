@@ -4,8 +4,7 @@
 // ── Дедлайны ──────────────────────────────────────────────────────────────
 
 function daysUntil(iso) {
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  return Math.round((new Date(iso + "T00:00:00") - today) / 86400000);
+  return isoDays(iso) - isoDays(mskToday());
 }
 
 function dueBadge(item) {
@@ -15,7 +14,7 @@ function dueBadge(item) {
   // Срок по-человечески: «чт, 8 окт · через 6 дн.» вместо «8.10» (дизайн-ревью, п. 15).
   // Просрочено вчера — как раньше «просрочено · 18:00», давно — «пн, 28 сен · 4 дн. назад».
   const label = days === -1 ? "просрочено" + (item.due_time ? " · " + item.due_time : "")
-    : humanDate(item.due_date, { time: item.due_time });
+    : humanDate(item.due_date, { time: item.due_time, today: mskToday() }) + deadlineZone(item);
   return '<span class="chip ' + cls + '">' + escapeHtml(label) + '</span>';
 }
 
@@ -252,7 +251,7 @@ function quickDates(now) {
 }
 
 function renderQuickDates() {
-  document.getElementById("nd-quick").innerHTML = quickDates(new Date()).map(q =>
+  document.getElementById("nd-quick").innerHTML = quickDates(new Date(mskToday() + "T12:00:00")).map(q =>
     '<button type="button" data-date="' + q.date + '" onclick="pickQuickDate(this)">' + q.label + '</button>'
   ).join("");
   syncQuickDates();
@@ -292,7 +291,7 @@ function openAddSheet(id) {
     document.getElementById("nd-time").value = item.due_time || "";
     document.getElementById("nd-desc").value = item.description || "";
   } else {
-    const d = new Date(); d.setDate(d.getDate() + 7);
+    const d = new Date(mskToday() + "T12:00:00"); d.setDate(d.getDate() + 7);
     ["nd-subject", "nd-desc"].forEach(x => document.getElementById(x).value = "");
     document.getElementById("nd-date").value = isoDate(d);
     document.getElementById("nd-time").value = "23:59";

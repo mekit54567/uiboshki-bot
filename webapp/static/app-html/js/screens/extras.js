@@ -219,14 +219,14 @@ Ach.capyTouched = (at) => AcStore.capyTouched(at);
 const _acGet = Api.get.bind(Api), _acPost = Api.post.bind(Api);
 const _acPut = Api.put.bind(Api), _acDel = Api.del.bind(Api);
 const acNeedLogin = () => new ApiError("Войди, чтобы открыть это", 401);
-Api.get = async function (path) {
+Api.get = async function (path, onCached) {
   if (!Api.token && !/^\/(auth\/|meta|legal\/)/.test(path)) {
     // без входа: только публичный поиск и расписание через /guest/…
     if (path === "/pins") return { items: [] };
-    if (path.startsWith("/search") || path.startsWith("/target/")) return _acGet("/guest" + path);
+    if (path.startsWith("/search") || path.startsWith("/target/")) return _acGet("/guest" + path, onCached);
     throw acNeedLogin();
   }
-  const r = await _acGet(path);
+  const r = await _acGet(path, onCached);
   if (Api.token && !Api.offline) AcStore.onApi("GET", path, null, r);
   return r;
 };

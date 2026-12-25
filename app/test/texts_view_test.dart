@@ -77,7 +77,7 @@ void main() {
 
   testWidgets('неделя: пустой день одинаково лентой и по дням, день недели с заглавной', (t) async {
     phone(t);
-    final monday = mondayOf(now());
+    final monday = mondayOf(campusTime(now()));
     final api = fakeApi(
       overrides: {
         'GET /api/week?start=${iso(monday)}': {'week': 6, 'days': []},
@@ -86,7 +86,7 @@ void main() {
     );
     await t.pumpWidget(_wrap(WeekScreen(api: api)));
     await settle(t);
-    final head = dayHead(now(), today: true);
+    final head = dayHead(campusTime(now()), today: true);
     expect(head[0], head[0].toUpperCase());
     expect(find.text(head), findsOneWidget);
     expect(find.text(noLessonsTitle), findsWidgets);

@@ -54,8 +54,8 @@ Map<String, Object?> _notify({String profile = 'important', bool quiet = true, b
 };
 
 Map<String, Object?> _inbox() {
-  final today = iso(now());
-  final yesterday = iso(now().subtract(const Duration(days: 1)));
+  final today = iso(campusTime(now()));
+  final yesterday = iso(campusTime(now()).subtract(const Duration(days: 1)));
   return {
     'items': [
       {

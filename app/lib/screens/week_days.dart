@@ -23,7 +23,7 @@ class WeekDays extends StatefulWidget {
 }
 
 class _WeekDaysState extends State<WeekDays> {
-  late final String _today = iso(now());
+  String get _today => iso(campusTime(now()));
   late int _selected = _start();
   int _dir = 1; // куда уехал день: 1 — вперёд, -1 — назад
 

@@ -156,7 +156,7 @@ class _InboxBody extends StatelessWidget {
     final s = AppStyle.of(context);
     final p = s.p;
     final items = [for (final i in (data['items'] as List? ?? const [])) Map<String, dynamic>.from(i as Map)];
-    final today = now();
+    final today = campusTime(now());
     final days = <String, List<Map<String, dynamic>>>{};
     for (final i in items) {
       days.putIfAbsent(inboxDay('${i['at'] ?? ''}', today), () => []).add(i);

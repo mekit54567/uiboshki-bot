@@ -20,10 +20,10 @@ def test_morning():
     events = [_ev(10, 40, "ПР ООП", "И-201 (МП-1)"), _ev(9, 0)]
     title, body = scheduler.morning_push(events, "В-78", {"weather": True, "campus": True},
                                          "☁️ +3°, пасмурно, ощущается +1° · куртка")
-    assert title == "Сегодня: 2 пары с 09:00, В-78, МП-1"
+    assert title == "Сегодня: 2 пары с 09:00 МСК, В-78, МП-1"
     assert body == "Первая — Анализ данных, лекция · А-1 (В-78) · ☁️ +3°, пасмурно, ощущается +1°"
     title, body = scheduler.morning_push(events, "В-78", {"weather": False, "campus": False}, "☁️")
-    assert title == "Сегодня: 2 пары с 09:00" and "☁️" not in body
+    assert title == "Сегодня: 2 пары с 09:00 МСК" and "☁️" not in body
     assert scheduler.morning_push([], "В-78", {"weather": False}, "") == ("Сегодня пар нет", "Отдыхай")
 
 
@@ -36,24 +36,36 @@ def test_lesson():
 def test_deadlines():
     from kapibara.jobs import scheduler
     one = [{"subject": "Практика 2 · Анализ данных (Экз)", "due_date": "2026-10-06", "due_time": "23:59"}]
-    assert scheduler.deadlines_push(one, TODAY) == ("Завтра до 23:59: Практика 2", "Анализ данных (Экз)")
+    assert scheduler.deadlines_push(one, TODAY) == ("Завтра до 23:59 МСК: Практика 2", "Анализ данных (Экз)")
     many = one + [{"subject": "Лаба 3", "due_date": "2026-10-05"}, {"subject": "Эссе", "due_date": "2026-10-08"}]
     title, body = scheduler.deadlines_push(many, TODAY)
     assert title == "3 срока за 3 дня, ближайший сегодня"
-    assert body == "Лаба 3 — сегодня; Практика 2 — завтра до 23:59; Эссе — в чт"
+    assert body == "Лаба 3 — сегодня; Практика 2 — завтра до 23:59 МСК; Эссе — в чт"
+
+
+def test_same_push_on_either_side_of_local_midnight():
+    from zoneinfo import ZoneInfo
+    from kapibara.jobs import scheduler
+    task = {"subject": "Практика", "due_date": "2026-12-27", "due_time": "23:59"}
+    moscow = datetime(2026, 12, 27, 18, 30, tzinfo=TZ)
+    local = moscow.astimezone(ZoneInfo("Asia/Vladivostok"))
+    assert local.day == 28 and local.hour == 1
+    for instant in (local, moscow):
+        title, _ = scheduler.deadlines_push([task], instant.astimezone(TZ).date())
+        assert title == "Сегодня до 23:59 МСК: Практика"
 
 
 def test_new_tasks():
     from kapibara.features.notifications import new_tasks
     task = {"subject": "Практика 3 · Анализ данных", "due_date": "2026-10-08", "due_time": "23:59"}
     assert new_tasks.headline([task], today=TODAY) == ("Новое задание: Практика 3",
-                                                       "Анализ данных · сдать в чт до 23:59")
+                                                       "Анализ данных · сдать в чт до 23:59 МСК")
     moved = dict(task, was="2026-10-06")
     assert new_tasks.headline([], [moved], today=TODAY) == (
-        "Перенесли срок: Практика 3", "Анализ данных · теперь в чт до 23:59, было 6 октября")
+        "Перенесли срок: Практика 3", "Анализ данных · теперь в чт до 23:59 МСК, было 6 октября")
     title, body = new_tasks.headline([task, dict(task, subject="Тест 1")], [moved], today=TODAY)
     assert title == "В СДО новое: 2 задания, 1 перенос"
-    assert body.startswith("Практика 3 — в чт до 23:59; Тест 1")
+    assert body.startswith("Практика 3 — в чт до 23:59 МСК; Тест 1")
 
 
 def test_grades():
@@ -71,7 +83,7 @@ def test_quiz():
     d = {"subject": "Тест 2 · ООП", "due_date": "2026-10-05", "due_time": "12:30"}
     assert quiz_alerts.push_head(d, "r30", 30, 20, now) == ("Через 30 мин закрывается тест",
                                                             "Тест 2 · ООП · 20 мин на попытку")
-    assert quiz_alerts.push_head(d, "open", 0, None, now) == ("Открыли тест: Тест 2", "ООП · сдать сегодня до 12:30")
+    assert quiz_alerts.push_head(d, "open", 0, None, now) == ("Открыли тест: Тест 2", "ООП · сдать сегодня до 12:30 МСК")
 
 
 @pytest.mark.asyncio

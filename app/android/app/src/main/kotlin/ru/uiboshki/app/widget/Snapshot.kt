@@ -109,6 +109,14 @@ object Schedule {
     fun mskDate(t: Long): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = msk }.format(Date(t))
 
+    /** Пояс устройства перечитывается при отрисовке даже со старым снимком. */
+    fun localClock(t: Long, zone: TimeZone = TimeZone.getDefault()): String? {
+        if (zone.getOffset(t) == msk.getOffset(t)) return null
+        val pattern = if (mskDate(t) == SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                .apply { timeZone = zone }.format(Date(t))) "HH:mm" else "dd.MM HH:mm"
+        return SimpleDateFormat(pattern, Locale.US).apply { timeZone = zone }.format(Date(t))
+    }
+
     /** Минут до момента с округлением вверх: за 30 секунд до начала — «1», не «0». */
     fun minutesUntil(now: Long, t: Long): Int = ((t - now + MINUTE - 1) / MINUTE).toInt().coerceAtLeast(0)
 

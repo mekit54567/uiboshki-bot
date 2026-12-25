@@ -129,8 +129,8 @@ void main() {
     final list = t.getRect(find.byType(CustomScrollView));
     final today = t.getTopLeft(find.textContaining('· сегодня'));
     expect(today.dy - list.top, lessThan(40));
-    final monday = mondayOf(now());
-    if (now().weekday > 1) {
+    final monday = mondayOf(campusTime(now()));
+    if (campusTime(now()).weekday > 1) {
       // понедельник построен, но выше экрана — до него долистать
       final mon = find.textContaining('${monday.day} ${monthsGen[monday.month - 1]}', skipOffstage: false);
       expect(mon, findsOneWidget);

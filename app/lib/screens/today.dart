@@ -236,32 +236,33 @@ class _TodayScreenState extends State<TodayScreen> {
 
   Future<TodayData> _load() async {
     final api = widget.api;
+    final clock = campusTime(now());
+    final today = iso(clock);
+    final tomorrow = iso(clock.add(const Duration(days: 1)));
     // имя, группа и неделя — только для шапки: не пришли — экран всё равно есть
     Future<dynamic> extra(String path) => api.get(path).then<dynamic>((v) => v, onError: (_) => null);
+    var cachedToday = false;
     final res = await Future.wait([
-      api.get('/today'),
+      api.get('/today', onCached: () => cachedToday = true),
       extra('/me'),
-      extra('/week?start=${iso(mondayOf(now()))}'),
-      extra('/day?date=${iso(now().add(const Duration(days: 1)))}'),
+      extra('/week?start=${iso(mondayOf(clock))}'),
+      extra('/day?date=$tomorrow'),
     ]);
     final j = res[0];
-    final today = iso(now());
     var lessonsJson = j['lessons'] as List;
     var cancelledJson = j['cancelled'] as List? ?? const [];
     var tf = j['tomorrow_first'];
     var weather = '${j['weather'] ?? ''}';
     var tomorrowJson = res[3] is Map && res[3]['lessons'] is List ? res[3]['lessons'] as List : const [];
     var stale = false;
-    // Б1: утром из памяти телефона приходит вчерашний «Сегодня». Из запаса —
-    // не показываем (экран ждёт сеть); без сети — пары на сегодня из
-    // сохранённого дня (вкладка «Неделя»), а нет его — честно говорим.
-    if ('${j['date'] ?? today}' != today && (Api.cacheOnly || api.offlineSince.value != null)) {
-      if (Api.cacheOnly) throw StateError('в запасе не сегодняшний день');
+    // Утром в памяти ещё вчерашний «Сегодня». Пары берём из сохранённого
+    // дня «Недели», даже если другие запросы в это время прошли по сети.
+    if ('${j['date'] ?? today}' != today && cachedToday) {
       final day = await Api.fromCache(() => api.get('/day?date=$today'));
       if (day is! Map || day['lessons'] is! List) {
         throw ApiError('Расписание на сегодня ещё не загружено — нужен интернет.');
       }
-      final next = await Api.fromCache(() => api.get('/day?date=${iso(now().add(const Duration(days: 1)))}'));
+      final next = await Api.fromCache(() => api.get('/day?date=$tomorrow'));
       lessonsJson = day['lessons'] as List;
       cancelledJson = day['cancelled'] as List? ?? const [];
       tomorrowJson = next is Map && next['lessons'] is List ? next['lessons'] as List : const [];
@@ -284,7 +285,7 @@ class _TodayScreenState extends State<TodayScreen> {
     // свободный день и завтра свободно — когда ближайшая пара (только новый вид её пишет)
     final fresh = mounted && (context.getInheritedWidgetOfExactType<AppStyle>()?.fresh ?? false);
     final nextDay = lessonsJson.isEmpty && tomorrowJson.isEmpty && scheduleOk && fresh
-        ? await _nextDay(extra, days)
+        ? await _nextDay(extra, days, clock)
         : null;
     final data = TodayData(
       lessons,
@@ -310,8 +311,12 @@ class _TodayScreenState extends State<TodayScreen> {
   }
 
   /// Ближайший день с парами после завтра: эта неделя, не нашлось — следующая.
-  static Future<({DateTime day, String start})?> _nextDay(Future<dynamic> Function(String) extra, List? days) async {
-    final after = iso(now().add(const Duration(days: 1)));
+  static Future<({DateTime day, String start})?> _nextDay(
+    Future<dynamic> Function(String) extra,
+    List? days,
+    DateTime clock,
+  ) async {
+    final after = iso(clock.add(const Duration(days: 1)));
     String? pick(List? ds) {
       for (final d in ds ?? const []) {
         if (d is Map && '${d['date']}'.compareTo(after) > 0 && (d['dots'] as List? ?? const []).isNotEmpty) {
@@ -323,7 +328,7 @@ class _TodayScreenState extends State<TodayScreen> {
 
     var date = pick(days);
     if (date == null) {
-      final next = await extra('/week?start=${iso(mondayOf(now()).add(const Duration(days: 7)))}');
+      final next = await extra('/week?start=${iso(mondayOf(clock).add(const Duration(days: 7)))}');
       date = pick(next is Map && next['days'] is List ? next['days'] as List : null);
     }
     if (date == null) return null;
@@ -335,6 +340,7 @@ class _TodayScreenState extends State<TodayScreen> {
 
   @override
   Widget build(BuildContext context) => Loader<TodayData>(
+    key: ValueKey(iso(campusTime(now()))),
     load: _load,
     onUnauthorized: widget.onUnauthorized,
     builder: (context, d, reload) => AppStyle.of(context).fresh
@@ -409,6 +415,7 @@ class _TodayTopState extends State<TodayTop> {
   Widget build(BuildContext context) {
     final s = AppStyle.of(context);
     final data = widget.data;
+    final clocks = campusClocks(now());
     final wx = weatherBrief(data.weather);
     final details = weatherDetails(data.weather);
     final head = [if (data.group.isNotEmpty) data.group, if (data.week != null) '${data.week} неделя'].join(' · ');
@@ -468,6 +475,11 @@ class _TodayTopState extends State<TodayTop> {
                             ),
                         ],
                       ),
+                      if (clocks.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(clocks, style: s.body(12, color: s.p.muted)),
+                        ),
                       AnimatedSize(
                         duration: const Duration(milliseconds: 320),
                         curve: Curves.easeOutCubic,
@@ -634,6 +646,7 @@ class _MainView extends StatelessWidget {
     final s = AppStyle.of(context);
     final t = now();
     final lessons = data.lessons;
+    final active = data.soon.where((d) => d.dueAt.isAfter(t)).toList();
     Lesson? current, next;
     for (final l in lessons) {
       if (l.startAt == null || l.endAt == null) continue;
@@ -734,11 +747,11 @@ class _MainView extends StatelessWidget {
         ],
         // ближайшие три срока; «горит» — только если есть срок в ближайшие
         // три дня, иначе просто «сдать» (владелец, 11.10: «Завтра и сроки»)
-        if (data.soon.isNotEmpty) ...[
-          Section(data.soon.any((d) => d.due.difference(t).inDays < 3) ? 'горит' : 'сдать'),
+        if (active.isNotEmpty) ...[
+          Section(active.any((d) => d.dueAt.difference(t).inDays < 3) ? 'горит' : 'сдать'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Space.l),
-            child: _SoonList(data.soon, at: t),
+            child: _SoonList(active, at: t),
           ),
         ] else if (free) ...[
           const Section('сдать'),
@@ -787,6 +800,7 @@ class _NextFocus extends StatelessWidget {
         Text(label, style: s.body(13, color: p.muted)),
         const SizedBox(height: 4),
         Text(lesson.start, style: s.number(52)),
+        if (lesson.localTime.isNotEmpty) Text('Местное ${lesson.localTime}', style: s.body(13, color: p.muted)),
         const SizedBox(height: Space.s),
         _Name(lesson, onOpen: onOpen),
         const SizedBox(height: Space.m),
@@ -1188,6 +1202,7 @@ class LessonCard extends StatelessWidget {
                               ? s.name(15).copyWith(decoration: TextDecoration.lineThrough, color: p.muted)
                               : s.name(15),
                         ),
+                        if (l.localTime.isNotEmpty) Text('Местное ${l.localTime}', style: s.body(12, color: p.muted)),
                         if (l.kind.isNotEmpty) ...[
                           const SizedBox(height: 5),
                           dotLine(gone ? p.muted : c, l.kindLabel, s.body(13, color: p.muted)),
@@ -1334,6 +1349,8 @@ class LessonList extends StatelessWidget {
                                       : s.name(15),
                                 ),
                                 const SizedBox(height: 5),
+                                if (l.localTime.isNotEmpty)
+                                  Text('Местное ${l.localTime}', style: s.body(12, color: p.muted)),
                                 RoomLine(l, extra: [if (showGroups && l.groups.isNotEmpty) l.groups], live: live),
                               ],
                             ),
@@ -1500,7 +1517,7 @@ class _SoonList extends StatelessWidget {
             Builder(
               builder: (context) {
                 final d = items[i];
-                final left = d.due.difference(at);
+                final left = d.dueAt.difference(at);
                 final hot = left.inHours < 24;
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: Space.l, vertical: 11),

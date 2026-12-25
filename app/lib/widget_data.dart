@@ -24,9 +24,6 @@ const widgetSnapshotVersion = 1;
 const _weekdaysCaps = ['ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ', 'ВС'];
 const _monthsCaps = ['ЯНВ', 'ФЕВ', 'МАР', 'АПР', 'МАЯ', 'ИЮН', 'ИЮЛ', 'АВГ', 'СЕН', 'ОКТ', 'НОЯ', 'ДЕК'];
 
-/// Момент «дата + ЧЧ:ММ» по Москве — когда у пары нет start_iso (старый сервер).
-DateTime? mskAt(String date, String hm) => hm.isEmpty ? null : DateTime.tryParse('${date}T$hm:00+03:00');
-
 /// Следующий день после «2026-10-08».
 String nextDate(String date) {
   final d = DateTime.parse(date);
@@ -57,12 +54,6 @@ Map<String, Object?> widgetLesson(Lesson l, String date) {
     'r': splitRoom(l.room).code,
     'k': l.kind,
   };
-}
-
-/// «09:40» по Москве.
-String mskHm(DateTime t) {
-  final m = t.toUtc().add(const Duration(hours: 3));
-  return '${m.hour.toString().padLeft(2, '0')}:${m.minute.toString().padLeft(2, '0')}';
 }
 
 /// Блок подряд идущих пар (5 пар военки) — по паре на запись: виджет считает
@@ -101,8 +92,8 @@ Map<String, Object?>? hotDeadline(Iterable<Deadline> list, DateTime at) {
   DateTime? bestDue;
   for (final d in list) {
     if (d.done) continue;
-    final due = mskAt(d.dueDate, d.dueTime.isEmpty ? '23:59' : d.dueTime);
-    if (due == null || !due.isAfter(at) || due.difference(at) > const Duration(days: 3)) continue;
+    final due = d.dueAt;
+    if (!due.isAfter(at) || due.difference(at) > const Duration(days: 3)) continue;
     if (bestDue == null || due.isBefore(bestDue)) {
       best = d;
       bestDue = due;

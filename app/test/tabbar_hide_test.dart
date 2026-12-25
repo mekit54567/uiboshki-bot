@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uiboshki/api/campus_time.dart';
 import 'package:uiboshki/main.dart';
 import 'package:uiboshki/screens/week.dart';
 import 'package:uiboshki/widgets/capsule_tabbar.dart';
@@ -31,7 +32,7 @@ String _d(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.da
 /// Неделя стенда (5–11 октября) переезжает на текущую; [short] — без пар.
 Map<String, Object?> week({bool short = false}) {
   final fx = demoFixtures();
-  final monday = mondayOf(now());
+  final monday = mondayOf(campusTime(now()));
   Object? move(Object? v) {
     var s = jsonEncode(v);
     for (var i = 0; i < 7; i++) {

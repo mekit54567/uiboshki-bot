@@ -14,7 +14,7 @@ import 'util.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({'uib_toured': true}));
 
-  final today = {'GET /api/today': Map<String, dynamic>.from(demoFixtures()['GET /api/today'])..['date'] = iso(now())};
+  final today = {'GET /api/today': Map<String, dynamic>.from(demoFixtures()['GET /api/today'])..['date'] = iso(campusTime(now()))};
 
   for (final design2 in [true, false]) {
     testWidgets('медленная сеть: запас сразу, строк о загрузке нет (design2: $design2)', (t) async {

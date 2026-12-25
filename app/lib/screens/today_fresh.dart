@@ -45,11 +45,11 @@ class _FreshView extends StatelessWidget {
     // «важно» — сроки ближайших суток; остальные ближайшие — тихим списком ниже
     final hot = [
       for (final d in data.soon)
-        if (d.due.difference(t).inHours < 24) d,
+        if (d.dueAt.isAfter(t) && d.dueAt.difference(t).inHours < 24) d,
     ];
     final later = [
       for (final d in data.soon)
-        if (!hot.contains(d)) d,
+        if (d.dueAt.isAfter(t) && !hot.contains(d)) d,
     ];
     final focusLesson = current ?? next;
 
@@ -93,7 +93,7 @@ class _FreshView extends StatelessWidget {
       title = lessons.isEmpty ? 'Сегодня пар нет' : 'Пары закончились';
       final tf = data.tomorrowFirst;
       if (hot.isNotEmpty) {
-        hero = [const _FreshLabel('до срока'), _Countdown(minutes: minutesTo(t, hot.first.due), color: p.accent)];
+        hero = [const _FreshLabel('до срока'), _Countdown(minutes: minutesTo(t, hot.first.dueAt), color: p.accent)];
       } else if (tf != null) {
         hero = [const _FreshLabel('завтра первая пара в'), Text(tf.start, style: s.number(52))];
       } else {
@@ -152,9 +152,9 @@ class _FreshView extends StatelessWidget {
             pose: CapyPose.joy,
             capy: banner == null,
             title: 'Сегодня пар нет',
-            text: freeDayText(t, data.tomorrowFirst, data.nextDay),
+            text: freeDayText(campusTime(t), data.tomorrowFirst, data.nextDay),
           ),
-          if (data.soon.isNotEmpty) ...[
+          if (hot.isNotEmpty || later.isNotEmpty) ...[
             const Section('но кое-что ждёт'),
             ...hotCards,
             if (later.isNotEmpty) pad(_SoonList(later, at: t)),
@@ -383,6 +383,8 @@ class _NowCard extends StatelessWidget {
               ],
             ],
           ),
+          if (lesson.localTime.isNotEmpty)
+            Text('Местное ${lesson.localTime}', style: s.body(13, color: p.muted)),
           if (after.text.isNotEmpty) ...[
             const SizedBox(height: Space.s),
             Text(
@@ -412,8 +414,8 @@ class _HotCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppStyle.of(context);
     final p = s.p;
-    final today = d.dueDate == iso(at);
-    final time = d.dueTime.isEmpty ? '23:59' : d.dueTime;
+    final today = d.dueDate == iso(campusTime(at));
+    final time = (d.dueTime.isEmpty ? '23:59' : d.dueTime) + campusSuffix(d.dueAt);
     return Tile(
       key: Key('today:hot:${d.id}'),
       border: p.danger.withValues(alpha: 0.55),
@@ -433,7 +435,7 @@ class _HotCard extends StatelessWidget {
                 Text(d.subject, style: s.name(15), maxLines: 2, overflow: TextOverflow.ellipsis),
                 const SizedBox(height: 3),
                 Text(
-                  '${today ? 'сдать до $time' : 'сдать завтра до $time'} · ${leftText(d.due.difference(at))}',
+                  '${today ? 'сдать до $time' : 'сдать завтра до $time'} · ${leftText(d.dueAt.difference(at))}',
                   style: s.body(13, weight: FontWeight.w600, color: p.danger),
                 ),
               ],

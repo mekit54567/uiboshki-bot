@@ -88,23 +88,36 @@ Screens.today = {
   mount(body, screen) {
     let data = null, lessons = [], wxOpen = false, pastOpen = false, capyN = 0, taps = 0, tapTimer = 0;
     const load = async (fromCache = false) => {
-      const get = fromCache ? (p) => Promise.resolve(Api.cached(p)) : (p) => Api.get(p);
+      let cachedToday = fromCache;
+      const get = fromCache ? (p) => Promise.resolve(Api.cached(p)) : (p) => Api.get(p, () => {
+        if (p === "/today") cachedToday = true;
+      });
       const extra = (p) => get(p).catch(() => null);
       const today = isoDay();
-      const [j, me, week, tomorrow] = await Promise.all([get("/today"), extra("/me"), extra(`/week?start=${mondayOf()}`),
+      const [summary, me, week, tomorrow] = await Promise.all([get("/today"), extra("/me"), extra(`/week?start=${mondayOf()}`),
         extra(`/day?date=${addDays(today, 1)}`)]);
-      if (!j) return null;
-      if (fromCache && j.date && j.date !== today) return null;     // утром в запасе — вчерашний день
+      if (!summary) return null;
+      let j = summary;
+      if (cachedToday && j.date && j.date !== today) {
+        // После полуночи /today ещё вчерашний. Берём день из запаса «Недели».
+        const day = Api.cached(`/day?date=${today}`);
+        if (!day || !Array.isArray(day.lessons) || (day.date && day.date !== today)) {
+          if (fromCache) return null;
+          throw new ApiError("Расписание на сегодня ещё не загружено. Нужен интернет.");
+        }
+        j = { ...day, deadlines: summary.deadlines, tomorrow_first: tomorrow?.lessons?.[0] };
+      }
       const days = week && Array.isArray(week.days) ? week.days : null;
       const tmr = tomorrow && Array.isArray(tomorrow.lessons) ? tomorrow.lessons : [];
       // старый сервер этих полей не знает — расписание считаем живым
       const scheduleOk = j.schedule_ok !== false;
       const next = Theme.fresh && !(j.lessons || []).length && !tmr.length && scheduleOk ? await tdNextDay(extra, days, today) : null;
       return {
+        today,
         lessons: (j.lessons || []).map(lessonOf),
         cancelled: (j.cancelled || []).map(lessonOf),
         tf: j.tomorrow_first ? lessonOf(j.tomorrow_first) : null,
-        soon: ((j.deadlines && j.deadlines.soon) || []).filter((d) => (d.days ?? 0) >= 0),
+        soon: ((j.deadlines && j.deadlines.soon) || []).filter((d) => d.due_date >= today),
         weather: String(j.weather || ""),
         name: String((me && me.first_name) || "").trim(),
         group: me && me.group ? String(me.group.name || "") : "",
@@ -120,6 +133,7 @@ Screens.today = {
 
     const draw = () => {
       if (!data) return;
+      if (data.today !== isoDay()) { data = null; body.innerHTML = spinner(); refresh(); return; }
       const t = now(), h = msk(t).h, L = data.lessons;
       let current = null, next = null;
       for (const l of L) {
@@ -165,9 +179,10 @@ Screens.today = {
         list += section(`завтра · ${rest.length} ${plural(rest.length, "пара", "пары", "пар")}`);
         list += rest.map((l) => `<div class="hx" style="margin-bottom:var(--s)">${lessonCard(l, t, key(l))}</div>`).join("");
       }
-      if (data.soon.length) {
-        list += section(data.soon.some((d) => dueOf(d) - t < 3 * 864e5) ? "горит" : "сдать");
-        list += `<div class="hx">${soonList(data.soon, t)}</div>`;
+      const active = data.soon.filter((d) => dueOf(d) > t);
+      if (active.length) {
+        list += section(active.some((d) => dueOf(d) - t < 3 * 864e5) ? "горит" : "сдать");
+        list += `<div class="hx">${soonList(active, t)}</div>`;
       } else if (free) {
         list += section("сдать") + `<div class="hx"><div class="tile row" style="gap:var(--s)">${icon("task_alt", "", "font-size:17px;color:var(--ok)")}
           <span class="bd mut grow" style="--sz:14px">Открытых сроков нет</span></div></div>`;
@@ -193,7 +208,8 @@ Screens.today = {
       lessons = [];
       const key = (l) => { lessons.push(l); return lessons.length - 1; };
       const free = !L.length || (!current && !next);
-      const hot = data.soon.filter((d) => dueOf(d) - t < 864e5), later = data.soon.filter((d) => !hot.includes(d));
+      const active = data.soon.filter((d) => dueOf(d) > t);
+      const hot = active.filter((d) => dueOf(d) - t < 864e5), later = active.filter((d) => !hot.includes(d));
       const focusL = current || next;
       const label = (x) => `<div class="bd mut" style="--sz:13px;margin-bottom:2px">${esc(x)}</div>`;
       const unit = (x) => `<span class="bd b6 mut" style="--sz:18px;margin:0 6px">${x}</span>`;
@@ -248,15 +264,15 @@ Screens.today = {
         return `<button class="tile tf-now${current ? " live" : ""}" data-act="lesson" data-k="${key(l)}">
           <div class="row" style="align-items:flex-start;gap:0">
             <div style="width:52px;flex:none"><div class="bd b7" style="--sz:16px">${esc(l.start)}</div><div class="bd mut" style="--sz:12px">${esc(l.end)}</div></div>
-            <div class="grow"><div class="nm" style="--sz:16px">${esc(l.title)}</div>${sub ? `<div class="bd mut" style="--sz:13px;margin-top:3px">${esc(sub)}</div>` : ""}</div>
+            <div class="grow"><div class="nm" style="--sz:16px">${esc(l.title)}</div>${lessonLocal(l)}${sub ? `<div class="bd mut" style="--sz:13px;margin-top:3px">${esc(sub)}</div>` : ""}</div>
             ${room ? `<div style="margin-left:var(--s);flex:none">${room}</div>` : ""}</div>
           ${after ? `<div class="bd" style="--sz:13px;margin-top:var(--s);${warn ? "color:var(--warn);font-weight:700" : "color:var(--muted)"}">${esc(after)}</div>` : ""}</button>`;
       };
       const hotCard = (d) => {
-        const due = dueOf(d), today = d.due_date === isoDay(t), time = d.due_time || "23:59";
+        const due = dueOf(d), today = d.due_date === isoDay(t), time = (d.due_time || "23:59") + campusSuffix(due);
         return `<button class="tile tf-hot row" data-act="dl" style="margin-bottom:var(--s)">
           <div class="grow"><div class="nm clamp2" style="--sz:15px">${esc(d.subject)}</div>
-            <div class="bd b6" style="--sz:13px;color:var(--danger);margin-top:3px">${esc(`${today ? "сдать до " + time : "сдать завтра до " + time} · ${leftText(due - t)}`)}</div></div>
+            <div class="bd b6" style="--sz:13px;color:var(--danger);margin-top:3px">${esc(today ? "сдать до " + time : "сдать завтра до " + time)} · <span style="display:inline-block">${esc(leftText(due - t))}</span></div></div>
           <span class="tf-btn">${d.can_submit ? "Сдать" : "Открыть"}</span></button>`;
       };
       const rows = (items) => { const base = lessons.length; items.forEach((l) => key(l)); return `<div class="hx">${lessonList(items, t, { keyBase: base })}</div>`; };
@@ -289,7 +305,7 @@ Screens.today = {
       // пар нет весь день: капибара крупно, ниже — что ждёт и завтрашние пары
       if (!L.length && data.scheduleOk) {
         let free = top() + banner + freshEmpty("joy", "Сегодня пар нет", tdFreeText(isoDay(t), data.tf, data.next), { capy: !banner, id: "today-free" });
-        if (data.soon.length) free += section("но кое-что ждёт") + (hot.length ? `<div class="hx">${hot.map(hotCard).join("")}</div>` : "")
+        if (active.length) free += section("но кое-что ждёт") + (hot.length ? `<div class="hx">${hot.map(hotCard).join("")}</div>` : "")
           + (later.length ? `<div class="hx">${soonList(later, t)}</div>` : "");
         if (ahead.length) free += section(`отменили · ${pairs(ahead.length)}`) + rows(ahead);
         if (rest.length) free += section(`завтра · ${pairs(rest.length)}`) + rows(rest);
@@ -323,7 +339,7 @@ Screens.today = {
       const bell = Theme.fresh && data.inbox != null ? `<button class="td-bell" data-act="inbox" id="today-bell"
         aria-label="${data.inbox > 0 ? `Уведомления, новых: ${data.inbox}` : "Уведомления"}">${icon("notifications_none")}${data.inbox > 0 ? '<i class="td-bell-dot"></i>' : ""}</button>` : "";
       // под шапкой — опрос «какая тёмная лучше» (шаг 9), если пора; и в «Классике»
-      return `<div class="td-top">${chips}${bell}${card}</div>` + (window.darkAskCard ? darkAskCard() : "");
+      return `<div class="td-top">${chips}${bell}${card}</div>${campusClocks()}` + (window.darkAskCard ? darkAskCard() : "");
     };
 
     const nameRow = (l, key) => {
@@ -353,7 +369,7 @@ Screens.today = {
       if (l.startAt) tiles.push(infoTile("через", spanText(minutesTo(at, l.startAt)), { sub: l.teacher, act: ` data-act="lesson" data-k="${key(l)}"` }));
       else if (l.teacher) tiles.push(infoTile("ведёт", l.teacher, { fit: false, act: ` data-act="lesson" data-k="${key(l)}"` }));
       return `<div class="bd mut" style="--sz:13px">${esc(label)}</div>
-        <div class="num" style="--sz:52px;margin-top:4px">${esc(l.start)}</div>
+        <div class="num" style="--sz:52px;margin-top:4px">${esc(l.start)}</div>${lessonLocal(l)}
         <div style="height:var(--s)"></div>${nameRow(l, key)}<div style="height:var(--m)"></div>
         <div class="td-tiles">${tiles.join("")}</div>
         ${moving ? `<div class="row" style="gap:4px;margin-top:var(--s);color:var(--warn)">${icon("directions_walk", "", "font-size:16px")}
@@ -446,6 +462,7 @@ Screens.today = {
     load(true).then((d) => { if (d && !data) { data = d; draw(); } }).catch(() => {});
     body.innerHTML = spinner();
     refresh();
+    document.fonts.ready.then(fitTitle);
     const timer = setInterval(draw, 30000);
     screen.reload = refresh;
     pullRefresh(screen, refresh);

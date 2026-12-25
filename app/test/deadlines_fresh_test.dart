@@ -56,7 +56,7 @@ void main() {
     expect(find.text('Просрочено · 1'), findsOneWidget);
     expect(find.text('Готово · 1'), findsOneWidget);
     expect(find.byKey(const ValueKey('due:hot:1')), findsOneWidget);
-    expect(find.text('сегодня до 23:59'), findsOneWidget);
+    expect(find.text('сегодня до 23:59${campusSuffix(mskAt("2026-10-08", "23:59")!)}'), findsOneWidget);
     expect(find.text('Дальше'), findsOneWidget);
     expect(find.text('Курсовая: глава 1'), findsOneWidget);
     expect(find.text('Практика 2'), findsNothing); // просроченное — на своей полке
@@ -81,7 +81,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Активные · 2'), findsNothing);
     expect(find.text('1 сегодня'), findsOneWidget);
-    expect(find.text('до 23:59 · ещё не сдано'), findsOneWidget);
+    expect(find.text('до 23:59${campusSuffix(mskAt("2026-10-08", "23:59")!)} · ещё не сдано'), findsOneWidget);
     expect(find.text('ср 14 октября · время не указано'), findsOneWidget);
     expect(find.text('1 просрочена'), findsOneWidget);
     expect(find.text('срок был 2 октября'), findsOneWidget);

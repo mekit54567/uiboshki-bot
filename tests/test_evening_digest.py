@@ -49,20 +49,20 @@ def test_build_pairs_weather_deadlines(day):
     dls = [{"subject": "Лаба 3 · Анализ данных (Экз)", "due_date": "2026-10-13", "due_time": "23:59"},
            {"subject": "Практика <2>", "due_date": "2026-10-15", "due_time": None}]
     title, text = evening_digest.build(b"", TUE, dls, "В-78", "+2…+6°, дождь")
-    assert title == "Завтра: 3 пары с 09:00, В-78"
+    assert title == "Завтра: 3 пары с 09:00 МСК, В-78"
     lines = text.split("\n")
-    assert lines[0] == "🌙 <b>Завтра: 3 пары с 09:00, В-78</b>"
-    assert lines[1] == "+2…+6°, дождь. Сдать: Лаба 3 до 23:59, Практика &lt;2&gt; до чт."
+    assert lines[0] == "🌙 <b>Завтра: 3 пары с 09:00 МСК, В-78</b>"
+    assert lines[1] == "+2…+6°, дождь. Сдать: Лаба 3 до 23:59 МСК, Практика &lt;2&gt; до чт."
     assert lines[2] == "Первая — Физика, лекция · А-1 (В-78)"
     # без погоды и корпуса (тумблеры утренней рассылки) — строки нет
     title, text = evening_digest.build(b"", TUE, [], "В-78", "", campus=False)
-    assert title == "Завтра: 3 пары с 09:00" and len(text.split("\n")) == 2
+    assert title == "Завтра: 3 пары с 09:00 МСК" and len(text.split("\n")) == 2
 
 
 def test_build_other_campus(day):
     day([("09:00", "И-201 (МП-1)", "лекция", "Физика")])
     title, _ = evening_digest.build(b"", TUE, [], "В-78")
-    assert title == "Завтра: 1 пара с 09:00, МП-1 (не В-78)"
+    assert title == "Завтра: 1 пара с 09:00 МСК, МП-1 (не В-78)"
 
 
 def test_build_no_pairs_but_deadline(day):
@@ -136,7 +136,7 @@ async def test_send_only_enabled_and_at_their_time(db, world, day):
     await evening_digest.send_all(bot, NOW)
     assert [u for u, _ in sent] == [1]
     text = sent[0][1]
-    assert "Завтра: 3 пары с 09:00, В-78" in text and "+2°, дождь. Сдать: Лаба 3 до 23:59." in text
+    assert "Завтра: 3 пары с 09:00 МСК, В-78" in text and "+2°, дождь. Сдать: Лаба 3 до 23:59 МСК." in text
     assert "Сегодняшнее" not in text
     sent.clear()
     await evening_digest.send_all(bot, datetime(2026, 10, 12, 21, 0, tzinfo=TZ))
@@ -184,7 +184,7 @@ async def test_push_title_is_summary(db, world, day, monkeypatch):
     monkeypatch.setattr(delivery, "push", push)
     await evening_digest.send_all(bot, NOW)
     kind, title, body = pushed[0]
-    assert kind == "evening" and title == "Завтра: 3 пары с 09:00, В-78"
+    assert kind == "evening" and title == "Завтра: 3 пары с 09:00 МСК, В-78"
     assert body.startswith("+2°, дождь.") and "Завтра:" not in body
 
 

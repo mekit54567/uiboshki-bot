@@ -41,7 +41,7 @@ Lesson _l(String start) =>
 
 /// Сегодня и завтра пар нет, ближайшие — через три дня в 10:40.
 Map<String, Object?> _freeDay({List<Map<String, Object?>> soon = const [], Object? stale, bool ok = true}) {
-  final later = now().add(const Duration(days: 3));
+  final later = campusTime(now()).add(const Duration(days: 3));
   return {
     'GET /api/today': {
       'lessons': [],
@@ -56,7 +56,7 @@ Map<String, Object?> _freeDay({List<Map<String, Object?>> soon = const [], Objec
       'first_name': 'Аня',
       'group': {'id': 4928, 'name': 'УИБО-03-24', 'own': true},
     },
-    'GET /api/week?start=${iso(mondayOf(now()))}': {
+    'GET /api/week?start=${iso(mondayOf(campusTime(now())))}': {
       'week': 6,
       'days': [
         {
@@ -65,7 +65,7 @@ Map<String, Object?> _freeDay({List<Map<String, Object?>> soon = const [], Objec
         },
       ],
     },
-    'GET /api/day?date=${iso(now().add(const Duration(days: 1)))}': {'lessons': []},
+    'GET /api/day?date=${iso(campusTime(now()).add(const Duration(days: 1)))}': {'lessons': []},
     'GET /api/day?date=${iso(later)}': {
       'lessons': [
         {'start': '10:40', 'end': '12:10', 'title': 'Анализ данных', 'kind': 'лекция'},
@@ -130,8 +130,8 @@ void main() {
 
   testWidgets('пар нет: капибара крупно, ближайшая пара и «но кое-что ждёт»', (t) async {
     phone(t);
-    final later = now().add(const Duration(days: 3));
-    final due = now().add(const Duration(hours: 3));
+    final later = campusTime(now()).add(const Duration(days: 3));
+    final due = campusTime(now()).add(const Duration(hours: 3));
     await t.pumpWidget(
       _wrap(
         TodayScreen(

@@ -159,7 +159,7 @@ def test_home_starts_instantly_from_saved_day():
     # свежая — следом; имя — сразу из Telegram; пары сегодня — без /api/day.
     home = JS["js/home.js"]
     assert "readHomeSnap()" in home and "saveHomeSnap()" in home
-    assert "snap.today.date === isoDate(new Date())" in home          # только за сегодня
+    assert "snap.today.date === mskToday()" in home          # только за сегодняшний учебный день
     assert "tg.initDataUnsafe.user" in home
     assert "renderDay(list, todayData)" in home
 
@@ -874,6 +874,24 @@ def test_chat_remembers_attached_document_text():
     assert second["history"][0]["content"] == "Разбери этот файл.\n\n=== Файл «a.txt» ===\nNPV — это"
     assert "attachment" not in second and second["history"][-1]["content"] == "а что в конце?"
     assert saved.endswith("NPV — это")                                           # и после перезапуска
+
+
+@node
+def test_home_snapshot_uses_moscow_midnight_in_khabarovsk():
+    stubs = _js_fn(JS["js/core.js"], "isoDays") + _js_fn(JS["js/deadlines.js"], "daysUntil") + """
+      process.env.TZ = "Asia/Vladivostok";
+      const HOME_SNAP_KEY = "home.snap";
+      const localStorage = {getItem: () => JSON.stringify({today: {date: "2026-12-27"}})};
+    """
+    result = _front("js/home.js", ["mskToday", "readHomeSnap", "localClock", "deadlineZone"], stubs, """
+      Date.now = () => Date.parse("2026-12-28T01:30:00+10:00");
+      const out = [!!readHomeSnap(), daysUntil("2026-12-27"), localClock("2026-12-27T18:00:00+03:00"),
+                   deadlineZone({due_date: "2026-12-27", due_time: "23:59"})];
+      Date.now = () => Date.parse("2026-12-28T07:00:00+10:00");
+      out.push(!!readHomeSnap(), daysUntil("2026-12-27"));
+      console.log(JSON.stringify(out));
+    """)
+    assert result == [True, 0, "28.12 01:00", " МСК · 28.12 06:59 местное", False, -1]
 
 
 @node

@@ -51,7 +51,7 @@ Map<String, Object?> _answers(List<Map<String, Object?>> lessons, {Map<String, O
     'first_name': 'Никита',
     'group': {'id': 4928, 'name': 'УИБО-03-24', 'own': true},
   },
-  'GET /api/week?start=${iso(mondayOf(now()))}': {'week': 6, 'days': []},
+  'GET /api/week?start=${iso(mondayOf(campusTime(now())))}': {'week': 6, 'days': []},
   ...days,
 };
 
@@ -167,7 +167,7 @@ void main() {
       final api = fakeApi(
         overrides: {
           ..._answers([ended]),
-          'GET /api/week?start=${iso(mondayOf(now()))}': {'week': 6, 'days': days},
+          'GET /api/week?start=${iso(mondayOf(campusTime(now())))}': {'week': 6, 'days': days},
         },
       );
       await t.pumpWidget(_wrap(TodayScreen(key: UniqueKey(), api: api)));
@@ -180,8 +180,8 @@ void main() {
       return text;
     }
 
-    final today = iso(now());
-    final later = iso(now().add(const Duration(days: 1)));
+    final today = iso(campusTime(now()));
+    final later = iso(campusTime(now()).add(const Duration(days: 1)));
     expect(
       await first([
         {
@@ -274,9 +274,9 @@ void main() {
 
   testWidgets('«Неделя»: переключатель видов, запоминается; свайп по дням — соседняя неделя', (t) async {
     phone(t);
-    final monday = mondayOf(now());
+    final monday = mondayOf(campusTime(now()));
     final next = monday.add(const Duration(days: 7));
-    final ti = now().weekday - 1;
+    final ti = campusTime(now()).weekday - 1;
     Map<String, Object?> day(DateTime d, String who) => _lesson(
       d.add(const Duration(hours: 10)),
       d.weekday,
@@ -309,7 +309,7 @@ void main() {
     // сверху — та же полоса дней, что и в ленте, все семь дней (владелец, 10.10)
     expect(find.byType(DayCell), findsNWidgets(7));
     // открыт сегодняшний день, у пары — номер
-    expect(find.text('${dayHead(now(), today: true)} · 1 пара'), findsOneWidget); // как в ленте (2.13)
+    expect(find.text('${dayHead(campusTime(now()), today: true)} · 1 пара'), findsOneWidget); // как в ленте (2.13)
     final today = find.text('Предмет: эта ${weekdays[ti]}');
     expect(today, findsOneWidget);
     expect(find.descendant(of: find.byType(LessonCard), matching: find.text('${ti + 1}')), findsOneWidget);
@@ -347,7 +347,7 @@ void main() {
     SharedPreferences.setMockInitialValues({WeekScreen.oldViewKey: 'days'});
     await t.pumpWidget(_wrap(WeekScreen(api: fakeApi())));
     await settle(t);
-    expect(find.byKey(ValueKey('day:${iso(mondayOf(now()))}')), findsOneWidget);
+    expect(find.byKey(ValueKey('day:${iso(mondayOf(campusTime(now())))}')), findsOneWidget);
   });
 
   testWidgets('«Неделя»: ушёл на другие недели — «Сегодня» возвращает на эту неделю и сегодняшний день', (t) async {
@@ -356,7 +356,7 @@ void main() {
     final asked = <String>[];
     await t.pumpWidget(_wrap(WeekScreen(api: fakeApi(requests: asked))));
     await settle(t);
-    final today = ValueKey('day:${iso(now())}');
+    final today = ValueKey('day:${iso(campusTime(now()))}');
     expect(find.text('Сегодня'), findsNothing); // на своей неделе кнопки нет
     for (var i = 0; i < 3; i++) {
       await t.tap(find.byTooltip('Следующая неделя'));
@@ -367,12 +367,12 @@ void main() {
     await settle(t);
     expect(find.text('Сегодня'), findsNothing);
     expect(t.widget<DayCell>(find.byKey(today)).selected, isTrue);
-    expect(asked.last, isNot(contains('start=${iso(mondayOf(now()).add(const Duration(days: 21)))}')));
+    expect(asked.last, isNot(contains('start=${iso(mondayOf(campusTime(now())).add(const Duration(days: 21)))}')));
   });
 
   testWidgets('пар нет или кончились — ниже пары на завтра (владелец, 11.10: «пустовато»)', (t) async {
     phone(t);
-    final tm = now().add(const Duration(days: 1));
+    final tm = campusTime(now()).add(const Duration(days: 1));
     final at9 = DateTime(tm.year, tm.month, tm.day, 9);
     final tomorrow = [
       _lesson(at9, 1, 'Производственная практика', 'А-17 (В-78)'),
@@ -396,7 +396,7 @@ void main() {
 
     // срок не скоро — блок «сдать», а не «горит»
     final far = answers([]);
-    final due = iso(now().add(const Duration(days: 10)));
+    final due = iso(campusTime(now()).add(const Duration(days: 10)));
     (far['GET /api/today'] as Map)['deadlines'] = {
       'active': 1,
       'soon': [

@@ -125,7 +125,7 @@ void main() {
     expect(find.text('6'), findsOneWidget);
     expect(find.text('дн'), findsOneWidget);
     expect(find.text('пн, 9 ноября, 00:00'), findsOneWidget);
-    expect(find.text('чт, 26 ноября, 00:00'), findsOneWidget);
+    expect(find.text('чт, 26 ноября, 00:00${campusSuffix(mskAt("2026-11-26", "00:00")!)}'), findsOneWidget);
     // ответ и оценка: шкала с проходным, строки по-человечески
     expect(find.text('проходной 5'), findsOneWidget);
     expect(find.text('Ещё не сдано'), findsOneWidget);

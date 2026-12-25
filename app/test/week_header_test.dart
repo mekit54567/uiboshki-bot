@@ -31,7 +31,7 @@ Widget _wrap(Widget child, {FontChoice font = FontChoice.book}) => AppStyle(
 /// Ответы стенда; следующая неделя приходит с задержкой [slow].
 Api _slowApi(List<String> asked, {Duration slow = const Duration(milliseconds: 600)}) {
   final fx = demoFixtures();
-  final next = iso(mondayOf(now()).add(const Duration(days: 7)));
+  final next = iso(mondayOf(campusTime(now())).add(const Duration(days: 7)));
   return Api(
     client: MockClient((req) async {
       final path = req.url.path.replaceFirst('/api/v1/', '/api/');
@@ -70,7 +70,7 @@ void main() {
         // самая длинная подпись: двузначный номер и неделя через два месяца
         final api = fakeApi(
           overrides: {
-            'GET /api/week?start=${iso(mondayOf(now()))}': {'week': 16, 'days': []},
+            'GET /api/week?start=${iso(mondayOf(campusTime(now())))}': {'week': 16, 'days': []},
           },
         );
         await t.pumpWidget(_wrap(WeekScreen(api: api), font: font));
@@ -117,7 +117,7 @@ void main() {
     final title = t.getRect(find.text('Неделя'));
     final toggle = t.getRect(find.byTooltip('По дням'));
     final search = t.getRect(find.byTooltip('Поиск расписания'));
-    final next = mondayOf(now()).add(const Duration(days: 7));
+    final next = mondayOf(campusTime(now())).add(const Duration(days: 7));
 
     await t.tap(find.byTooltip('Следующая неделя'));
     await t.pump(const Duration(milliseconds: 120));
@@ -151,6 +151,6 @@ void main() {
     expect(find.text('Неделя'), findsOneWidget);
     expect(t.getRect(find.byTooltip('По дням')), toggle2);
     await settle(t);
-    expect(find.textContaining(weekRange(mondayOf(now()))), findsOneWidget);
+    expect(find.textContaining(weekRange(mondayOf(campusTime(now())))), findsOneWidget);
   });
 }

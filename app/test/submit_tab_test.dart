@@ -75,7 +75,7 @@ void main() {
 
   testWidgets('по API: переключатель с числами, горящее сверху, «Сдать» открывает лист', (t) async {
     phone(t);
-    final n = now();
+    final n = campusTime(now());
     final asked = <String>[];
     final api = fakeApi(
       requests: asked,
@@ -126,7 +126,7 @@ void main() {
 
   testWidgets('«Сдано»: только сданное, свежее сверху; и обратно', (t) async {
     phone(t);
-    final n = now();
+    final n = campusTime(now());
     final api = fakeApi(
       overrides: {
         list: {
@@ -206,12 +206,12 @@ void main() {
     expect(find.text('Впереди · 6'), findsOneWidget);
     expect(find.text('Сдано · 2'), findsOneWidget);
     // горит: «до 15:50», 3 ч 38, кнопка «Сдать»
-    expect(find.text('горит · до 15:50'), findsOneWidget);
+    expect(find.text('горит · до 15:50${campusSuffix(mskAt("2026-10-09", "15:50")!)}'), findsOneWidget);
     expect(find.text('3'), findsOneWidget);
     expect(find.text('38'), findsOneWidget);
     expect(colorOf(t, '38'), p.danger);
     // 2.16: «3 ч 38 мин», а не «3 ч 38»
-    final hot = find.ancestor(of: find.text('горит · до 15:50'), matching: find.byType(Tile)).first;
+    final hot = find.ancestor(of: find.text('горит · до 15:50${campusSuffix(mskAt("2026-10-09", "15:50")!)}'), matching: find.byType(Tile)).first;
     expect(find.descendant(of: hot, matching: find.text('ч')), findsOneWidget);
     expect(find.descendant(of: hot, matching: find.text('мин')), findsOneWidget);
 

@@ -145,12 +145,14 @@ class Api {
   static Future<T?> fromCache<T>(Future<T> Function() load) =>
       runZoned(() => load().then<T?>((v) => v).catchError((_) => null), zoneValues: {_cacheOnly: true});
 
-  Future<dynamic> get(String path) async {
+  /// Запас конкретного запроса не зависит от того, успели ли другие GET выйти в сеть.
+  Future<dynamic> get(String path, {VoidCallback? onCached}) async {
     // Экран прав показывает действующие разрешения даже после смены аккаунта.
     if (path == '/my-ai') return _decode(await _client.get(_uri(path), headers: _headers).timeout(timeout));
     if (cacheOnly) {
       final cached = await _cached(path);
       if (cached == null) throw StateError('нет в запасе');
+      onCached?.call();
       return cached.body;
     }
     final epoch = _groupEpoch;
@@ -164,6 +166,7 @@ class Api {
       if (cached == null) rethrow;
       if (e is TimeoutException) unawaited(_late(path, req, epoch));
       offlineSince.value = cached.at;
+      onCached?.call();
       return cached.body;
     }
     final body = _decode(r);
