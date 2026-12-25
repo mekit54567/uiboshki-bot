@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import json
 from unittest.mock import AsyncMock
@@ -32,6 +33,37 @@ async def _student(db, uid, group=GROUP, *, connected=False):
     if connected:
         await privacy.give(uid, "sdo", "test")
         await db.save_sdo_session(uid, "test-session")
+
+
+@pytest.mark.parametrize("change", ["group", "login", "disconnect", "course"])
+async def test_stale_download_is_discarded_before_publication(db, monkeypatch, tmp_path, change):
+    await _student(db, 101, connected=True)
+    generation = (await db.get_sdo_session(101))["link_generation"]
+    assert await sdo_materials.grant_course_proof(101, GROUP, generation, COURSE)
+    material = files.SdoFile(COURSE, "Курс", "Лекция", "lecture", "sdo:511", "/unused")
+    source = f"sdo:group:{GROUP}:{COURSE}:{material.source}"
+    save = storage.save
+
+    async def change_after_download(data):
+        ref = await save(data)
+        if change == "group":
+            await groups.set_user_group(101, OTHER_GROUP)
+        elif change == "login":
+            await db.save_sdo_session(101, "reconnected")
+        elif change == "disconnect":
+            await db.delete_sdo_session(101)
+        else:
+            await sdo_materials.revoke_course_proof(101, GROUP, generation, COURSE)
+        return ref
+
+    monkeypatch.setattr(storage, "save", change_after_download)
+    monkeypatch.setattr(materials, "_download", AsyncMock(return_value=(b"Lecture", "lecture.txt")))
+    async with httpx.AsyncClient() as client:
+        assert not await materials._save(client, material, 101, GROUP, generation, source,
+                                         asyncio.get_running_loop().time() + 10)
+    assert not await db.get_files(group_id=OTHER_GROUP)
+    assert not await db.get_files(group_id=GROUP)
+    assert not list((tmp_path / storage.DIRECTORY).iterdir())
 
 
 async def test_existing_sdo_connection_imports_visible_course_files_for_the_group(db, monkeypatch):

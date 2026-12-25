@@ -350,7 +350,12 @@ async def test_expired_cookie_is_reported():
 
 
 @pytest.mark.asyncio
-async def test_sdofiles_command_dry_run_then_import(db, bot, monkeypatch):
+@pytest.mark.parametrize("change", ["none", "group", "login", "during_download"])
+async def test_sdofiles_command_dry_run_then_import(db, bot, monkeypatch, change):
+    from database import groups
+    from kapibara.bot.middleware import GroupContextMiddleware
+    from kapibara.core import config
+    from kapibara.features.sdo import accounts
     from kapibara.features.sdo import parser as sdo_parser
     from kapibara.features.schedule import parser as schedule_parser
     import handlers.files as hf
@@ -360,12 +365,30 @@ async def test_sdofiles_command_dry_run_then_import(db, bot, monkeypatch):
         return SUBJECTS
 
     monkeypatch.setattr(schedule_parser, "get_group_subjects", subjects)
+    home, other = 4321, 6789
+    monkeypatch.setattr(config, "HOME_GROUP_ID", home)
+    await db.upsert_user(STAROSTA_ID, "", "")
+    await groups.set_user_group(STAROSTA_ID, home)
     monkeypatch.setattr(sdo_parser, "SDO_SESSION_COOKIE", "x")
+    if change in {"login", "during_download"}:
+        monkeypatch.setattr(sdo_parser, "SDO_SESSION_COOKIE", "")
+        monkeypatch.setattr(accounts, "decrypt", lambda value: value)
+        await db.save_sdo_session(STAROSTA_ID, "first")
+    if change == "during_download":
+        download = sdo_files.download
+
+        async def reconnect(*args):
+            result = await download(*args)
+            await db.save_sdo_session(STAROSTA_ID, "second")
+            return result
+
+        monkeypatch.setattr(sdo_files, "download", reconnect)
     monkeypatch.setattr(sdo_files, "SEND_PAUSE", 0)
     calls = []
     monkeypatch.setattr(sdo_files, "make_client", lambda cookie: _sdo(calls)[0])
 
     dp = Dispatcher(storage=MemoryStorage())
+    dp.update.outer_middleware(GroupContextMiddleware())
     dp.include_router(hf.router)
     user = User(id=STAROSTA_ID, is_bot=False, first_name="Староста")
     chat = Chat(id=STAROSTA_ID, type="private")
@@ -380,12 +403,21 @@ async def test_sdofiles_command_dry_run_then_import(db, bot, monkeypatch):
         assert not [c for c in calls if c[1].startswith("/pluginfile.php/")]  # и ничего не качает
         assert not [c for c in calls if c[2].get("id") == "14"]           # старый курс не открывали
 
+        if change == "group":
+            await groups.set_user_group(STAROSTA_ID, other)
+        if change == "login":
+            await db.save_sdo_session(STAROSTA_ID, "second")
         cb = CallbackQuery(id="1", from_user=user, chat_instance="c", data="sdof:go",
                            message=Message(message_id=2, date=0, chat=chat, text="…"))
         await dp.feed_update(bot, Update(update_id=int(time.time() * 1000) % 10**9 + 1, callback_query=cb))
         await asyncio.gather(*files_sdo._sdo_tasks)
     finally:
         hf.router._parent_router = None
+    if change != "none":
+        assert not await db.get_files(group_id=other)
+        assert not await db.get_files(group_id=home)
+        assert not bot.session.documents
+        return
     final = bot.session.sent_texts[-1][1]
     assert "Из СДО добавлено: 5" in final and "ИИ прочитал: 4" in final and "Не файлы (ссылки/страницы): 1" in final
     assert len(await db.get_files()) == 5
