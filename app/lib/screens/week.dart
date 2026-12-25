@@ -268,28 +268,20 @@ class _WeekScreenState extends State<WeekScreen> {
             // поиск чужого расписания — подписанной кнопкой, а не лупой
             ScreenTitle(
               title: 'Неделя',
-              lead: Row(
-                children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: _WeekLabel(
-                        onShift: _shiftBy,
-                        onToday: _shift == 0 ? null : _toToday,
-                        child: AnimatedSwitcher(
-                          duration: duration,
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          layoutBuilder: (current, previous) =>
-                              Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
-                          transitionBuilder: (child, anim) => _slide(child, anim, labelKey),
-                          child: WeekLabelText(_label(), key: labelKey),
-                        ),
-                      ),
-                    ),
-                  ),
-                  ViewToggle(days: days, onChanged: _setView),
-                ],
+              lead: WeekNavigation(
+                days: days,
+                onChanged: _setView,
+                onShift: _shiftBy,
+                onToday: _shift == 0 ? null : _toToday,
+                child: AnimatedSwitcher(
+                  duration: duration,
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  layoutBuilder: (current, previous) =>
+                      Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
+                  transitionBuilder: (child, anim) => _slide(child, anim, labelKey),
+                  child: WeekLabelText(_label(), key: labelKey),
+                ),
               ),
               // на узком экране и с крупным шрифтом кнопка сжимается, а не вылезает за край
               trailing: ConstrainedBox(
@@ -498,7 +490,8 @@ class _WeekLabel extends StatelessWidget {
   final Widget child;
   final ValueChanged<int> onShift;
   final VoidCallback? onToday;
-  const _WeekLabel({required this.child, required this.onShift, this.onToday});
+  final bool compact;
+  const _WeekLabel({required this.child, required this.onShift, this.onToday, this.compact = false});
 
   @override
   Widget build(BuildContext context) {
@@ -530,7 +523,7 @@ class _WeekLabel extends StatelessWidget {
               onTap: onToday,
               child: s.fresh
                   ? Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 12, vertical: 7),
                       decoration: BoxDecoration(
                         color: s.p.card,
                         borderRadius: BorderRadius.circular(Radii.pill),
@@ -625,12 +618,62 @@ class WeekLabelText extends StatelessWidget {
   }
 }
 
+/// Строка над заголовком. Оставляем место для двух названий месяцев
+/// и возврата к сегодня, чтобы шапка не прыгала при перелистывании.
+class WeekNavigation extends StatelessWidget {
+  final Widget child;
+  final bool days;
+  final ValueChanged<bool> onChanged;
+  final ValueChanged<int> onShift;
+  final VoidCallback? onToday;
+
+  const WeekNavigation({
+    super.key,
+    required this.days,
+    required this.onChanged,
+    required this.onShift,
+    required this.onToday,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
+        // 352 точки с двумя значками, 312 с подписью вместо выбранного значка.
+        final compact = box.maxWidth < 352 * scale;
+        final stacked = box.maxWidth < 312 * scale;
+        final label = _WeekLabel(onShift: onShift, onToday: onToday, compact: compact, child: child);
+        final toggle = ViewToggle(days: days, onChanged: onChanged, compact: compact && !stacked);
+        if (stacked) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              label,
+              const SizedBox(height: 4),
+              Align(alignment: Alignment.centerRight, child: toggle),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: Align(alignment: Alignment.centerLeft, child: label)),
+            toggle,
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// Переключатель двух видов недели — значками, без подписей (владелец, 09.10):
 /// лента и по дням.
 class ViewToggle extends StatelessWidget {
   final bool days;
   final ValueChanged<bool> onChanged;
-  const ViewToggle({super.key, required this.days, required this.onChanged});
+  final bool compact;
+  const ViewToggle({super.key, required this.days, required this.onChanged, this.compact = false});
 
   @override
   Widget build(BuildContext context) {
@@ -683,9 +726,9 @@ class ViewToggle extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(icon, size: 18, color: on ? p.bg : p.muted),
+                  if (!compact || !on) Icon(icon, size: 18, color: on ? p.bg : p.muted),
                   if (on) ...[
-                    const SizedBox(width: 5),
+                    if (!compact) const SizedBox(width: 5),
                     Text(
                       word,
                       style: s.body(13, weight: FontWeight.w600, color: p.bg),

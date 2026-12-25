@@ -9,7 +9,7 @@ import 'package:uiboshki/screens/search.dart';
 import 'package:uiboshki/screens/week.dart';
 import 'package:uiboshki/theme/app_theme.dart';
 import 'package:uiboshki/theme/look.dart';
-import 'package:uiboshki/widgets/common.dart' show now;
+import 'package:uiboshki/widgets/common.dart' show ScreenTitle, now;
 
 import 'fake_api.dart';
 import 'search_test.dart' show targetFixture;
@@ -40,6 +40,41 @@ void main() {
   test('подпись недели: сокращается слово и номер, даты — целиком', () {
     expect(WeekLabelText.forms('7 неделя · 12–18 окт'), ['7 неделя · 12–18 окт', '7 нед · 12–18 окт', '12–18 окт']);
     expect(WeekLabelText.forms('28 сен – 4 окт'), ['28 сен – 4 окт']);
+  });
+
+  testWidgets('неделя на стыке месяцев и лет помещается без сжатия, включая крупный шрифт', (t) async {
+    await loadFonts();
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final (width, scale, monday) in [
+      (360.0, 1.0, DateTime(2026, 12, 28)),
+      (320.0, 1.3, DateTime(2026, 9, 28)),
+      (430.0, 1.0, DateTime(2027, 3, 29)),
+    ]) {
+      t.view.physicalSize = Size(width, 740);
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      final range = weekRange(monday);
+      await t.pumpWidget(_wrap(ScreenTitle(
+        title: 'Неделя',
+        lead: WeekNavigation(
+          days: false,
+          onChanged: (_) {},
+          onShift: (_) {},
+          onToday: () {},
+          child: WeekLabelText('18 неделя · $range'),
+        ),
+      )));
+      await settle(t);
+      final text = find.descendant(of: find.byType(WeekLabelText), matching: find.byType(Text));
+      expect(t.widget<Text>(text).data, endsWith(range));
+      final fitted = find.ancestor(of: text, matching: find.byType(FittedBox)).first;
+      expect(t.getSize(text).width, lessThanOrEqualTo(t.getSize(fitted).width + 0.5));
+      expect(find.text('Лента'), findsOneWidget);
+      expect(find.byTooltip('По дням'), findsOneWidget);
+      expect(t.getRect(text).overlaps(t.getRect(find.byType(ViewToggle))), isFalse);
+      expect(t.takeException(), isNull);
+    }
   });
 
   testWidgets('переключатель вида: слово у выбранного; на узком экране даты недели видны целиком', (t) async {
