@@ -106,6 +106,17 @@ function openChat(want = {}) {
     let log = [], id = null, subject = "", subjects = [], waiting = false, att = null, attNote = null;
     let chats = [], dirty = false, left = null, limit = null, thinkOffer = null, thinkOn = false, chooseAtt = null, retryAtt = null, pickLog = null, alive = true;
     const inFlight = new Map();
+    let hintAnswer = null;
+    // Подсказка живёт только на экране. Не попадает в историю или контекст вопроса.
+    async function suggestAgent(answer) {
+      const current = () => alive && !waiting && log.at(-1) === answer && wrap.getClientRects().length;
+      if (!current()) return;
+      const claimed = await chPost("/my-ai/hint", {event: "show"}, 4000).catch(() => null);
+      if (claimed?.ok !== true || !current()) return;
+      hintAnswer = answer;
+      drawList();
+      toEnd();
+    }
     const thinkLeft = () => (thinkOffer && typeof thinkOffer.left === "number" ? thinkOffer.left : null);
     const thinkCan = () => thinkOffer !== null && (thinkLeft() === null || thinkLeft() > 0) && att === null;
 
@@ -259,6 +270,16 @@ function openChat(want = {}) {
         h += `<div style="padding:0 var(--xl) var(--s)"><button class="ch-chip think" data-act="think"${l !== 0 ? "" : " disabled"}>
           ${icon("psychology", "o", "font-size:18px;color:var(--accent)")}<span>${esc(t.label ?? "Подумать ещё")}${l === null ? "" : " · " + l}</span></button></div>`;
       }
+      if (last && hintAnswer === last && !waiting) {
+        h += `<aside class="hx" aria-label="Подсказка о личном ИИ">
+          <div class="tile"><div class="bd b6">Спроси своего ИИ о сроках</div>
+            <p class="bd" style="--sz:14px">Подключи Капибару и спроси «Что мне сдавать на этой неделе и что осталось на завтра?»</p>
+            <div class="ch-acts">
+              <button class="ch-act" style="min-height:44px" data-act="agentOpen">Как подключить</button>
+              <button class="ch-act" style="min-height:44px" data-act="agentHide">Закрыть</button>
+            </div>
+          </div></aside>`;
+      }
       if (waiting) h += '<div class="ch-wait eyebrow">Думаю…</div>';
       list.innerHTML = h;
     };
@@ -347,9 +368,11 @@ function openChat(want = {}) {
       const body = { history: history(log), subject };
       if (a) body.attachment = { name: a.name, mime: a.mime, data: a.data };
       if (deep) body.think_first = true;
-      let answer;
+      let answer, agentHint = false;
+      hintAnswer = null;
       try {
         const r = await chPost("/chat", body);
+        agentHint = r.agent_hint === true;
         Ach.unlock("ai");
         takeThink(r);
         if (typeof r.file_text === "string") entry.fileText = r.file_text;
@@ -366,6 +389,7 @@ function openChat(want = {}) {
         answer = chMsg({ role: "assistant", content: errorText(e), error: true });
       }
       deliver(l, cid, answer);
+      if (agentHint && !answer.error && !answer.choose.length) void suggestAgent(answer);
     };
     /** «Подумать ещё»: тот же вопрос заново решает модель второго уровня; новый ответ — под прежним. */
     const think = async () => {
@@ -536,6 +560,13 @@ function openChat(want = {}) {
     on(wrap, {
       back: () => Nav.pop(),
       send: () => send(),
+      agentHide: () => { hintAnswer = null; drawList(); },
+      agentOpen: async () => {
+        hintAnswer = null;
+        drawList();
+        await chPost("/my-ai/hint", {event: "open"}, 1000).catch(() => null);
+        if (alive && wrap.getClientRects().length) location.assign("/my-ai/");
+      },
       attach: () => { tick(); pickLog = log; picker.click(); },
       unattach: () => { att = null; attNote = null; drawFoot(); },
       toggle: () => { if (!thinkCan() || waiting) return; tick(); thinkOn = !thinkOn; drawFoot(); },

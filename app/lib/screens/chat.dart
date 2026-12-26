@@ -25,6 +25,7 @@ import '../widgets/common.dart';
 import '../widgets/msg_menu.dart';
 import '../widgets/tg_html.dart';
 import 'files.dart';
+import 'my_ai.dart';
 import 'lesson.dart' show sameSubject;
 
 part 'chat_fresh.dart';
@@ -523,6 +524,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _input.clear();
       _att = null;
       _attNote = null;
+      _hintAnswer = null;
       _waiting = true;
     });
     _toEnd();
@@ -530,8 +532,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (att != null) body['attachment'] = {'name': att.name, 'mime': att.mime, 'data': base64Encode(att.bytes)};
     if (deep) body['think_first'] = true;
     ChatMsg answer;
+    var offerAgent = false;
     try {
       final r = await widget.api.post('/chat', body);
+      offerAgent = r['agent_hint'] == true;
       _takeThink(r);
       if (r['file_text'] is String) entry.fileText = r['file_text'];
       final choose = [for (final c in (r['choose'] as List? ?? [])) '$c'];
@@ -564,7 +568,53 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       answer = ChatMsg('assistant', errorText(e), error: true);
     }
     await _deliver(log, id, answer);
+    if (offerAgent && !answer.error && answer.choose.isEmpty) await _offerAgent(answer);
   }
+
+  // Не сохраняем в переписку и не отправляем модели.
+  ChatMsg? _hintAnswer;
+
+  Future<bool> _hintEvent(String event) async {
+    try {
+      final response = await widget.api.post('/my-ai/hint', {'event': event});
+      return response is Map && response['ok'] == true;
+    } catch (_) {
+      return false; // Без сети оставляем только ответ чата.
+    }
+  }
+
+  Future<void> _offerAgent(ChatMsg answer) async {
+    bool visible() => mounted && !_waiting && identical(_log.lastOrNull, answer) && ModalRoute.of(context)?.isCurrent == true;
+    if (!visible()) return;
+    final claimed = await _hintEvent('show');
+    if (!claimed || !visible()) return;
+    setState(() => _hintAnswer = answer);
+    _toEnd();
+  }
+
+  Widget _agentHint(AppStyle style) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: Space.xl, vertical: Space.s),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Спроси своего ИИ о сроках', style: style.body(15)),
+        Text('Подключи Капибару и спроси «Что мне сдавать на этой неделе и что осталось на завтра?»', style: style.body(14)),
+        Wrap(
+          children: [
+            TextButton(
+              onPressed: () {
+                setState(() => _hintAnswer = null);
+                unawaited(_hintEvent('open'));
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => MyAiScreen(api: widget.api)));
+              },
+              child: const Text('Как подключить'),
+            ),
+            TextButton(onPressed: () => setState(() => _hintAnswer = null), child: const Text('Закрыть')),
+          ],
+        ),
+      ],
+    ),
+  );
 
   /// «Повторить» под ошибкой: тот же вопрос ещё раз, ошибка уходит из
   /// переписки. Раньше человек писал «?», а ИИ видел пустой вопрос (Никита 21.10).
@@ -888,6 +938,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           ),
                         if (!fresh && !_waiting && _log.isNotEmpty && _log.last.think != null)
                           _thinkChip(s, _log.last.think!),
+                        if (!_waiting && _hintAnswer != null && identical(_hintAnswer, _log.lastOrNull))
+                          _agentHint(s),
                         if (_waiting)
                           Padding(
                             padding: const EdgeInsets.fromLTRB(Space.xl, Space.s, Space.xl, 0),

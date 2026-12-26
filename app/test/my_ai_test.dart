@@ -335,6 +335,8 @@ void main() {
       await t.tap(claude.hitTestable());
       await settle(t);
       expect(find.byType(FilledButton), findsOneWidget);
+      expect(find.textContaining('Automatic registration (DCR)'), findsOneWidget);
+      expect(find.textContaining('Use your own OAuth client'), findsOneWidget);
       for (final (type, label) in [
         (FilledButton, 'Открыть настройки Claude'),
         (TextButton, 'Скопировать ссылку'),

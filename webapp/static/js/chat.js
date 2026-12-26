@@ -447,6 +447,7 @@ async function requestAnswer(entry, att) {
     appendMsg("assistant", data.content, data.reasoning, data.html, null, true, data.files, data.sources);
     saveChatLog();
     addQuickReplies();
+    if (data.agent_hint === true) void suggestPersonalAgent(myId, log.at(-1));
     haptic("success");
   } catch (e) {
     pending.remove();
@@ -520,7 +521,30 @@ const QUICK_REPLIES = [
   ["Пример", "Приведи простой пример из жизни или задачу с решением."],
   ["Проверь меня", "Задай мне 3 коротких вопроса по этой теме, по одному, и проверь ответы."],
 ];
+async function suggestPersonalAgent(id, answer) {
+  const panel = document.getElementById("chat-log");
+  const current = () => chatId === id && chatLog.at(-1) === answer && panel.getClientRects().length;
+  if (!current()) return;
+  const event = name => api("/api/v1/my-ai/hint", {
+    method: "POST", body: JSON.stringify({event: name}),
+  }).catch(() => null);
+  const claimed = await event("show");
+  if (claimed?.ok !== true || !current()) return;
+  const hint = document.createElement("aside");
+  hint.className = "msg bot my-ai";
+  hint.setAttribute("aria-label", "Подсказка о личном ИИ");
+  hint.innerHTML = `<strong>Спроси своего ИИ о сроках</strong>
+    <p>Подключи Капибару и спроси «Что мне сдавать на этой неделе и что осталось на завтра?»</p>
+    <div class="my-ai-actions"><button>Как подключить</button><button>Закрыть</button></div>`;
+  const [open, close] = hint.querySelectorAll("button");
+  open.onclick = () => { hint.remove(); void event("open"); openMyAi(); };
+  close.onclick = () => hint.remove();
+  panel.append(hint);
+  panel.scrollTop = panel.scrollHeight;
+}
+
 function dropQuickReplies() {
+  document.querySelector("#chat-log aside.my-ai")?.remove();
   document.querySelectorAll(".quick-replies").forEach(el => el.remove());
 }
 function addQuickReplies() {

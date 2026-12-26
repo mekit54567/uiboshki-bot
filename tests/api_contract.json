@@ -102,6 +102,7 @@
  "POST /api/me/group",
  "POST /api/me/group/admin",
  "POST /api/my-ai/consent",
+ "POST /api/my-ai/hint",
  "POST /api/my-ai/submission/{operation}/confirm",
  "POST /api/notes",
  "POST /api/notify",

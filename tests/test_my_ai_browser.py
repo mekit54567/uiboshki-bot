@@ -698,6 +698,48 @@ def test_ai_entry_from_mini_app_menu_and_deep_link(stand, monkeypatch):
     assert_ai_model_selection(dialog)
 
 
+@pytest.mark.parametrize("mini", [False, True])
+def test_agent_hint_after_chat_opens_once_and_stays_out_of_history(stand, monkeypatch, mini):
+    from tests.test_webapp_auth import BOT_TOKEN
+    from webapp import deps
+
+    page, origin = open_shell(stand, monkeypatch, 390, "light")
+    page.route("**/subjects", lambda r: r.fulfill(json={"subjects": [], "quota": None}))
+    page.route("**/chat", lambda r: r.fulfill(json={"content": "Учебный ответ", "agent_hint": True}))
+    if mini:
+        monkeypatch.setattr(deps, "BOT_TOKEN", BOT_TOKEN)
+        page.add_init_script(TG_STUB % json.dumps(_make_init_data()))
+        page.goto(origin + "/")
+        page.evaluate("switchTab('chat')")
+        field = page.locator("#chat-input")
+        submit = page.locator("#chat-send")
+    else:
+        page.goto(origin + "/app")
+        page.get_by_role("tab", name="Учёба", exact=True).click()
+        page.get_by_role("button", name=re.compile("Kapi ИИ")).click()
+        field = page.get_by_role("textbox", name="Вопрос")
+        submit = page.get_by_role("button", name="Отправить", exact=True)
+    hint = page.locator('aside[aria-label="Подсказка о личном ИИ"]')
+    assert hint.count() == 0
+    field.fill("Первый вопрос")
+    submit.click()
+    hint.wait_for()
+    assert "Что мне сдавать на этой неделе" in hint.inner_text()
+    assert "Спроси своего ИИ" not in page.evaluate("JSON.stringify(localStorage)")
+    assert hint.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if mini:
+        hint.get_by_text("Закрыть").click()
+        field.fill("Другой вопрос")
+        with page.expect_response("**/my-ai/hint") as reply:
+            submit.click()
+        assert reply.value.json() == {"ok": False}
+        assert hint.count() == 0
+    else:
+        hint.get_by_text("Как подключить").click()
+        page.wait_for_url(origin + "/my-ai/")
+        page.locator('[data-client="chatgpt"]').wait_for()
+
+
 def configure_claude_only(monkeypatch, ready=True):
     monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({
         "claude": {
@@ -765,6 +807,7 @@ def test_claude_manual_setup_from_menu(stand, monkeypatch, surface, theme):
         "el => getComputedStyle(el).backgroundColor"
     )
     assert text_contrast(settings) >= 4.5
+    assert "Automatic registration (DCR)" in claude.inner_text()
     assert "Use your own OAuth client" in claude.inner_text()
     assert "Client Secret оставь пустым" in claude.inner_text()
     assert claude.locator("code").all_text_contents() == [CLAUDE_SETTINGS_URL, origin + "/mcp", "claude"]

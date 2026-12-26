@@ -162,6 +162,7 @@ async def erase_user(user_id: int, starosta_ids=()) -> dict:
             if cur.rowcount:
                 done[table] = cur.rowcount
 
+        await db.execute("DELETE FROM settings WHERE key GLOB ?", (f"ai_agent:{uid}:*",))
         # Настройки: свои ключи и счётчики ИИ (JSON {id: число} по дням и неделям).
         await db.execute("DELETE FROM settings WHERE key IN (?, ?, ?, ?, ?)",
                          (f"goals:{uid}", f"member:{uid}", f"login_channel:{uid}", f"graded:{uid}",
