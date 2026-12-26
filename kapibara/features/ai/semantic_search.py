@@ -176,7 +176,7 @@ async def search(query: str, subject: str = "", k: int = TOP, *, include_sdo: bo
             thr = embedder.min_sim(p, VEC_MIN_SIM)
             fused = {c: s for c, s in fused.items() if c in lex or sims.get(c, 0) >= thr}
         if sims:
-            logger.info(f"поиск по смыслу: лучший косинус {max(sims.values()):.3f} · «{query[:60]}»")
+            logger.info("поиск по смыслу: лучший косинус %.3f", max(sims.values()))
         best = sorted(fused, key=lambda c: fused[c], reverse=True)[:POOL]
         if not best:
             return []
