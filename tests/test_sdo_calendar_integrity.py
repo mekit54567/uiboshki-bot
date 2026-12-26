@@ -8,6 +8,7 @@ import pytest
 
 from kapibara.features.schedule import parser as schedule
 from kapibara.features.sdo import accounts, parser
+from kapibara.features.sdo.parser import fetch_calendar_deadlines
 from tests.test_sdo_calendar import _event
 
 
@@ -79,6 +80,7 @@ async def test_incomplete_month_cannot_erase_a_deadline(db, monkeypatch, failure
         assert request.url.path == "/lib/ajax/service.php"
         month = json.loads(request.content)[0]["args"]["month"]
         first = datetime.now(parser.TZ).month
+        seen.append("first" if month == first else "next")
         day = {"events": [_event(92, "Практика", "mod_assign", "due", 0)] if month == first else []}
         data = {"weeks": [{"days": [day]}]}
         status = 200
@@ -96,10 +98,12 @@ async def test_incomplete_month_cannot_erase_a_deadline(db, monkeypatch, failure
         return httpx.Response(status, json=[{"error": False, "data": data}])
 
     monkeypatch.setattr(parser.sdo_net, "client", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    # conftest заменяет весь календарь заглушкой. Здесь подменён только транспорт.
+    monkeypatch.setattr(parser, "fetch_calendar_deadlines", fetch_calendar_deadlines)
     for _ in range(parser.GONE_AFTER):
         result = await parser.sync_deadlines()
     await _assert_saved(db, did)
-    assert seen == ["upcoming"] * parser.GONE_AFTER
+    assert seen == ["first", "next", "upcoming"] * parser.GONE_AFTER
     assert not result["gone"] and not await db.get_setting("sdo_missing")
     assert await db.get_deadline_by_external_id("sdo:92")
 
