@@ -159,6 +159,9 @@ class HomeWidgets {
       ? _ChannelSink()
       : null;
 
+  // Выход, смена группы или отключение виджетов отменяют незавершённое обновление.
+  static int _generation = 0;
+
   /// Последние пары и горящий срок: «Сдать» обновляет только срок.
   static List<Object?>? _days;
   static Map<String, Object?>? _deadline;
@@ -169,12 +172,16 @@ class HomeWidgets {
   static Future<void> fromToday(Api api, String date, TodayData data) async {
     final sink = HomeWidgets.sink;
     if (sink == null) return;
+    final generation = _generation;
     try {
-      if (!await _enabled()) return await clear();
+      final enabled = await _enabled();
+      if (generation != _generation) return;
+      if (!enabled) return await clear();
       final at = now();
       List<Lesson>? tomorrow;
       // завтра целиком — лишний запрос, только если виджет правда стоит
       if (data.tomorrowFirst != null && await _installed(sink) > 0) {
+        if (generation != _generation) return;
         try {
           final j = await api.get('/day?date=${nextDate(date)}');
           if (j is Map && j['lessons'] is List) {
@@ -182,11 +189,14 @@ class HomeWidgets {
           }
         } catch (_) {}
       }
+      if (generation != _generation) return;
       _deadline = hotDeadline(data.soon, at);
       final snap = widgetSnapshot(at: at, date: date, data: data, tomorrow: tomorrow, deadline: _deadline);
       _days = snap['days'] as List<Object?>;
       // пока ждали сеть, сервер мог выключить новый дизайн
-      if (!await _enabled()) return await clear();
+      final stillEnabled = await _enabled();
+      if (generation != _generation) return;
+      if (!stillEnabled) return await clear();
       await sink.save(jsonEncode(snap));
     } catch (_) {
       // виджет — не главное: ошибка канала экран не трогает
@@ -197,8 +207,11 @@ class HomeWidgets {
   static Future<void> fromDeadlines(List<Deadline> list) async {
     final sink = HomeWidgets.sink;
     if (sink == null) return;
+    final generation = _generation;
     try {
-      if (!await _enabled()) return await clear();
+      final enabled = await _enabled();
+      if (generation != _generation) return;
+      if (!enabled) return await clear();
       final at = now();
       _deadline = hotDeadline(list, at);
       final days = _days;
@@ -211,6 +224,7 @@ class HomeWidgets {
 
   /// Стереть снимок: новый дизайн выключен или вышел из аккаунта.
   static Future<void> clear() async {
+    _generation++;
     _days = null;
     _deadline = null;
     try {

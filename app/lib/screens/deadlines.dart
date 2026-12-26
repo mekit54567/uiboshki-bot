@@ -86,7 +86,7 @@ class _DeadlinesScreenState extends State<DeadlinesScreen> {
     final raw = [for (final x in j['items'] as List) Map<String, dynamic>.from(x)];
     final sdo = _sdo = SdoCheck.fromJson(j['sdo']);
     final list = [for (final x in raw) Deadline.fromJson(x)];
-    if (!Api.cacheOnly) unawaited(HomeWidgets.fromDeadlines(list)); // горящий срок на виджете
+    if (mounted && !Api.cacheOnly) unawaited(HomeWidgets.fromDeadlines(list)); // горящий срок на виджете
     final items = (list: list, extra: {for (final x in raw) x['id'] as int: DlExtra.fromJson(x)}, sdo: sdo);
     _last = items;
     return items;
