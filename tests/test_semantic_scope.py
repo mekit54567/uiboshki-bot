@@ -1,5 +1,6 @@
 """Проверки реальных таблиц sqlite-vec и FTS на синтетических векторах без сети."""
 from collections import OrderedDict
+from contextvars import ContextVar
 
 import pytest
 
@@ -23,7 +24,7 @@ def model(monkeypatch):
     monkeypatch.setattr(ss, "_qcache", OrderedDict())
     monkeypatch.setenv("EMBED_PROVIDER", LOCAL)
     monkeypatch.delenv("EMBED_PRECOMPUTE", raising=False)
-    monkeypatch.setattr(groups, "current_group", type(groups.current_group)("test_group", default=HOME))
+    monkeypatch.setattr(groups, "current_group", ContextVar("test_group", default=HOME))
     queries = []
 
     async def embed(texts, *, query=False, titles=None, p):
@@ -112,3 +113,46 @@ async def test_network_failure_falls_back_to_permitted_text_then_retries(db, mod
     monkeypatch.setattr(embedder, "embed", real)
     await _expect_semantic_result(fid)
     assert model == [QUERY]
+
+
+async def test_api_uses_current_group_across_vector_blocks_and_deletion(db, model, monkeypatch):
+    from fastapi.testclient import TestClient
+    from tests.test_webapp_home import BOT_TOKEN, _make_init_data
+    from webapp import server
+
+    monkeypatch.setattr(server.deps, "BOT_TOKEN", BOT_TOKEN)
+    await db.upsert_user(222, "", "")
+    await db.set_user_group(222, HOME)
+    # Вектор нужной лекции за первой тысячей строк. Ищем без общих слов.
+    other = await _lecture(db, group=OTHER, distractors=1200)
+    own = await _lecture(db, source=f"sdo:group:{HOME}:20:sdo:30")
+    client = TestClient(server.app)
+    headers = {"X-Telegram-Init-Data": _make_init_data(user={"id": 222, "first_name": "Тест"})}
+
+    def lookup():
+        response = client.get("/api/v1/lecture-search", params={"q": QUERY}, headers=headers)
+        assert response.status_code == 200 and response.json()["ready"]
+        return response.json()["items"]
+
+    hits = lookup()
+    assert [row["file_id"] for row in hits] == [own]
+    assert hits[0]["page"] == 1 and "Дисконтирование" in hits[0]["snippet"]
+    await db.set_user_group(222, OTHER)
+    assert {row["file_id"] for row in lookup()} == {other}
+    await db.delete_file(other)  # в индексе фрагменты ещё остались
+    assert lookup() == []
+    await db.set_user_group(222, HOME)
+    assert [row["file_id"] for row in lookup()] == [own]
+    assert model == [QUERY]
+
+
+async def test_without_vector_extension_search_uses_group_filtered_fts(db, model, monkeypatch):
+    monkeypatch.setattr(si, "VEC_OK", False)
+    for gid in (HOME, OTHER):
+        fid = await db.add_file("Практика", SUBJECT, "synthetic", "notes.txt", 1, group_id=gid)
+        assert await si.index_file(fid, text="Потоки платежей") == 1
+    groups.current_group.set(OTHER)
+    hits = await ss.search("платежей")
+    assert [row["file_id"] for row in hits] == [fid]
+    assert hits[0]["lex"] == 1 and hits[0]["sem"] is None
+    assert not model
