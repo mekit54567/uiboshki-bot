@@ -588,11 +588,18 @@ def assert_model_entry_fits_at_double_font(entry):
 
 def assert_ai_model_selection(root):
     paragraphs = root.locator("p.my-ai-intro")
+    paragraphs.nth(1).wait_for(state="visible")
     assert paragraphs.count() == 2
     assert "спрашивать про расписание, дедлайны и баллы" in paragraphs.nth(0).inner_text()
     assert "Файлы разрешаешь отдельно." in paragraphs.nth(1).inner_text()
-    intro, hint = (paragraph.bounding_box() for paragraph in paragraphs.all())
-    assert intro["y"] + intro["height"] <= hint["y"]
+    # Встроенное окно выезжает снизу. Два вызова bounding_box() могли
+    # получить координаты разных кадров анимации и показать ложное наложение.
+    intro, hint = paragraphs.evaluate_all("""rows => rows.map(p => {
+        const {top, bottom, width} = p.getBoundingClientRect();
+        return {top, bottom, width};
+    })""")
+    assert all(r["bottom"] > r["top"] and r["width"] > 0 for r in (intro, hint))
+    assert intro["bottom"] <= hint["top"]
     cards = root.locator(".my-ai-client[data-client]")
     cards.nth(1).wait_for()
     assert cards.evaluate_all("cards => cards.map(card => card.dataset.client)") == ["chatgpt", "claude"]
