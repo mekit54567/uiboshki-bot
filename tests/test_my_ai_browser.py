@@ -204,10 +204,10 @@ def test_consent_controls_fit_and_can_be_activated(stand, monkeypatch, width, th
     monkeypatch.setenv("PERSONAL_AI_CLIENTS", json.dumps({provider: {"redirects": [issuer + CALLBACK_PATH]}}))
     page = open_page(width, theme)
     open_consent(page, issuer, provider=provider)
-    assert not page.get_by_role("button", name="Назад", exact=True).is_visible()
     controls = consent_controls(page)
     for control in controls:
         control.wait_for(state="visible")
+    assert not page.get_by_role("button", name="Назад", exact=True).is_visible()
     for label, hint, checked in (
         ("Расписание, дедлайны и баллы", "Выбрано по умолчанию", True),
         ("Материалы и файлы работ", "читать файлы и сохранять копии", False),
@@ -381,6 +381,9 @@ def test_submit_choice_depends_on_service_setting(stand, monkeypatch):
     page = open_page(320, "dark")
     open_consent(page, issuer, scopes=("submit.write",))
     box = page.get_by_role("checkbox", name="Сдача работ в СДО", exact=True)
+    # 307 и событие load не гарантируют, что /my-ai уже вернул права.
+    # count() читает DOM немедленно, поэтому сначала ждём именно нужный флажок.
+    box.wait_for(state="visible")
     assert page.get_by_role("checkbox").count() == 1 and not box.is_checked()
     box.check()
     consent_controls(page)[1].click()
@@ -1038,6 +1041,7 @@ def test_saved_read_access_survives_view_and_cancel(saved_chatgpt_access, stand,
     assert copy.is_visible()
     page.get_by_text(re.compile("Повторное подключение заменит предыдущий доступ")).wait_for()
     open_consent(page, issuer, scopes=("study.read", "settings.write"), provider="chatgpt")
+    consent_controls(page)[1].wait_for(state="visible")
     assert page.get_by_role("checkbox").count() == 2
     assert page.get_by_text(re.compile("читать файлы и сохранять копии|включена сдача")).count() == 0
     page.get_by_text(re.compile("Права можно отозвать в разделе «Подключение AI-агента»")).wait_for()
