@@ -75,7 +75,7 @@ void main() {
 
   testWidgets('по API: переключатель с числами, горящее сверху, «Сдать» открывает лист', (t) async {
     phone(t);
-    final n = now();
+    final n = campusTime(now());
     final asked = <String>[];
     final api = fakeApi(
       requests: asked,
@@ -115,18 +115,28 @@ void main() {
     for (final l in labels) {
       expect(find.text(l), findsOneWidget);
     }
-    expect(find.text('Срок прошёл · 1'), findsOneWidget);
+    // С местным временем заголовок просроченных может оказаться за областью кэширования.
+    final scroll = find.byType(Scrollable).first;
+    final late = find.text('Срок прошёл · 1');
+    await t.scrollUntilVisible(late, 150, scrollable: scroll);
+    await settle(t);
+    expect(late, findsOneWidget);
+    expect(late.hitTestable(), findsOneWidget);
     expect(top(t, find.text(labels.first)), lessThan(top(t, find.text(labels.last))));
-    expect(top(t, find.text(labels.last)), lessThan(top(t, find.text('Срок прошёл · 1'))));
+    expect(top(t, find.text(labels.last)), lessThan(top(t, late)));
 
-    await t.tap(find.descendant(of: hot, matching: find.text('Сдать')));
+    final submit = find.descendant(of: hot, matching: find.text('Сдать'));
+    await t.scrollUntilVisible(submit, -150, scrollable: scroll);
+    await settle(t);
+    expect(submit.hitTestable(), findsOneWidget);
+    await t.tap(submit);
     await settle(t);
     expect(asked, contains('GET /api/sdo/submit-rules?cmid=0&deadline_id=1'));
   });
 
   testWidgets('«Сдано»: только сданное, свежее сверху; и обратно', (t) async {
     phone(t);
-    final n = now();
+    final n = campusTime(now());
     final api = fakeApi(
       overrides: {
         list: {
@@ -206,12 +216,12 @@ void main() {
     expect(find.text('Впереди · 6'), findsOneWidget);
     expect(find.text('Сдано · 2'), findsOneWidget);
     // горит: «до 15:50», 3 ч 38, кнопка «Сдать»
-    expect(find.text('горит · до 15:50'), findsOneWidget);
+    expect(find.text('горит · до 15:50${campusSuffix(mskAt("2026-10-09", "15:50")!)}'), findsOneWidget);
     expect(find.text('3'), findsOneWidget);
     expect(find.text('38'), findsOneWidget);
     expect(colorOf(t, '38'), p.danger);
     // 2.16: «3 ч 38 мин», а не «3 ч 38»
-    final hot = find.ancestor(of: find.text('горит · до 15:50'), matching: find.byType(Tile)).first;
+    final hot = find.ancestor(of: find.text('горит · до 15:50${campusSuffix(mskAt("2026-10-09", "15:50")!)}'), matching: find.byType(Tile)).first;
     expect(find.descendant(of: hot, matching: find.text('ч')), findsOneWidget);
     expect(find.descendant(of: hot, matching: find.text('мин')), findsOneWidget);
 

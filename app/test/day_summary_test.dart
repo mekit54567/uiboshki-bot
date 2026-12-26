@@ -28,7 +28,7 @@ const _summary = {
 
 /// Прошлая неделя целиком: в понедельник две пары (одна сдвоенная), остальные дни пустые.
 Map<String, Object?> _lastWeek({bool summary = true}) {
-  final monday = mondayOf(now()).subtract(const Duration(days: 7));
+  final monday = mondayOf(campusTime(now())).subtract(const Duration(days: 7));
   final mon = iso(monday);
   Map<String, Object?> lesson(String start, String end, String title, int pairs) => {
     'num': '1',
@@ -130,13 +130,13 @@ void main() {
 
   testWidgets('сегодня — только когда пары кончились; будущее — никогда', (t) async {
     final at = now();
-    final today = DateTime(at.year, at.month, at.day);
+    final today = campusTime(at);
     Lesson ends(DateTime end) =>
         Lesson(start: '', end: '', title: 'Пара', kind: '', room: '', teacher: '', status: '', endAt: end);
     final sum = DaySummary.fromJson(_summary);
     WeekData week(List<Lesson> lessons) => WeekData(
       null,
-      mondayOf(at),
+      mondayOf(today),
       {iso(today): lessons},
       summaries: {iso(today): sum, iso(today.add(const Duration(days: 1))): sum},
     );

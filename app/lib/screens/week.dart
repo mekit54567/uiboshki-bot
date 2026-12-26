@@ -46,12 +46,13 @@ class WeekData {
     if (!AppStyle.of(context).design2) return null;
     final sum = summaries[iso(date)];
     if (sum == null) return null;
-    final today = DateTime(at.year, at.month, at.day);
+    final clock = campusTime(at);
+    final today = DateTime(clock.year, clock.month, clock.day);
     final day = DateTime(date.year, date.month, date.day);
     if (day.isAfter(today)) return null;
     if (day == today) {
       for (final l in days[iso(date)] ?? const <Lesson>[]) {
-        final end = l.endAt ?? DateTime.tryParse('${iso(date)}T${l.end}:00');
+        final end = l.endAt ?? mskAt(iso(date), l.end);
         if (end == null || at.isBefore(end)) return null;
       }
     }
@@ -83,6 +84,8 @@ class WeekScreen extends StatefulWidget {
 }
 
 class _WeekScreenState extends State<WeekScreen> {
+  Timer? _timer;
+  late String _today;
   int _shift = 0;
   int _dir = 1; // куда уехала неделя: 1 — вперёд, -1 — назад
 
@@ -101,8 +104,30 @@ class _WeekScreenState extends State<WeekScreen> {
   @override
   void initState() {
     super.initState();
+    _today = iso(campusTime(now()));
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) {
+      final day = iso(campusTime(now()));
+      if (_today == day) {
+        setState(() {});
+        return;
+      }
+      setState(() {
+        _today = day;
+        _numbers.clear();
+        _data = null;
+        _dataShift = null;
+        _error = null;
+      });
+      _fetch();
+    });
     _readView();
     _fetch();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
   }
 
   Future<void> _readView() async {
@@ -141,7 +166,7 @@ class _WeekScreenState extends State<WeekScreen> {
     _shiftBy(-_shift);
   }
 
-  DateTime _monday(int shift) => mondayOf(now()).add(Duration(days: 7 * shift));
+  DateTime _monday(int shift) => mondayOf(campusTime(now())).add(Duration(days: 7 * shift));
 
   Future<WeekData> _load(int shift) async {
     final monday = _monday(shift);
@@ -252,6 +277,7 @@ class _WeekScreenState extends State<WeekScreen> {
     if (days == null) return const SizedBox.shrink();
     final p = AppStyle.of(context).p;
     final content = _content(days);
+    final clocks = campusClocks(now());
     final labelKey = ValueKey('label:$_shift');
     const duration = Duration(milliseconds: 280);
     return GestureDetector(
@@ -339,6 +365,11 @@ class _WeekScreenState extends State<WeekScreen> {
                 ],
               ),
             ),
+          if (clocks.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.l, vertical: Space.s),
+              child: Text(clocks, style: AppStyle.of(context).body(12, color: p.muted)),
+            ),
           Expanded(
             child: AnimatedSwitcher(
               duration: duration,
@@ -391,7 +422,7 @@ class _WeekViewState extends State<_WeekView> {
   @override
   void initState() {
     super.initState();
-    final today = now();
+    final today = campusTime(now());
     final i = DateTime(today.year, today.month, today.day).difference(widget.data.monday).inDays;
     _selected = _anchor = i >= 0 && i < 7 ? i : 0;
   }
@@ -419,7 +450,7 @@ class _WeekViewState extends State<_WeekView> {
     final p = s.p;
     final d = widget.data;
     final t = now();
-    final todayIso = iso(t);
+    final todayIso = iso(campusTime(t));
     return Column(
       children: [
         if (widget.days)

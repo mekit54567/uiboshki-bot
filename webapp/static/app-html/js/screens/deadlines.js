@@ -48,7 +48,10 @@ function dlSplit(subject) {
 function dlDayNo(date) { const t = msk(date); return Date.UTC(t.y, t.m - 1, t.d) / 864e5; }
 function dlDays(at, d) { return dlDayNo(d) - dlDayNo(at); }
 // время не указано — «до конца дня», а не выдуманное «23:59» (UX-аудит, п. 10)
-function dlTime(d, pre) { return d.dueTime ? (pre ? `до ${d.dueTime}` : d.dueTime) : "до конца дня"; }
+function dlTime(d, pre) {
+  const text = d.dueTime ? (pre ? `до ${d.dueTime}` : d.dueTime) : "до конца дня";
+  return text + campusSuffix(d.due);
+}
 function dlDueLabel(d) {
   const t = msk(d.due);
   return `${WD_SHORT[t.wd].toLowerCase()}, ${t.d} ${MONTHS[t.m - 1]} · ${dlTime(d)}`;
@@ -1124,7 +1127,7 @@ function openTaskFresh(work, course = "", { deadline = null, onDeadline = null }
           <span class="bd b7" style="--sz:14px;color:${color}">${head}</span></div>
         ${mid}${bar}<div style="height:var(--s)"></div>
         ${opened ? row("Открыто с", dlTaskDay(opened)) : ""}
-        ${row("Срок сдачи", due ? dlTaskDay(due, !d || !!d.dueTime) : "не указан", late ? "var(--danger)" : "")}
+        ${row("Срок сдачи", due ? dlTaskDay(due, !d || !!d.dueTime) + campusSuffix(due) : "не указан", late ? "var(--danger)" : "")}
       </div></div>`;
     };
 

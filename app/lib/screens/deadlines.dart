@@ -50,10 +50,7 @@ class SdoCheck {
 }
 
 /// Время сервера — по Москве (сроки и пары тоже московские), без пояса.
-DateTime _msk(DateTime t) {
-  final u = t.toUtc().add(const Duration(hours: 3));
-  return DateTime(u.year, u.month, u.day, u.hour, u.minute);
-}
+DateTime _msk(DateTime t) => campusTime(t);
 
 String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
@@ -271,9 +268,12 @@ class _DeadlinesScreenState extends State<DeadlinesScreen> {
 }
 
 /// Горит — меньше суток до срока (сегодняшние всегда сюда же).
-bool isBurning(Deadline d, DateTime at) => !d.done && d.due.isAfter(at) && d.due.difference(at).inHours < 24;
+bool isBurning(Deadline d, DateTime at) {
+  final left = d.due.difference(calendarFields(at));
+  return !d.done && left > Duration.zero && left < const Duration(days: 1);
+}
 
-DateTime _day(DateTime d) => DateTime(d.year, d.month, d.day);
+DateTime _day(DateTime d) => DateTime.utc(d.year, d.month, d.day);
 
 /// Дней от at до d по календарю (переход на летнее время не сбивает).
 int _daysBetween(DateTime at, DateTime d) => (_day(d).difference(_day(at)).inHours / 24).round();
@@ -355,7 +355,7 @@ class _DeadlinesViewState extends State<DeadlinesView> {
   Widget build(BuildContext context) {
     final style = AppStyle.of(context);
     final p = style.p;
-    final t = widget.at ?? now();
+    final t = widget.at == null ? campusTime(now()) : calendarFields(widget.at!);
     final items = widget.items;
     final sdo = style.design2 ? widget.sdo : null;
     final sdoDown = sdo != null && !sdo.ok;
@@ -647,8 +647,10 @@ bool _hasChips(BuildContext context, Deadline d, DlExtra? x) =>
 
 /// Время срока; не указано — «до конца дня», а не выдуманное «23:59»
 /// (UX-аудит, п. 10). [pre] — «до 18:00» / «до конца дня».
-String _time(Deadline d, {bool pre = false}) =>
-    d.dueTime.isEmpty ? 'до конца дня' : (pre ? 'до ${d.dueTime}' : d.dueTime);
+String _time(Deadline d, {bool pre = false}) {
+  final time = d.dueTime.isEmpty ? 'до конца дня' : (pre ? 'до ${d.dueTime}' : d.dueTime);
+  return '$time${campusSuffix(d.dueAt)}';
+}
 
 String _dueLabel(Deadline d) {
   final due = d.due;

@@ -497,7 +497,7 @@ class _TargetScreenState extends State<TargetScreen> {
 
   List get _weeks => _data?['weeks'] as List? ?? const [];
 
-  String get _today => '${_data?['today'] ?? iso(now())}';
+  String get _today => '${_data?['today'] ?? iso(campusTime(now()))}';
 
   Future<void> _load() async {
     setState(() => _failed = false);

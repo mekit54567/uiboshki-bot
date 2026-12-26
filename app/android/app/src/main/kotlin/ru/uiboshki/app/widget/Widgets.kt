@@ -94,7 +94,9 @@ object Widgets {
                 big = "${st.minutesLeft}’"
                 // до конца текущей пары, не всего блока военки («530′», 14.10)
                 val after = Schedule.after(snap, now, l)
+                val end = Schedule.localClock(l.endAt)
                 sub = when {
+                    end != null -> "Конец ${l.end} МСК\n$end местное"
                     l.inBlock -> "до конца пары · ${l.n} из ${l.of}, всё до ${l.blockEnd.ifEmpty { l.end }}"
                     after != null -> "до конца пары · дальше ${after.start} ${after.room}".trimEnd()
                     else -> "до конца пары · последняя"
@@ -107,7 +109,9 @@ object Widgets {
                 label = if (pause) "перемена · ${st.minutes} мин" else Schedule.nextLabel(st)
                 if (pause) labelColor = R.color.w_ok
                 big = l.room.ifEmpty { l.start }
-                sub = if (l.inBlock) "${l.title} · пара ${l.n} из ${l.of}" else "${l.title} · ${l.start}–${l.end}"
+                val local = Schedule.localClock(l.startAt)
+                if (local != null && !pause && (st.tomorrow || st.minutes >= 180)) label = "${l.start} МСК"
+                sub = if (local != null) "$local местное\n${l.title}" else if (l.inBlock) "${l.title} · пара ${l.n} из ${l.of}" else "${l.title} · ${l.start}–${l.end}"
             }
         }
         v.setTextViewText(R.id.w_label, label)
@@ -129,11 +133,14 @@ object Widgets {
             v.setViewVisibility(R.id.w_empty, View.VISIBLE)
         } else {
             val (day, tomorrow) = shown
-            v.setTextViewText(R.id.w_head, if (tomorrow) "ЗАВТРА · ${day.header}" else day.header)
+            val head = if (Schedule.localClock(now) != null) "МСК · ${day.header}"
+                else if (tomorrow) "ЗАВТРА · ${day.header}" else day.header
+            v.setTextViewText(R.id.w_head, head)
             for (l in Schedule.rows(day).take(8)) {
                 val row = RemoteViews(ctx.packageName, R.layout.widget_day_row)
                 row.setTextViewText(R.id.row_time, l.start)
-                row.setTextViewText(R.id.row_title, l.title)
+                val local = Schedule.localClock(l.startAt)
+                row.setTextViewText(R.id.row_title, if (local == null) l.title else "$local местн. · ${l.title}")
                 row.setTextViewText(R.id.row_room, l.room)
                 val color = when {
                     l.startAt <= now && now < l.endAt -> R.color.w_ok

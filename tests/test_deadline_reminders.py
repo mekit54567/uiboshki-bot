@@ -138,4 +138,4 @@ async def test_reminder_goes_through_delivery(db, monkeypatch):
 
     monkeypatch.setattr(delivery, "deliver", deliver)
     await dr.send_due(object(), datetime(2026, 10, 4, 18, 0, tzinfo=TZ))
-    assert got == [(7, "Напоминание: Практика 2", "Анализ данных · срок завтра до 18:00")]
+    assert got == [(7, "Напоминание: Практика 2", "Анализ данных · срок завтра до 18:00 МСК")]

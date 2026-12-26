@@ -114,7 +114,7 @@ class _DeadlineEditSheetState extends State<DeadlineEditSheet> {
   void initState() {
     super.initState();
     final d = widget.d;
-    final t = now();
+    final t = campusTime(now());
     _date = d == null ? DateTime(t.year, t.month, t.day + 7) : (DateTime.tryParse(d.dueDate) ?? t);
     final hm = (d?.dueTime ?? '23:59').split(':');
     _time = hm.length == 2 ? TimeOfDay(hour: int.tryParse(hm[0]) ?? 23, minute: int.tryParse(hm[1]) ?? 59) : null;
@@ -137,7 +137,7 @@ class _DeadlineEditSheetState extends State<DeadlineEditSheet> {
 
   Future<void> _pickDate() async {
     tick();
-    final t = now();
+    final t = campusTime(now());
     final got = await showDatePicker(
       context: context,
       initialDate: _date,
@@ -249,7 +249,7 @@ class _DeadlineEditSheetState extends State<DeadlineEditSheet> {
               spacing: Space.s,
               runSpacing: Space.s,
               children: [
-                for (final q in quickDates(now()))
+                for (final q in quickDates(campusTime(now())))
                   ChoiceChip(
                     label: Text(q.label),
                     selected: iso(q.date) == picked,
@@ -286,6 +286,8 @@ class _DeadlineEditSheetState extends State<DeadlineEditSheet> {
                 ),
               ],
             ),
+            if (localCampusTime(now()).isNotEmpty)
+              Text('Дата и время по Москве', style: s.body(12, color: p.muted)),
             const SizedBox(height: Space.l),
             TextField(
               controller: _desc,
@@ -523,7 +525,7 @@ class _RemindSheetState extends State<RemindSheet> {
 
   Future<void> _custom() async {
     tick();
-    final t = now();
+    final t = campusTime(now());
     final due = widget.d.due;
     final day = await showDatePicker(
       context: context,

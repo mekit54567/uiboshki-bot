@@ -26,11 +26,11 @@ def split_subject(subject: str) -> tuple[str, str]:
 
 
 def when(due_date: str, due_time: str | None, today: date) -> str:
-    """«сегодня до 23:59», «завтра», «в чт до 18:00», «8 октября»."""
+    """«сегодня до 23:59 МСК», «завтра», «в чт до 18:00 МСК», «8 октября»."""
     from kapibara.features.schedule.format import MONTHS_GEN
     d = date.fromisoformat(due_date)
     delta = (d - today).days
-    tail = f" до {due_time}" if due_time else ""
+    tail = f" до {due_time} МСК" if due_time else ""
     if delta == 0:
         return "сегодня" + tail
     if delta == 1:

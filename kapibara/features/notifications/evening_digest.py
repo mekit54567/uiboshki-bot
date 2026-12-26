@@ -3,7 +3,7 @@
 Тумблер «Вечерняя сводка» и время в уведомлениях (notify_prefs: evening,
 evening_time; по умолчанию выключено, 20:00). Одним коротким сообщением:
 
-    🌙 Завтра: 3 пары с 09:00, В-78
+    🌙 Завтра: 3 пары с 09:00 МСК, В-78
     +2…+6°, дождь. Сдать: Лаба 3 до 23:59.
     Первая — Анализ данных, лекция · А-1 (В-78)
 
@@ -31,7 +31,7 @@ def _word(n: int) -> str:
 
 
 def _deadlines_text(deadlines: list[dict], tomorrow: date) -> str:
-    """«Сдать: Лаба 3 до 23:59, Практика 2 до пн.» / «Сдать до пн: Практика 2.»"""
+    """«Сдать: Лаба 3 до 23:59 МСК, Практика 2 до пн.» / «Сдать до пн: Практика 2.»"""
     items = sorted(deadlines, key=lambda d: (d["due_date"], d.get("due_time") or "99"))
     if not items:
         return ""
@@ -50,7 +50,7 @@ def _deadlines_text(deadlines: list[dict], tomorrow: date) -> str:
     parts = []
     for d in shown:
         if d["due_date"] == tomorrow.isoformat():
-            when = f"до {d['due_time']}" if d.get("due_time") else "завтра"
+            when = f"до {d['due_time']} МСК" if d.get("due_time") else "завтра"
         else:
             when = f"до {day(d)}"
         parts.append(f"{name(d)} {when}")
@@ -58,11 +58,11 @@ def _deadlines_text(deadlines: list[dict], tomorrow: date) -> str:
 
 
 def day_title(lessons: list[dict], day: str, home: str | None, campus: bool = True) -> str:
-    """«Завтра: 3 пары с 09:00, В-78» / «Сегодня: 5 пар с 09:00, МП-1 (не В-78)».
+    """«Завтра: 3 пары с 09:00 МСК, В-78» / «Сегодня: 5 пар с 09:00 МСК, МП-1 (не В-78)».
     lessons — lessons_for_date, отсортированы по началу."""
     from kapibara.features.notifications import prefs as notify_prefs
     pairs = sum(l.get("pairs") or 1 for l in lessons)
-    title = f"{day}: {pairs} {_word(pairs)} с {lessons[0]['start']}"
+    title = f"{day}: {pairs} {_word(pairs)} с {lessons[0]['start']} МСК"
     if campus:
         found = list(dict.fromkeys(c for c in (notify_prefs.campus_of(l.get("room")) for l in lessons) if c))
         if found:

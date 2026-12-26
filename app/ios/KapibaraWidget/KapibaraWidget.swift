@@ -102,6 +102,17 @@ enum Sched {
     return f.string(from: d)
   }
 
+  /// Местный час читаем при отрисовке. Снимок хранит исходный момент.
+  static func localClock(_ d: Date, zone: TimeZone = .autoupdatingCurrent) -> String? {
+    guard zone.secondsFromGMT(for: d) != msk.secondsFromGMT(for: d) else { return nil }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = zone
+    f.dateFormat = "yyyy-MM-dd"
+    f.dateFormat = f.string(from: d) == dayString(d) ? "HH:mm" : "dd.MM HH:mm"
+    return f.string(from: d)
+  }
+
   /// Минут до момента с округлением вверх: за 30 секунд до начала — «1», не «0».
   static func minutes(_ from: Date, _ to: Date) -> Int {
     max(0, Int((to.timeIntervalSince(from) / 60).rounded(.up)))
@@ -355,7 +366,9 @@ struct SmallView: View {
 
   private func live(_ p: Pal, _ l: WLesson, _ m: Int, _ progress: Double, _ after: WLesson?) -> some View {
     let foot: String
-    if l.inBlock, let n = l.n, let of = l.of {
+    if let local = Sched.localClock(l.end) {
+      foot = "До \(l.e) МСК · \(local) местн."
+    } else if l.inBlock, let n = l.n, let of = l.of {
       foot = "пара \(n) из \(of) · до \(l.be ?? l.e)"
     } else if let a = after {
       foot = a.r.isEmpty ? "дальше в \(a.s)" : "дальше \(a.s) · \(a.r)"
@@ -377,11 +390,12 @@ struct SmallView: View {
       .minimumScaleFactor(0.6)
       Text("до конца пары").font(.system(size: 12)).foregroundColor(p.muted).padding(.bottom, 6)
       Bar(value: progress, color: p.ok, track: p.muted.opacity(0.25))
-      Text(foot).font(.system(size: 12, weight: .medium)).foregroundColor(p.text).lineLimit(1).padding(.top, 6)
+      Text(foot).font(.system(size: 12, weight: .medium)).foregroundColor(p.text).lineLimit(2).minimumScaleFactor(0.8).padding(.top, 6)
     }
   }
 
   private func next(_ p: Pal, _ l: WLesson, _ m: Int, _ tomorrow: Bool) -> some View {
+    let local = Sched.localClock(l.start)
     let pause = !tomorrow && l.inBlock && (l.n ?? 1) > 1
     return VStack(alignment: .leading, spacing: 0) {
       label(pause ? "перемена · \(m) мин" : Sched.nextLabel(l, m, tomorrow), pause ? p.ok : p.accent)
@@ -393,8 +407,13 @@ struct SmallView: View {
         .minimumScaleFactor(0.45)
       Text(l.t).font(.system(size: 13)).foregroundColor(p.muted).lineLimit(2)
       Spacer(minLength: 0)
-      Text(l.inBlock ? "\(l.s)–\(l.be ?? l.e) · пара \(l.n ?? 1) из \(l.of ?? 1)" : "\(l.s)–\(l.e)")
-        .font(.system(size: 12, weight: .medium)).foregroundColor(p.text).lineLimit(1)
+      if let local = local {
+        Text("\(l.s) МСК · \(local) местн.")
+          .font(.system(size: 12, weight: .medium)).foregroundColor(p.text).lineLimit(2).minimumScaleFactor(0.8)
+      } else {
+        Text(l.inBlock ? "\(l.s)–\(l.be ?? l.e) · пара \(l.n ?? 1) из \(l.of ?? 1)" : "\(l.s)–\(l.e)")
+          .font(.system(size: 12, weight: .medium)).foregroundColor(p.text).lineLimit(1)
+      }
     }
   }
 
@@ -434,7 +453,11 @@ struct RectView: View {
       case let .next(l, m, tomorrow):
         Text(l.r.isEmpty ? l.s : "\(l.s) · \(l.r)").font(.headline).widgetAccentable()
         Text(l.t).font(.caption).lineLimit(1)
-        Text(Sched.nextLabel(l, m, tomorrow)).font(.caption)
+        if let local = Sched.localClock(l.start) {
+          Text("МСК · \(local) местн.").font(.caption).minimumScaleFactor(0.75)
+        } else {
+          Text(Sched.nextLabel(l, m, tomorrow)).font(.caption)
+        }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -464,7 +487,7 @@ struct CircleView: View {
               Text("через").font(.system(size: 10))
               Text("\(m)’").font(.system(size: 20, weight: .bold, design: .rounded))
             } else {
-              Text(tomorrow ? "завтра" : "пара").font(.system(size: 10))
+              Text(Sched.localClock(l.start) == nil ? (tomorrow ? "завтра" : "пара") : "МСК").font(.system(size: 10))
               Text(l.s).font(.system(size: 15, weight: .bold, design: .rounded)).minimumScaleFactor(0.6)
             }
           }
@@ -506,7 +529,8 @@ struct LargeView: View {
     let dl = Sched.deadline(entry.snap, now)
     return VStack(alignment: .leading, spacing: 0) {
       if let shown = shown {
-        Text(shown.tomorrow ? "ЗАВТРА · \(shown.day.h)" : shown.day.h)
+        let prefix = Sched.localClock(now) != nil ? "МСК · " : (shown.tomorrow ? "ЗАВТРА · " : "")
+        Text(prefix + shown.day.h)
           .font(.system(size: 12, weight: .bold))
           .tracking(0.8)
           .foregroundColor(p.muted)
@@ -520,6 +544,9 @@ struct LargeView: View {
           HStack(spacing: 8) {
             Text(l.s).font(.system(size: 14, weight: .semibold)).monospacedDigit()
               .frame(width: 46, alignment: .leading)
+            if let local = Sched.localClock(l.start) {
+              Text("\(local) местн.").font(.system(size: 11)).lineLimit(1)
+            }
             Text(l.t).font(.system(size: 14)).lineLimit(1)
             Spacer(minLength: 4)
             Text(l.r).font(.system(size: 14, weight: .semibold)).lineLimit(1)

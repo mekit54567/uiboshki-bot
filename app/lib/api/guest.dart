@@ -8,9 +8,9 @@ class GuestApi extends Api {
   GuestApi({super.client});
 
   @override
-  Future<dynamic> get(String path) {
+  Future<dynamic> get(String path, {void Function()? onCached}) {
     if (path == '/pins') return Future.value(<String, dynamic>{'items': <dynamic>[]});
-    if (path.startsWith('/search') || path.startsWith('/target/')) return super.get('/guest$path');
+    if (path.startsWith('/search') || path.startsWith('/target/')) return super.get('/guest$path', onCached: onCached);
     return Future.error(Unauthorized());
   }
 }

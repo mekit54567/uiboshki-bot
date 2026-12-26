@@ -168,7 +168,7 @@ class _LessonScreenState extends State<LessonScreen> {
     List<(int?, FileItem?)> rows;
     int? centre;
     if (x.schedule.isNotEmpty && byN.isNotEmpty) {
-      centre = currentLecture(x.schedule, now());
+      centre = currentLecture(x.schedule, campusTime(now()));
       final total = [
         for (final l in x.schedule) (l['n'] as num?)?.toInt() ?? 0,
         ...byN.keys,
@@ -238,10 +238,11 @@ class _LessonScreenState extends State<LessonScreen> {
     final floor = roomFloor(room);
     final groups = lesson.groups.split(RegExp(r',\s*')).where((g) => g.isNotEmpty).toList();
     final fresh = s.fresh;
-    final at = lesson.startAt;
+    final at = lesson.startAt == null ? null : campusTime(lesson.startAt!);
     final caption = [
       if (lesson.kind.isNotEmpty) lesson.kindLabel,
       if (at != null) '${weekdaysShort[at.weekday - 1].toLowerCase()} ${at.day} ${monthsGen[at.month - 1]}',
+      if (lesson.localTime.isNotEmpty) 'МСК · местное ${lesson.localTime}',
     ].join(' · ');
     final reactions = widget.own && !lesson.cancelled ? LessonReactions(api: api, lesson: lesson) : null;
     final comments = widget.own ? LessonComments(api: api, lesson: lesson) : null;

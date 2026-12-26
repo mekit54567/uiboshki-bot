@@ -40,7 +40,22 @@ function lessonMeta(l) {
 
 // tap — пара своей группы в «Эта неделя»: нажал → её текущий контроль в СДО
 // (openLessonSdo). В «Сегодня» — нет: там случайно тыкают, листая.
+function localClock(at) {
+  const d = new Date(at);
+  if (isNaN(d) || d.getTimezoneOffset() === -180) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  const msk = new Date(d.getTime() + 3 * 3600000);
+  const day = msk.getUTCDate() === d.getDate() ? "" : pad(d.getDate()) + "." + pad(d.getMonth() + 1) + " ";
+  return day + pad(d.getHours()) + ":" + pad(d.getMinutes());
+}
+
+function deadlineZone(item) {
+  const local = localClock(item.due_date + "T" + (item.due_time || "23:59") + ":00+03:00");
+  return local ? " МСК · " + local + " местное" : "";
+}
+
 function lessonRow(l, withStatus, tap) {
+  const local = l.start_iso && localClock(l.start_iso);
   const cls = (withStatus && l.status ? " " + l.status : "") + (tap ? " tap" : "");
   const now = withStatus && l.status === "now" ? '<div class="l-now">● идёт сейчас</div>' : "";
   const pairs = l.pairs > 1 ? " · " + l.pairs + " пары подряд" : "";
@@ -48,6 +63,7 @@ function lessonRow(l, withStatus, tap) {
     '<div class="l-time"><b>' + escapeHtml(l.start) + '</b><span>' + escapeHtml(l.end) + '</span></div>' +
     '<div class="l-body"><div class="l-title">' + escapeHtml(l.title) + (tap ? lessonScore(l.title) : '') + '</div>' +
     '<div class="l-meta">' + lessonMeta(l) + escapeHtml(pairs) + '</div>' +
+    (local ? '<div class="l-meta">По Москве · местное начало ' + local + '</div>' : '') +
     (l.groups ? '<div class="l-groups">' + icon("users", "inl") + escapeHtml(l.groups) + '</div>' : '') + now + '</div>' +
     '<div class="l-num">' + escapeHtml(String(l.num)) + '</div></div>';
 }
@@ -140,7 +156,7 @@ function renderHero() {
 // Ближайший дедлайн на карточке: «чт, 8 окт · через 6 дн.» (дизайн-ревью, п. 15)
 function dueText(item) {
   if (item.days < 0) return "просрочен";
-  return humanDate(item.due_date, { time: item.due_time });   // «сегодня» — по телефону: сводка может быть из кэша
+  return humanDate(item.due_date, { time: item.due_time, today: mskToday() }) + deadlineZone(item);
 }
 
 // Мгновенный старт: последняя сводка «сегодня» и точки недели лежат в памяти
@@ -151,7 +167,7 @@ const HOME_SNAP_KEY = "home.snap";
 function readHomeSnap() {
   try {
     const snap = JSON.parse(localStorage.getItem(HOME_SNAP_KEY) || "null");
-    return snap && snap.today && snap.today.date === isoDate(new Date()) ? snap : null;
+    return snap && snap.today && snap.today.date === mskToday() ? snap : null;
   } catch (e) { return null; }
 }
 
@@ -381,7 +397,7 @@ function dotsHtml(kinds) {
 
 function renderDayChips() {
   chipsDate = todayData ? todayData.date : null;
-  const base = todayData ? new Date(todayData.date + "T12:00:00") : new Date();
+  const base = new Date((todayData ? todayData.date : mskToday()) + "T12:00:00");
   const wd = (base.getDay() + 6) % 7;             // 0 = понедельник
   const monday = new Date(base);
   monday.setDate(base.getDate() - wd + (wd === 6 ? 7 : 0) + weekOffset * 7);  // в воскресенье — следующая неделя

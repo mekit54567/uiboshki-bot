@@ -126,7 +126,7 @@ const Api = {
     }
     return data;
   },
-  async get(path) {
+  async get(path, onCached) {
     const epoch = this.groupEpoch;
     try {
       const data = await this._req("GET", path);
@@ -138,7 +138,7 @@ const Api = {
     } catch (e) {
       if (e.status || (groupCachePath.test(path) && epoch !== this.groupEpoch)) throw e;
       const c = this.cached(path);
-      if (c !== undefined) { this.offline = true; return c; }
+      if (c !== undefined) { this.offline = true; if (onCached) onCached(); return c; }
       throw e;
     }
   },

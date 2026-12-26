@@ -73,7 +73,7 @@ void main() {
     await settle(t);
     expect(asked.where((r) => r.startsWith('GET /api/deadlines')), isEmpty);
     expect(find.textContaining('Сдать до'), findsNothing);
-    final next = mondayOf(now()).add(const Duration(days: 7));
+    final next = mondayOf(campusTime(now())).add(const Duration(days: 7));
     await t.fling(find.text('Неделя'), const Offset(-400, 0), 1500);
     await settle(t);
     expect(asked, contains('GET /api/week?start=${iso(next)}'));

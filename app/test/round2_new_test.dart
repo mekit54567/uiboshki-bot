@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uiboshki/api/models.dart' show campusTime, iso;
 import 'package:uiboshki/screens/chat.dart';
 import 'package:uiboshki/screens/homework.dart';
 import 'package:uiboshki/screens/submit.dart';
@@ -21,8 +22,6 @@ Widget host(Widget child) => AppStyle(
   child: MaterialApp(home: child),
 );
 
-String _iso(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({'uib_toured': true}));
 
@@ -31,8 +30,7 @@ void main() {
       phone(t);
       final asked = <String>[];
       final bodies = <String, Object?>{};
-      final d = now();
-      final tomorrow = _iso(DateTime(d.year, d.month, d.day + 1));
+      final tomorrow = iso(campusTime(now()).add(const Duration(days: 1)));
       final api = fakeApi(
         requests: asked,
         bodies: bodies,
@@ -82,8 +80,7 @@ void main() {
     testWidgets('свою заметку можно убрать', (t) async {
       phone(t);
       final asked = <String>[];
-      final d = now();
-      final today = _iso(DateTime(d.year, d.month, d.day));
+      final today = iso(campusTime(now()));
       final api = fakeApi(
         requests: asked,
         overrides: {

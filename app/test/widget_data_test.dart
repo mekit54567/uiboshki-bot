@@ -10,6 +10,7 @@ import 'package:uiboshki/main.dart';
 import 'package:uiboshki/screens/look_screen.dart';
 import 'package:uiboshki/screens/today.dart';
 import 'package:uiboshki/widget_data.dart';
+import 'package:uiboshki/widgets/common.dart' show now;
 
 import 'fake_api.dart';
 import 'util.dart';
@@ -221,7 +222,7 @@ void main() {
     expect(sink.saved, isEmpty);
     // и «Сдать» тоже ничего не пишет
     await HomeWidgets.fromDeadlines([
-      Deadline(id: 1, subject: 'Лаба', dueDate: iso(DateTime.now().add(const Duration(days: 1))), dueTime: '12:00'),
+      Deadline(id: 1, subject: 'Лаба', dueDate: iso(campusTime(now()).add(const Duration(days: 1))), dueTime: '12:00'),
     ]);
     expect(sink.saved, isEmpty);
   });
@@ -237,12 +238,12 @@ void main() {
 
   test('«Сдать» без известных пар снимок не пишет, с ними — обновляет срок', () async {
     final sink = HomeWidgets.sink = FakeSink();
-    final soon = DateTime.now().add(const Duration(hours: 5));
-    final hm = '${soon.toUtc().add(const Duration(hours: 3)).hour.toString().padLeft(2, '0')}:00';
+    final soon = campusTime(now()).add(const Duration(hours: 5));
+    final hm = '${soon.hour.toString().padLeft(2, '0')}:00';
     final dl = Deadline(
       id: 3,
       subject: 'Лаба 3 · Архитектура предприятия',
-      dueDate: iso(soon.toUtc().add(const Duration(hours: 3))),
+      dueDate: iso(soon),
       dueTime: hm,
     );
     await HomeWidgets.fromDeadlines([dl]);

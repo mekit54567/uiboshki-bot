@@ -40,9 +40,9 @@ Screens.week = {
     let shift = 0, dir = 1, data = null, dataShift = null, seq = 0, error = null;
     let days = (Prefs.get("uib_week_view") || Prefs.get("uib_today_view")) === "days";
     let selected = null, lessonsByKey = [];
-    const numbers = {};
+    let numbers = {}, day = isoDay(), offset = now().getTimezoneOffset();
 
-    body.innerHTML = `<div class="wk-head"></div><div class="wk-strip"></div><div class="divider"></div>
+    body.innerHTML = `<div class="wk-head"></div><div class="wk-clock"></div><div class="wk-strip"></div><div class="divider"></div>
       <div class="wk-list"><div class="wk-body"></div></div>`;
     const $ = (s) => body.querySelector(s);
     const list = $(".wk-list");
@@ -55,6 +55,7 @@ Screens.week = {
       return n != null && n > 0 ? `${n} неделя · ${range}` : range;
     };
     const drawHead = () => {
+      $(".wk-clock").innerHTML = campusClocks();
       const lead = `<div class="wk-label"><button data-act="prev" aria-label="Прошлая неделя">${icon("chevron_left", "", "font-size:20px")}</button>
         <button class="eyebrow wk-lt" data-act="today">${esc(label())}</button>
         <button data-act="next" aria-label="Следующая неделя">${icon("chevron_right", "", "font-size:20px")}</button>
@@ -235,7 +236,7 @@ Screens.week = {
     });
     // лента: при прокрутке выделен день, до которого долистали
     list.addEventListener("scroll", () => {
-      if (days || !data) return;
+      if (days || !data || Date.now() < screen.quietUntil) return;
       const blocks = [...body.querySelectorAll(".wk-block")];
       let cur = 0;
       for (const b of blocks) if (b.offsetTop - list.scrollTop <= 40) cur = +b.dataset.i;
@@ -247,8 +248,23 @@ Screens.week = {
     drawHead();
     draw();
     fetch();
-    screen.reload = () => { if (dataShift === shift) fetch(); };
+    const updateDay = () => {
+      const t = now();
+      $(".wk-clock").innerHTML = campusClocks(t);
+      if (day !== isoDay(t)) {
+        day = isoDay(t);
+        data = dataShift = selected = error = null;
+        numbers = {};
+        drawHead(); draw(); fetch();
+        return true;
+      }
+      if (offset !== t.getTimezoneOffset()) { offset = t.getTimezoneOffset(); draw(); }
+      return false;
+    };
+    screen.reload = () => { if (!updateDay() && dataShift === shift) fetch(); };
     pullRefresh(screen, () => fetch());
+    const timer = setInterval(updateDay, 30000);
+    return () => clearInterval(timer);
   },
   onShow(body, screen) { if (screen.reload) screen.reload(); },
 };

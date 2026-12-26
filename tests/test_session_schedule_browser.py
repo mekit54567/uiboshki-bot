@@ -126,3 +126,128 @@ def test_session_ui(width, theme, design):
         week.locator('button[data-i="3"]').click()
         playwright.expect(week.get_by_text("Пар нет", exact=True)).to_be_visible()
         browser.close()
+
+
+# Перемена часового пояса между воскресеньем и понедельником.
+LESSON = {
+    "title": "Анализ данных", "start": "18:00", "end": "19:30",
+    "start_iso": "2026-12-27T18:00:00+03:00", "end_iso": "2026-12-27T19:30:00+03:00",
+    "kind": "лекция", "room": "А-1",
+}
+NEXT = {
+    **LESSON, "title": "Базы данных", "start": "09:00", "end": "10:30",
+    "start_iso": "2026-12-28T09:00:00+03:00", "end_iso": "2026-12-28T10:30:00+03:00",
+}
+DUE = {"id": 9, "subject": "Практика", "due_date": "2026-12-27", "due_time": "23:59", "days": 0}
+AT = datetime.fromisoformat("2026-12-27T18:30:00+03:00")
+
+
+def _serve(route):
+    uri = urlsplit(route.request.url)
+    path = uri.path
+    if uri.hostname != "schedule.test":
+        return route.abort()
+    if path.startswith("/api/v1/"):
+        key = path.removeprefix("/api/v1")
+        if key == "/day":
+            day = parse_qs(uri.query)["date"][0]
+            lessons = {"2026-12-27": [LESSON], "2026-12-28": [NEXT]}.get(day, [])
+            return route.fulfill(json={"date": day, "lessons": lessons})
+        if key == "/week":
+            return route.fulfill(json={"week": 17 if "12-21" in uri.query else 18, "days": []})
+        return route.fulfill(json={
+            "/today": {"date": "2026-12-27", "lessons": [LESSON], "tomorrow_first": NEXT,
+                       "deadlines": {"active": 1, "soon": [DUE]}},
+            "/meta": {"features": {"design2": True, "design3": "new"}},
+            "/me": {"id": 222, "group": {"name": "Тестовая", "own": True}},
+            "/deadlines": {"items": [DUE]},
+        }.get(key, {}))
+    if path == "/app":
+        file = STATIC / "app-html" / "index.html"
+    elif path.startswith(("/js/", "/css/", "/fonts/")):
+        file = STATIC / "app-html" / path.lstrip("/")
+    else:
+        file = STATIC / path.lstrip("/")
+    return route.fulfill(path=file) if file.is_file() else route.fulfill(status=404)
+
+
+@pytest.mark.parametrize(("zone", "width"), [("Europe/Moscow", 390), ("Asia/Vladivostok", 320)])
+def test_campus_time(zone, width):
+    """Asia/Vladivostok соответствует поясу Хабаровска, UTC+10."""
+    pw = pytest.importorskip("playwright.sync_api")
+    exe = os.environ.get("CHROMIUM") or shutil.which("chromium")
+    if not exe:
+        pytest.skip("нужен Chromium")
+
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=exe)
+        page = browser.new_page(viewport={"width": width, "height": 850}, timezone_id=zone,
+                                service_workers="block", reduced_motion="reduce")
+        page.set_default_timeout(5000)
+        page.route("**/*", _serve)
+        page.clock.set_fixed_time(AT)
+        for key, value in {"uib_token": "fixture-only", "uib_design3": "new", "uib_dark_stage": "done",
+                           "uib_theme": "light", "uib_toured": True, "uib_fresh_moved": True}.items():
+            page.add_init_script(f"localStorage.setItem('flutter.{key}', JSON.stringify({json.dumps(value)}));")
+
+        def shot(name):
+            assert page.evaluate("document.documentElement.scrollWidth") == width
+            folder = os.environ.get("SCHEDULE_SCREENSHOTS")
+            if folder:
+                page.screenshot(animations="disabled", path=f"{folder}/{name}-{width}.png")
+
+        page.goto("https://schedule.test/app")
+        today = page.locator("[data-tab=today]")
+        pw.expect(today).to_contain_text("Анализ данных")
+        pw.expect(today).to_contain_text("5 ч 29 мин")
+        assert page.evaluate("[isoDay(), mondayOf(), minutesTo(now(), dueOf(" + json.dumps(DUE) + "))]") == [
+            "2026-12-27", "2026-12-21", 329,
+        ]
+        shot("today")
+        if zone == "Europe/Moscow":
+            pw.expect(today).not_to_contain_text("местное")
+        else:
+            pw.expect(today).to_contain_text("01:00–02:30")
+            pw.expect(today).to_contain_text("06:59")
+            pw.expect(today).to_contain_text("28.12")
+        page.get_by_role("tab", name="Неделя").click()
+        week = page.locator("[data-tab=week]")
+        pw.expect(week.locator(".wk-day.today")).to_have_attribute("data-i", "6")
+        pw.expect(week).to_contain_text("Анализ данных")
+        shot("week")
+        page.get_by_role("tab", name="Сдать").click()
+        due = page.locator("[data-tab=deadlines]")
+        pw.expect(due).to_contain_text("Практика")
+        if zone != "Europe/Moscow":
+            pw.expect(due).to_contain_text("06:59")
+        shot("deadline")
+
+        # Оболочка приложения доступна, а все запросы данных теперь обрываются.
+        page.route("**/api/**", lambda route: route.abort())
+        page.reload()
+        page.get_by_role("tab", name="Сегодня").click()
+        pw.expect(today).to_contain_text("Анализ данных")
+        pw.expect(today).to_contain_text("5 ч 29 мин")
+        page.get_by_role("tab", name="Неделя").click()
+        pw.expect(week.locator(".wk-day.today")).to_have_attribute("data-i", "6")
+        page.clock.set_fixed_time(datetime.fromisoformat("2026-12-28T00:00:00+03:00"))
+        page.reload()
+        page.get_by_role("tab", name="Сегодня").click()
+        pw.expect(today).to_contain_text("Базы данных")
+        pw.expect(today).not_to_contain_text("Анализ данных")
+        pw.expect(today).not_to_contain_text("Практика")
+        shot("monday-offline")
+        # После частичного восстановления связи /me и /week свежие, /today ещё из запаса.
+        page.unroute("**/api/**")
+        page.route("**/api/v1/today", lambda route: route.abort())
+        page.reload()
+        page.get_by_role("tab", name="Сегодня").click()
+        pw.expect(today).to_contain_text("18 неделя")
+        pw.expect(today).to_contain_text("Базы данных")
+        pw.expect(today).not_to_contain_text("Анализ данных")
+        # Без запаса за нужное число воскресенье не выдаём за понедельник.
+        page.evaluate("localStorage.removeItem('uib_cache:/day?date=2026-12-28')")
+        page.reload()
+        page.get_by_role("tab", name="Сегодня").click()
+        pw.expect(today).to_contain_text("Расписание на сегодня ещё не загружено")
+        browser.close()

@@ -66,7 +66,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     SharedPreferences.setMockInitialValues({WeekScreen.viewKey: 'days'});
-    final monday = mondayOf(now());
+    final monday = mondayOf(campusTime(now()));
     final wednesday = monday.add(const Duration(days: 2));
     final api = fakeApi(overrides: {
       'GET /api/week?start=${iso(monday)}': {'days': [], 'week': null},
@@ -99,7 +99,7 @@ void main() {
   testWidgets('Неделя: один экзамен даёт одну точку, свободные дни без точек', (t) async {
     phone(t);
     SharedPreferences.setMockInitialValues({WeekScreen.viewKey: 'days'});
-    final monday = mondayOf(now());
+    final monday = mondayOf(campusTime(now()));
     final api = fakeApi(overrides: {
       'GET /api/week?start=${iso(monday)}': {'days': [], 'week': null},
       for (var i = 0; i < 7; i++)

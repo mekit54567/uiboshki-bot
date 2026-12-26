@@ -133,6 +133,7 @@ function lessonCard(l, at, key) {
         <div class="bd mut" style="--sz:12px;margin-top:1px">${esc(l.end)}</div></div>
       <div class="grow">
         <div class="nm" style="--sz:15px${gone ? ";text-decoration:line-through;color:var(--muted)" : ""}">${esc(l.title)}</div>
+        ${lessonLocal(l)}
         ${l.kind ? `<div style="margin-top:5px">${dot(gone ? "var(--muted)" : c, lessonKindLabel(l.kind), "--sz:13px;color:var(--muted)")}</div>` : ""}
         ${room}
         ${l.teacher && !gone ? `<div class="bd mut" style="--sz:13px;margin-top:5px">${esc(l.teacher)}</div>` : ""}
@@ -155,9 +156,37 @@ function lessonList(lessons, at, { keyBase = 0, tappable = true, showGroups = fa
       <div style="width:50px;flex:none"><div class="bd b6" style="--sz:15px">${esc(l.start)}</div><div class="bd mut" style="--sz:12px">${esc(l.end)}</div></div>
       <i class="cm-bar" style="background:${ink(l.title)}"></i>
       <div class="grow"><div class="nm" style="--sz:15px${gone ? ";text-decoration:line-through" : ""}">${esc(l.title)}</div>
+        ${lessonLocal(l)}
         <div style="margin-top:5px">${roomLine(l, showGroups && l.groups ? [l.groups] : [], live)}</div></div>
     </${tag.split(" ")[0]}>`;
   }).join("")}</div>`;
+}
+
+/** В поездке показываем часы устройства рядом с московскими.
+ * Для второго времени указываем и дату, если она уже сменилась. */
+function localCampusTime(start, end = null) {
+  if (!start || isNaN(start) || (start.getTimezoneOffset() === -180 && (!end || end.getTimezoneOffset() === -180))) return "";
+  const two = (n) => String(n).padStart(2, "0");
+  const day = (t) => two(t.getDate()) + "." + two(t.getMonth() + 1);
+  const hhmm = (t) => two(t.getHours()) + ":" + two(t.getMinutes());
+  const m = msk(start);
+  const date = start.getDate() !== m.d || start.getMonth() + 1 !== m.m ? day(start) + " " : "";
+  const until = end && !isNaN(end) ? "–" + (day(start) === day(end) ? "" : day(end) + " ") + hhmm(end) : "";
+  return date + hhmm(start) + until;
+}
+function campusSuffix(at) {
+  const local = localCampusTime(at);
+  return local ? " МСК · " + local + " местное" : "";
+}
+function lessonLocal(l) {
+  const local = localCampusTime(l.startAt, l.endAt);
+  return local ? `<div class="bd mut" style="--sz:12px;margin-top:3px">Местное <span style="display:inline-block">${local}</span></div>` : "";
+}
+function campusClocks(t = now()) {
+  const local = localCampusTime(t);
+  if (!local) return "";
+  const m = msk(t);
+  return `<div class="bd mut" style="--sz:12px;margin:6px var(--l)">Расписание по Москве<br>${m.iso.slice(8)}.${m.iso.slice(5, 7)} ${hm(t)} МСК · ${local} местное</div>`;
 }
 
 /** Понедельник недели даты (week.dart: mondayOf), ISO-строкой по Москве. */

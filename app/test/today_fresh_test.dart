@@ -52,8 +52,8 @@ Map<String, Object?> _answers(
     'first_name': 'Аня',
     'group': {'id': 4928, 'name': 'УИБО-03-24', 'own': true},
   },
-  'GET /api/week?start=${iso(mondayOf(now()))}': {'week': 6, 'days': []},
-  'GET /api/day?date=${iso(now().add(const Duration(days: 1)))}': {'lessons': tomorrow},
+  'GET /api/week?start=${iso(mondayOf(campusTime(now())))}': {'week': 6, 'days': []},
+  'GET /api/day?date=${iso(campusTime(now()).add(const Duration(days: 1)))}': {'lessons': tomorrow},
 };
 
 Widget _wrap(Widget child, {bool fresh = true}) => AppStyle(
@@ -69,8 +69,8 @@ Widget _wrap(Widget child, {bool fresh = true}) => AppStyle(
 Map<String, Object?> _due(int id, String subject, DateTime at, {bool submit = false}) => {
   'id': id,
   'subject': subject,
-  'due_date': iso(at),
-  'due_time': _hm(at),
+  'due_date': iso(campusTime(at)),
+  'due_time': _hm(campusTime(at)),
   'days': 0,
   'can_submit': submit,
 };

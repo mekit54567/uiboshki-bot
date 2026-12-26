@@ -45,7 +45,7 @@ Widget host(Widget child) => AppStyle(
 
 /// Общий срок через три дня: поменять можно только у себя, одно напоминание.
 Map<String, Object?> sharedItem({bool mineChanged = false}) {
-  final d = now().add(const Duration(days: 3));
+  final d = campusTime(now()).add(const Duration(days: 3));
   return {
     'id': 9,
     'subject': 'Практика 4 · Анализ данных',
@@ -90,7 +90,7 @@ void main() {
     await t.tap(find.text('Добавить'));
     await settle(t);
     final sent = log.firstWhere((r) => r.$1 == 'POST /api/deadlines').$2 as Map;
-    final tomorrow = now().add(const Duration(days: 1));
+    final tomorrow = campusTime(now()).add(const Duration(days: 1));
     expect(sent, {
       'subject': 'Распечатать отчёт',
       'due_date': iso(tomorrow),
@@ -126,7 +126,7 @@ void main() {
     await settle(t);
     final sent = log.firstWhere((r) => r.$1 == 'PATCH /api/deadlines/9').$2 as Map;
     expect(sent['subject'], 'Практика 4 · сдаю позже');
-    expect(sent['due_date'], iso(now().add(const Duration(days: 3))));
+    expect(sent['due_date'], iso(campusTime(now()).add(const Duration(days: 3))));
     expect(find.text('Сохранено у тебя'), findsOneWidget);
 
     await t.tap(find.text('Практика 4'));
@@ -219,7 +219,7 @@ void main() {
 
   testWidgets('ДЗ группы: прошедшие — ниже, под «Прошло», и бледнее', (t) async {
     phone(t);
-    final day = now();
+    final day = campusTime(now());
     Map<String, Object?> hw(int id, String subject, int shift) => {
       'id': id,
       'subject': subject,
@@ -249,7 +249,7 @@ void main() {
   testWidgets('заметки: сегодня и завтра', (t) async {
     phone(t);
     final log = <(String, Object?)>[];
-    final today = iso(now());
+    final today = iso(campusTime(now()));
     final api = recApi(log, {
       'GET /api/notes?date=$today': {
         'date': today,

@@ -153,6 +153,10 @@ a.dl-okbtn { display: flex; align-items: center; justify-content: center; }
 .df-shelves { display: flex; gap: 6px; padding: 0 var(--l) var(--m); }
 .df-chip { flex: 1 1 auto; min-width: 0; min-height: 40px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--edge); background: var(--card-solid, var(--card));
   font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; }
+@media (max-width: 360px) {
+  .df-shelves { gap: 4px; }
+  .df-chip { font-size: 12px; padding: 0 4px; }
+}
 .df-chip.on { background: var(--text); border-color: var(--text); color: var(--bg); }
 .df-hot { border-radius: var(--r-card); cursor: pointer; border-color: color-mix(in srgb, var(--accent) 55%, var(--card-solid, var(--card))); }
 .df-btn { height: 46px; padding: 0 20px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 15px; font-weight: 600; white-space: nowrap; }

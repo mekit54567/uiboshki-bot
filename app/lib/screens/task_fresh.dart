@@ -87,12 +87,13 @@ extension _FreshTask on _TaskScreenState {
     final s = AppStyle.of(context);
     final p = s.p;
     final t = _t;
-    final at = widget.at ?? now();
+    final at = widget.at == null ? campusTime(now()) : calendarFields(widget.at!);
     // «№3» не остаётся один на строке (сверка UI 19.11)
     final name = '${t?['title'] ?? w['name'] ?? ''}'.replaceAll(' №', '\u00A0№');
     final course = widget.course.isNotEmpty ? widget.course : (_d == null ? '' : splitCourse(_d!.subject));
     final answer = _answer(t);
-    final due = _due;
+    final deadline = _due;
+    final due = deadline == null ? null : calendarFields(deadline);
     final done = _d?.done == true || answer == _Answer.sent || answer == _Answer.graded;
     final late = !done && due != null && !due.isAfter(at);
     final pose = done
@@ -182,7 +183,8 @@ extension _FreshTask on _TaskScreenState {
   Widget _dueCard(BuildContext context, DateTime at, DateTime? due, {required bool done, required bool late}) {
     final s = AppStyle.of(context);
     final p = s.p;
-    final opened = sdoDate(_t?['opened'] as String?);
+    final start = sdoDate(_t?['opened'] as String?);
+    final opened = start == null ? null : calendarFields(start);
     final left = due?.difference(at);
     final burning = !done && left != null && !left.isNegative && left.inHours < 24;
     final color = done
@@ -305,7 +307,7 @@ extension _FreshTask on _TaskScreenState {
           if (opened != null) dateRow('Открыто с', taskDay(opened)),
           dateRow(
             'Срок сдачи',
-            due == null ? 'не указан' : taskDay(due, time: _d == null || _d!.dueTime.isNotEmpty),
+            due == null ? 'не указан' : taskDay(due, time: _d == null || _d!.dueTime.isNotEmpty) + campusSuffix(campusInstant(due)),
             valueColor: late ? p.danger : null,
           ),
         ],

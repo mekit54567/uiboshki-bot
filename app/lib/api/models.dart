@@ -1,5 +1,9 @@
 // Модели ответов API — только нужные экранам поля.
 
+import 'campus_time.dart';
+
+export 'campus_time.dart';
+
 class Lesson {
   final String start, end, title, kind, room, teacher, status;
 
@@ -12,6 +16,7 @@ class Lesson {
   /// Сколько пар в блоке: подряд идущие одинаковые склеены в один (`pairs`).
   final int pairs;
   final DateTime? startAt, endAt;
+  String get localTime => localCampusTime(startAt, end: endAt);
 
   /// Пары блока по отдельности (`parts`, только у блока): «до конца пары» в
   /// пяти парах военки — до конца текущей, а не всего блока (14.10).
@@ -154,10 +159,11 @@ class Deadline {
     canSubmit: j['can_submit'] == true,
   );
 
-  DateTime get due {
-    final t = dueTime.isEmpty ? '23:59' : dueTime;
-    return DateTime.tryParse('${dueDate}T$t:00') ?? DateTime(2100);
-  }
+  /// Реальный момент для отсчёта и виджета.
+  DateTime get dueAt => mskAt(dueDate, dueTime.isEmpty ? '23:59' : dueTime) ?? DateTime.utc(2100);
+
+  /// Московские поля для календаря и группировки на экране «Сдать».
+  DateTime get due => campusTime(dueAt);
 }
 
 const weekdays = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];

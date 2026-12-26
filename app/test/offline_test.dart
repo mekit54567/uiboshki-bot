@@ -53,7 +53,7 @@ void main() {
   testWidgets('приложение без сети показывает сохранённое, без плашки', (t) async {
     phone(t);
     var off = false;
-    final today = Map<String, dynamic>.from(demoFixtures()['GET /api/today'])..['date'] = iso(now());
+    final today = Map<String, dynamic>.from(demoFixtures()['GET /api/today'])..['date'] = iso(campusTime(now()));
     final api = fakeApi(offline: () => off, overrides: {'GET /api/today': today});
     await api.get('/today'); // была сеть — ответ сохранён
     off = true;
@@ -69,9 +69,9 @@ void main() {
     phone(t);
     var off = false;
     final day = demoFixtures()['GET /api/day?date=2026-10-10']; // три пары
-    final api = fakeApi(offline: () => off, overrides: {'GET /api/day?date=${iso(now())}': day});
+    final api = fakeApi(offline: () => off, overrides: {'GET /api/day?date=${iso(campusTime(now()))}': day});
     await api.get('/today');
-    await api.get('/day?date=${iso(now())}'); // открывал вкладку «Неделя»
+    await api.get('/day?date=${iso(campusTime(now()))}'); // открывал вкладку «Неделя»
     off = true;
     await t.pumpWidget(UiboApp(api: api));
     await settle(t);

@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uiboshki/api/campus_time.dart';
 import 'package:uiboshki/screens/compare.dart';
 import 'package:uiboshki/screens/search.dart';
 import 'package:uiboshki/screens/week.dart';
@@ -90,7 +91,7 @@ void main() {
     await settle(t);
     // появился значок «к сегодня» — места меньше: подпись короче, но даты целиком и не сжаты
     final text = find.descendant(of: find.byType(WeekLabelText), matching: find.byType(Text)).last;
-    expect(t.widget<Text>(text).data, endsWith(weekRange(mondayOf(now()).add(const Duration(days: 7)))));
+    expect(t.widget<Text>(text).data, endsWith(weekRange(mondayOf(campusTime(now())).add(const Duration(days: 7)))));
     final fitted = find.ancestor(of: text, matching: find.byType(FittedBox)).first;
     expect(t.getSize(text).width, lessThanOrEqualTo(t.getSize(fitted).width + 0.5));
     expect(t.takeException(), isNull);

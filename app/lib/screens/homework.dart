@@ -90,7 +90,7 @@ class _HomeworkScreenState extends State<HomeworkScreen> {
     key: ValueKey(_epoch),
     load: () async => [for (final h in (await api.get('/homework'))['items'] as List) Homework.fromJson(h)],
     builder: (context, items) {
-      final t = now();
+      final t = campusTime(now());
       final past = [
         for (final h in items)
           if (homeworkPast(h, t)) h,
@@ -268,7 +268,7 @@ class _NotesScreenState extends State<NotesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final t = now();
+    final t = campusTime(now());
     final today = DateTime(t.year, t.month, t.day);
     final tomorrow = DateTime(t.year, t.month, t.day + 1);
     final p = AppStyle.of(context).p;
@@ -365,7 +365,7 @@ class _NoteSheetState extends State<NoteSheet> {
   @override
   void initState() {
     super.initState();
-    final t = now();
+    final t = campusTime(now());
     _date = DateTime(t.year, t.month, t.day + 1);
     _loadSubjects();
   }
@@ -404,7 +404,7 @@ class _NoteSheetState extends State<NoteSheet> {
 
   Future<void> _pickDate() async {
     tick();
-    final t = now();
+    final t = campusTime(now());
     final got = await showDatePicker(
       context: context,
       initialDate: _date,
@@ -457,7 +457,7 @@ class _NoteSheetState extends State<NoteSheet> {
   Widget build(BuildContext context) {
     final s = AppStyle.of(context);
     final p = s.p;
-    final t = now();
+    final t = campusTime(now());
     final today = DateTime(t.year, t.month, t.day);
     final tomorrow = DateTime(t.year, t.month, t.day + 1);
     final other = iso(_date) != iso(today) && iso(_date) != iso(tomorrow);
