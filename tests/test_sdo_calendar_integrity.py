@@ -1,4 +1,5 @@
 """Потеря доступа к части календаря не означает отмену задания для всех."""
+import calendar
 import json
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
@@ -13,7 +14,7 @@ from tests.test_sdo_calendar import _event
 
 
 async def _saved_deadline(db):
-    due = (datetime.now(parser.TZ).date() + timedelta(days=31)).isoformat()
+    due = (parser.datetime.now(parser.TZ).date() + timedelta(days=31)).isoformat()
     did = await db.add_deadline("Проект", "", due, "18:00", 0, external_id="sdo:91")
     await db.add_deadline_reminder(201, did, due + " 15:00")
     await db.set_deadline_done(did, 202, True)
@@ -103,7 +104,9 @@ async def test_incomplete_month_cannot_erase_a_deadline(db, monkeypatch, failure
     for _ in range(parser.GONE_AFTER):
         result = await parser.sync_deadlines()
     await _assert_saved(db, did)
-    assert seen == ["first", "next", "upcoming"] * parser.GONE_AFTER
+    expected = (["first", "next", "upcoming"] if failure in ("timeout", "http_error") else
+                ["first"] + ["next"] * (parser.CALENDAR_MONTHS - 1))
+    assert seen == expected * parser.GONE_AFTER
     assert not result["gone"] and not await db.get_setting("sdo_missing")
     assert await db.get_deadline_by_external_id("sdo:92")
 
@@ -115,6 +118,90 @@ async def test_positive_partial_observation_breaks_missing_streak(db):
     assert not await parser.drop_vanished([{"external_id": "sdo:91"}])
     assert not await parser.drop_vanished([other])
     await _assert_saved(db, did)
+
+
+def _month(year, month):
+    weeks = []
+    for week in calendar.Calendar().monthdayscalendar(year, month):
+        days = []
+        for day in filter(None, week):
+            date = datetime(year, month, day, tzinfo=parser.TZ)
+            days.append({"mday": day, "year": year, "yday": date.timetuple().tm_yday - 1,
+                         "timestamp": int(date.timestamp()), "hasevents": False, "events": []})
+        weeks.append({"days": days})
+    return {"year": year, "month": month, "initialeventsloaded": True, "weeks": weeks}
+
+
+@pytest.mark.parametrize("start_year, defect", [
+    (2026, None), (2027, None), (2027, "missing_leap_day"), (2027, "single_week"),
+    (2027, "single_day"), (2027, "duplicate"), (2027, "wrong_month"), (2027, "wrong_day"),
+    (2027, "event_id_only"), (2027, "missing_time"), (2027, "empty_despite_flag"),
+    (2027, "not_loaded"), (2027, "legacy"),
+])
+async def test_window_across_new_year_needs_every_day_for_removal(db, monkeypatch, start_year, defect):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(start_year, 12, 14, 12, tzinfo=tz)
+
+    calls = []
+
+    def respond(request):
+        if request.url.path == "/my/":
+            return httpx.Response(200, text='<script>M.cfg={"sesskey":"example"}</script>')
+        assert request.url.path == "/lib/ajax/service.php"
+        args = json.loads(request.content)[0]["args"]
+        year, month = args["year"], args["month"]
+        calls.append((year, month))
+        data = _month(year, month)
+        if month == 1:
+            day = data["weeks"][0]["days"][0]
+            event = _event(92, "Практика", "mod_assign", "due", 0)
+            event["timestart"] = day["timestamp"] + 3600
+            day.update(hasevents=True, events=[event])
+        if month == 2:
+            weeks = data["weeks"]
+            days = [d for w in weeks for d in w["days"]]
+            assert len(days) == (29 if start_year == 2027 else 28)
+            if defect == "missing_leap_day":
+                weeks[-1]["days"].pop()
+            elif defect == "single_week":
+                data["weeks"] = weeks[:1]
+            elif defect == "single_day":
+                data["weeks"] = [{"days": days[:1]}]
+            elif defect == "duplicate":
+                days[-1].update(days[-2])
+            elif defect == "wrong_month":
+                data = _month(year, 1)
+            elif defect == "wrong_day":
+                days[0]["timestamp"] += 86400
+            elif defect == "event_id_only":
+                days[0].update(hasevents=True, events=[{"id": 77}])
+            elif defect == "missing_time":
+                days[0].update(hasevents=True, events=[{"id": 77, "component": "mod_assign", "eventtype": "due"}])
+            elif defect == "empty_despite_flag":
+                days[0]["hasevents"] = True
+            elif defect == "not_loaded":
+                data["initialeventsloaded"] = False
+            elif defect == "legacy":
+                data = {"weeks": [{"days": [{"events": []}]}]}
+        return httpx.Response(200, json=[{"error": False, "data": data}])
+
+    monkeypatch.setattr(parser, "datetime", Clock)
+    monkeypatch.setattr(parser, "SDO_SESSION_COOKIE", "synthetic-shared")
+    monkeypatch.setattr(parser, "fetch_calendar_deadlines", fetch_calendar_deadlines)
+    monkeypatch.setattr(parser.sdo_net, "client", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    did = await _saved_deadline(db)
+    for i in range(parser.GONE_AFTER):
+        result = await parser.sync_deadlines()
+        assert result["added"] == int(i == 0)
+    assert calls == [(start_year, 12), *((start_year + 1, m) for m in range(1, 5))] * parser.GONE_AFTER
+    assert await db.get_deadline_by_external_id("sdo:92")
+    if defect:
+        await _assert_saved(db, did)
+        assert not await db.get_setting("sdo_missing")
+    else:
+        assert result["gone"] == ["Проект"]
 
 
 async def test_partial_observation_keeps_legacy_counts_for_other_tasks(db):
