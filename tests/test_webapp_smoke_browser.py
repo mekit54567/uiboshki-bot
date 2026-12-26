@@ -366,6 +366,58 @@ async def test_site_narrow_layout(db, monkeypatch):
         ratelimit.reset()
 
 
+def test_site_search_before_demo_ready():
+    """Два независимых порядка запуска: ввод до site.js и попытка Flutter забрать фокус после load."""
+    site = Path(__file__).resolve().parents[1] / "webapp" / "static" / "site"
+    html = (site / "index.html").read_text(encoding="utf-8")
+    # Управляем моментом подключения настоящего скрипта. В демо достаточно
+    # реального механизма запуска и кнопки, которую Flutter пытается сфокусировать.
+    script = '<script src="/site/site.js"></script>'
+    assert html.count(script) == 1
+    demo = ('<!doctype html><html><head><script src="/site/demo-app.js"></script></head>'
+            '<body><button id="client">Демо</button></body></html>')
+    calls = []
+
+    def fixture(route):
+        path = route.request.url.removeprefix("https://site.test")
+        if path == "/about":
+            return route.fulfill(content_type="text/html; charset=utf-8", body=html.replace(script, ""))
+        if path == "/about/demo":
+            return route.fulfill(content_type="text/html; charset=utf-8", body=demo)
+        if path == "/site/demo-app.js":
+            return route.fulfill(path=site / "demo-app.js", content_type="text/javascript")
+        if path == "/site/demo.json":
+            return route.fulfill(json={"fx": {}})
+        if path.startswith("/about/api/search?"):
+            calls.append(path)
+            return route.fulfill(json={"items": [{"type": 1, "id": 1, "title": "Группа"}]})
+        return route.abort()
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=CHROMIUM)
+        try:
+            page = browser.new_page(viewport={"width": 375, "height": 800}, offline=True, service_workers="block")
+            page.route("**/*", fixture)
+            page.goto("https://site.test/about")
+            query = page.locator("#schedule-query")
+            query.fill("группа")
+            page.add_script_tag(path=site / "site.js")
+            frame = page.frame_locator("#demo-frame")
+            frame.locator("#client").evaluate("button => button.focus()")
+            assert query.evaluate("el => el === document.activeElement")
+            frame.locator("body").evaluate("() => window.dispatchEvent(new Event('flutter-first-frame'))")
+            page.wait_for_selector(".demo-loading.loaded")
+            assert query.evaluate("el => el === document.activeElement")
+            page.wait_for_selector(".search-results button")
+            assert query.input_value() == "группа" and len(calls) == 1
+            frame.locator("#client").evaluate("button => button.focus()")
+            assert frame.locator("#client").evaluate("el => el === document.activeElement")
+            page.goto("https://site.test/about/demo")
+            assert not page.locator("html").evaluate("el => el.inert")
+        finally:
+            browser.close()
+
+
 # ── Ночь 09.10: зона B ──
 
 def _narrow_phone(url: str, init_data: str):

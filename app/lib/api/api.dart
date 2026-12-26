@@ -73,8 +73,13 @@ class Api {
   }
 
   Future<void> saveToken(String? value) async {
+    final changed = value == null || token != value;
     token = value;
-    await TokenStore.write(_tokenKey, value);
+    if (changed) {
+      _oauthVerifier = null;
+      await clearCache();
+    }
+    if (value == token) await TokenStore.write(_tokenKey, value);
   }
 
   Uri _uri(String path) => Uri.parse('$base/api/v1$path');
@@ -126,6 +131,17 @@ class Api {
     r'^/(me|today|day|week|schedule|subjects|notes|files|lecture-search|homework|deadlines|sdo|notify|rating|optional)([/?]|$)',
   );
   int _groupEpoch = 0;
+  int _sessionEpoch = 0;
+  int _cleaning = 0;
+
+  // Ответы до выхода или смены группы нельзя ни показывать, ни сохранять.
+  // Даже старый 401 не должен завершать уже другую сессию.
+  (int, int) _scope(String path) => (_sessionEpoch, _groupPath.hasMatch(path) ? _groupEpoch : 0);
+
+  void _checkScope(String path, (int, int) scope) {
+    if (scope != _scope(path)) throw ApiError('Аккаунт или группа изменились. Обновите экран.');
+  }
+
   static const timeout = Duration(seconds: 8);
 
   /// Сколько ещё ждать ответ, который не уложился в [timeout]: экран уже
@@ -147,57 +163,63 @@ class Api {
 
   /// Запас конкретного запроса не зависит от того, успели ли другие GET выйти в сеть.
   Future<dynamic> get(String path, {VoidCallback? onCached}) async {
-    // Экран прав показывает действующие разрешения даже после смены аккаунта.
-    if (path == '/my-ai') return _decode(await _client.get(_uri(path), headers: _headers).timeout(timeout));
+    final scope = _scope(path);
+    // Права проверяем только по сети.
+    if (path == '/my-ai') {
+      final result = await _client.get(_uri(path), headers: _headers).timeout(timeout);
+      _checkScope(path, scope);
+      return _decode(result);
+    }
     if (cacheOnly) {
-      final cached = await _cached(path);
+      final cached = await _cached(path, scope);
+      _checkScope(path, scope);
       if (cached == null) throw StateError('нет в запасе');
       onCached?.call();
       return cached.body;
     }
-    final epoch = _groupEpoch;
     final req = _client.get(_uri(path), headers: _headers);
     final http.Response r;
     try {
       r = await req.timeout(timeout);
     } catch (e) {
-      if (_groupPath.hasMatch(path) && epoch != _groupEpoch) rethrow;
-      final cached = await _cached(path).catchError((_) => null);
+      _checkScope(path, scope);
+      final cached = await _cached(path, scope).catchError((_) => null);
+      _checkScope(path, scope);
       if (cached == null) rethrow;
-      if (e is TimeoutException) unawaited(_late(path, req, epoch));
+      if (e is TimeoutException) unawaited(_late(path, req, scope));
       offlineSince.value = cached.at;
       onCached?.call();
       return cached.body;
     }
+    _checkScope(path, scope);
     final body = _decode(r);
     offlineSince.value = null;
     onOk?.call('GET', path, null, body);
     // Запас — в фоне: показ данных не ждёт памяти телефона и не падает из-за неё.
-    if (!path.startsWith('/auth/')) unawaited(_remember(path, r, epoch).catchError((_) {}));
+    if (!path.startsWith('/auth/')) unawaited(_remember(path, r, scope).catchError((_) {}));
     return body;
   }
 
   /// Опоздавший ответ — только в запас, экран его не ждёт.
-  Future<void> _late(String path, Future<http.Response> req, int epoch) async {
+  Future<void> _late(String path, Future<http.Response> req, (int, int) scope) async {
     try {
       final r = await req.timeout(lateTimeout);
-      if (r.statusCode < 400 && !path.startsWith('/auth/')) await _remember(path, r, epoch);
+      if (r.statusCode < 400 && !path.startsWith('/auth/')) await _remember(path, r, scope);
     } catch (_) {}
   }
 
-  Future<void> _remember(String path, http.Response r, int epoch) async {
+  Future<void> _remember(String path, http.Response r, (int, int) scope) async {
     final prefs = await SharedPreferences.getInstance();
-    if (_groupPath.hasMatch(path) && epoch != _groupEpoch) return;
+    if (scope != _scope(path)) return;
     await prefs.setString(
       '$_cachePrefix$path',
       jsonEncode({'at': DateTime.now().toIso8601String(), 'body': utf8.decode(r.bodyBytes)}),
     );
   }
 
-  Future<({DateTime at, dynamic body})?> _cached(String path) async {
-    final epoch = _groupEpoch;
+  Future<({DateTime at, dynamic body})?> _cached(String path, (int, int) scope) async {
     final prefs = await SharedPreferences.getInstance();
-    if (_groupPath.hasMatch(path) && epoch != _groupEpoch) return null;
+    if (_cleaning != 0 || scope != _scope(path)) return null;
     final raw = prefs.getString('$_cachePrefix$path');
     if (raw == null) return null;
     final j = jsonDecode(raw);
@@ -211,27 +233,30 @@ class Api {
   }
 
   /// Выход — данные с телефона стираются (как «выйти» в PWA).
-  Future<void> clearCache() async {
-    final prefs = await SharedPreferences.getInstance();
-    for (final k in prefs.getKeys().where((k) => k.startsWith(_cachePrefix)).toList()) {
-      await prefs.remove(k);
-    }
-    offlineSince.value = null;
+  Future<void> clearCache() {
+    _sessionEpoch++;
+    return _clearSaved(groupOnly: false);
   }
 
   Future<void> _groupChanged() async {
     _groupEpoch++;
     try {
+      await _clearSaved(groupOnly: true);
+    } finally {
+      groupRevision.value++;
+    }
+  }
+
+  Future<void> _clearSaved({required bool groupOnly}) async {
+    _cleaning++;
+    try {
       final prefs = await SharedPreferences.getInstance();
-      final keys = prefs.getKeys().where(
-        (k) => k.startsWith(_cachePrefix) && _groupPath.hasMatch(k.substring(_cachePrefix.length)),
-      );
-      for (final k in keys.toList()) {
-        await prefs.remove(k);
+      for (final key in prefs.getKeys().where((k) => k.startsWith(_cachePrefix)).toList()) {
+        if (!groupOnly || _groupPath.hasMatch(key.substring(_cachePrefix.length))) await prefs.remove(key);
       }
     } finally {
+      _cleaning--;
       offlineSince.value = null;
-      groupRevision.value++;
     }
   }
 
@@ -246,9 +271,12 @@ class Api {
 
   static Duration timeoutFor(String path) => _slow.any(path.startsWith) ? slowTimeout : writeTimeout;
 
-  Future<http.Response> _write(String path, Future<http.Response> req) {
+  Future<http.Response> _write(String path, Future<http.Response> req) async {
+    final session = _sessionEpoch;
     final d = timeoutFor(path);
-    return req.timeout(d, onTimeout: () => throw WriteTimeout(d));
+    final result = await req.timeout(d, onTimeout: () => throw WriteTimeout(d));
+    if (session != _sessionEpoch) throw ApiError('Аккаунт изменился. Проверьте результат.');
+    return result;
   }
 
   Future<dynamic> put(String path, [Object? body]) async =>
@@ -279,7 +307,9 @@ class Api {
 
   /// Файл по подписанной ссылке сервера (/dl/…) — байтами, для «Скачать».
   Future<Uint8List> download(String url) async {
+    final scope = _scope('/files');
     final r = await _client.get(Uri.parse(url)).timeout(const Duration(minutes: 2));
+    _checkScope('/files', scope);
     if (r.statusCode != 200) throw ApiError('Не скачалось — нажми ещё раз');
     return r.bodyBytes;
   }
@@ -365,10 +395,10 @@ class Api {
   }
 
   Future<void> logout() async {
+    final session = _sessionEpoch;
     try {
       await post('/auth/logout');
     } catch (_) {}
-    await saveToken(null);
-    await clearCache();
+    if (session == _sessionEpoch) await saveToken(null);
   }
 }

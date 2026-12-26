@@ -306,7 +306,9 @@ class _TodayScreenState extends State<TodayScreen> {
       inboxUnread: !stale && j['inbox_unread'] is int ? j['inbox_unread'] as int : null,
     );
     // виджеты рабочего стола — свежим днём, не запасом (запас догонит сеть)
-    if (!Api.cacheOnly) unawaited(HomeWidgets.fromToday(api, stale ? today : '${j['date'] ?? today}', data));
+    if (mounted && !Api.cacheOnly) {
+      unawaited(HomeWidgets.fromToday(api, stale ? today : '${j['date'] ?? today}', data));
+    }
     return data;
   }
 

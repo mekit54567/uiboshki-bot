@@ -83,6 +83,7 @@ class _UiboAppState extends State<UiboApp> {
   late String _design3 = widget.design3;
   late bool _loggedIn = widget.api.token != null;
   bool _cached = false;
+  bool _loggingOut = false;
   Timer? _sun;
 
   @override
@@ -163,11 +164,21 @@ class _UiboAppState extends State<UiboApp> {
   }
 
   Future<void> _logout() async {
-    await AppPush.forget(widget.api); // пуши — пока вход ещё действует
-    await widget.api.logout();
-    unawaited(HomeWidgets.clear()); // чужому телефону — без расписания на экране
-    unawaited(SdoRelogin.forget()); // и без единого входа МИРЭА в окне СДО
-    if (mounted) setState(() => _loggedIn = false);
+    if (_loggingOut || !_loggedIn) return;
+    _loggingOut = true;
+    try {
+      await AppPush.forget(widget.api); // пуши — пока вход ещё действует
+      await widget.api.logout();
+      if (widget.api.token != null) return;
+      unawaited(HomeWidgets.clear());
+      unawaited(SdoRelogin.forget());
+      if (!mounted) return;
+      // При 401 открытая карточка или файл могут находиться поверх домашней страницы.
+      appNavigator.currentState?.popUntil((route) => route.isFirst);
+      setState(() => _loggedIn = false);
+    } finally {
+      _loggingOut = false;
+    }
   }
 
   @override

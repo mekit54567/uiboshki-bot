@@ -384,7 +384,6 @@ Future<bool> deleteMyData(BuildContext context, Api api, {bool confirmed = false
     return false;
   }
   await api.saveToken(null);
-  await api.clearCache();
   await AppPush.forgetLocal(); // на сервере пуши уже стёрты — ключ с телефона тоже
   final text = '${r?['text'] ?? ''}';
   if (!context.mounted) return true;

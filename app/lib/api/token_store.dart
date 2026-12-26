@@ -115,6 +115,9 @@ class TokenStore {
       } on TimeoutException {
         // ниже — запасной путь
       }
+      // При отказе записи или удаления в Keychain ещё может быть прежний
+      // токен. При следующем чтении сначала удаляем его и переносим запас.
+      await prefs.remove(marker);
     }
     if (value == null) {
       await prefs.remove(key);

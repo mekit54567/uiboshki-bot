@@ -300,7 +300,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     );
   }
 
-  void _refreshGroup() => setState(() => _epoch++);
+  void _refreshGroup() {
+    unawaited(HomeWidgets.clear());
+    setState(() => _epoch++);
+  }
 
   Future<void> _maybeTour() async {
     final prefs = await SharedPreferences.getInstance();
