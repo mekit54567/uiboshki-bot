@@ -87,7 +87,7 @@ class GeminiError(RuntimeError):
 
 # Что показать пользователю вместо сырого httpx-исключения (в нём полный URL
 # и английский текст, из которого непонятно, что делать). Тело ответа
-# Gemini уходит в лог — там точная причина для владельца.
+# провайдера не записываем: оно может содержать запрос или секреты.
 _HTTP_ERROR_TEXT = {
     400: "Gemini отклонил запрос (HTTP 400) — проверь GEMINI_MODEL или размер запроса",
     403: "Gemini отказал в доступе (HTTP 403) — проверь GEMINI_API_KEY; ещё так бывает, "
@@ -287,10 +287,10 @@ async def _generate_once(model: str, payload: dict, timeout: float, mark_truncat
     except httpx.TimeoutException:
         raise GeminiError("Gemini не ответил вовремя — попробуй ещё раз", transient=True) from None
     except httpx.HTTPError as e:
-        raise GeminiError(f"Не достучался до Gemini ({type(e).__name__})", transient=True) from e
+        raise GeminiError(f"Не достучался до Gemini ({type(e).__name__})", transient=True) from None
 
     if resp.status_code != 200:
-        logger.warning(f"Gemini HTTP {resp.status_code}: {resp.text[:1000]}")
+        logger.warning("Gemini HTTP %s", resp.status_code)
         if _geoblocked(resp):
             raise GeminiError(GEOBLOCK_TEXT, status=resp.status_code, blocked=True)
         template = _HTTP_ERROR_TEXT.get(resp.status_code, "Gemini ответил ошибкой HTTP {code}")
@@ -301,15 +301,15 @@ async def _generate_once(model: str, payload: dict, timeout: float, mark_truncat
     data = resp.json()
     candidates = data.get("candidates") or []
     if not candidates:
-        feedback = data.get("promptFeedback", {})
-        raise GeminiError(f"Gemini не вернула вариантов ответа (promptFeedback={feedback})")
+        raise GeminiError("Gemini не вернула вариантов ответа")
 
     candidate = candidates[0]
     parts = candidate.get("content", {}).get("parts", [])
     text = "".join(p.get("text", "") for p in parts)
     if not text.strip():
-        finish_reason = candidate.get("finishReason", "unknown")
-        raise GeminiError(f"Gemini вернула пустой ответ (finishReason={finish_reason})")
+        finish_reason = candidate.get("finishReason")
+        reason = " (SAFETY)" if finish_reason == "SAFETY" else ""
+        raise GeminiError(f"Gemini вернула пустой ответ{reason}")
     if candidate.get("finishReason") == "MAX_TOKENS" and mark_truncated:
         logger.info("Gemini: ответ упёрся в maxOutputTokens")
         text = text.rstrip() + TRUNCATED_NOTE
@@ -361,7 +361,7 @@ async def _openrouter_once(contents: list[dict], system_instruction: str | None,
             resp = await client.post(OPENROUTER_URL, json=payload,
                                      headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"})
     except httpx.HTTPError as e:
-        raise GeminiError(f"Не достучался до модели ({type(e).__name__})", transient=not private) from e
+        raise GeminiError(f"Не достучался до модели ({type(e).__name__})", transient=not private) from None
     if resp.status_code != 200:
         raise GeminiError(f"Модель ответила ошибкой HTTP {resp.status_code}", status=resp.status_code)
     data = resp.json()
@@ -518,9 +518,9 @@ async def embed(texts: list[str], task: str = "RETRIEVAL_DOCUMENT", titles: list
     except httpx.TimeoutException:
         raise GeminiError("Gemini не ответил вовремя", transient=True) from None
     except httpx.HTTPError as e:
-        raise GeminiError(f"Не достучался до Gemini ({type(e).__name__})", transient=True) from e
+        raise GeminiError(f"Не достучался до Gemini ({type(e).__name__})", transient=True) from None
     if resp.status_code != 200:
-        logger.warning(f"Gemini embed HTTP {resp.status_code}: {resp.text[:500]}")
+        logger.warning("Gemini embed HTTP %s", resp.status_code)
         if _geoblocked(resp):
             raise GeminiError(GEOBLOCK_TEXT, status=resp.status_code, blocked=True)
         raise GeminiError(f"эмбеддинги: HTTP {resp.status_code}", transient=resp.status_code == 429 or resp.status_code >= 500,
