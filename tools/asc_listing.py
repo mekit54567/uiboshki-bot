@@ -77,14 +77,14 @@ def ensure_version(asc: Asc, app_id: str, version: str) -> str:
         state = attributes.get("appStoreState")
         release_type = attributes.get("releaseType") or "не указан в ответе"
         print(f"версия {version} уже есть, состояние: {state}")
-        print(f"режим выпуска: {release_type}; существующая настройка не изменена")
+        print(f"Выбран режим {release_type}, существующая настройка не изменена")
         return found[0]["id"]
     body = {"data": {"type": "appStoreVersions",
                      "attributes": {"platform": "IOS", "versionString": version, "releaseType": "AFTER_APPROVAL"},
                      "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}}
     vid = asc.call("POST", "/v1/appStoreVersions", json=body)["data"]["id"]
-    print(f"{'при запуске будет создана' if asc.dry else 'создана'} версия {version}: "
-          "автоматический выпуск после одобрения Apple")
+    print(f"{'При запуске будет создана' if asc.dry else 'Создана'} версия {version} "
+          "с автоматическим выпуском после одобрения Apple")
     return vid
 
 
