@@ -354,11 +354,23 @@ async def delete_deadline(did: int, remember: bool = True):
         await db.commit()
 
 
-async def add_deadline_reminder(user_id: int, deadline_id: int, remind_at: str):
+async def add_deadline_reminder(user_id: int, deadline_id: int, remind_at: str) -> bool:
+    """Лимит проверяем в самой записи. Повтор того же времени не занимает место."""
     async with connect() as db:
-        await db.execute("INSERT OR IGNORE INTO deadline_reminders (user_id, deadline_id, remind_at) VALUES (?, ?, ?)",
-                         (user_id, deadline_id, remind_at))
+        key = (user_id, deadline_id, remind_at)
+        cursor = await db.execute(
+            "INSERT OR IGNORE INTO deadline_reminders (user_id, deadline_id, remind_at) "
+            "SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM deadline_reminders "
+            "WHERE user_id=? AND deadline_id=? AND sent=0) < 5",
+            (*key, user_id, deadline_id),
+        )
+        # Пока запись держит блокировку, отличаем заполненный лимит от повтора.
+        accepted = cursor.rowcount > 0 or await (await db.execute(
+            "SELECT 1 FROM deadline_reminders WHERE user_id=? AND deadline_id=? AND remind_at=?",
+            key,
+        )).fetchone() is not None
         await db.commit()
+        return accepted
 
 
 async def delete_deadline_reminder(user_id: int, deadline_id: int, remind_at: str):

@@ -1,5 +1,6 @@
 """Своё напоминание о дедлайне: за день / 3 часа / час / своё время; приходит
 один раз; если дедлайн уже отмечен сделанным — не приходит."""
+import asyncio
 from pathlib import Path
 from datetime import datetime
 
@@ -69,6 +70,53 @@ async def test_api_remind(db, monkeypatch):
     assert c.request("DELETE", f"/api/deadlines/{did}/remind", params={"at": "2099-10-04 18:00"}, headers=h).status_code == 200
     item = [d for d in c.get("/api/deadlines", headers=h).json()["items"] if d["id"] == did][0]
     assert item["reminders"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_user, second_time, expected", [
+    (7, "11:00", [200, 400]),
+    (7, "10:00", [200, 200]),
+    (8, "10:00", [200, 200]),
+])
+async def test_concurrent_reminders(db, monkeypatch, second_user, second_time, expected):
+    from fastapi import HTTPException
+    from webapp.routes.deadlines import RemindBody, api_deadline_remind
+
+    did = await db.add_deadline("Курсовая", "", "2099-10-05", "18:00", 0)
+    initial = [f"2099-10-04 0{hour}:00" for hour in range(6, 10)]
+    for uid in {7, second_user}:
+        for at in initial:
+            await db.add_deadline_reminder(uid, did, at)
+
+    # Оба запроса уже проверили видимость и дошли до записи. SQLite настоящая.
+    barrier = asyncio.Barrier(2)
+    add = db.add_deadline_reminder
+
+    async def together(*args, **kwargs):
+        await asyncio.wait_for(barrier.wait(), timeout=5)
+        return await add(*args, **kwargs)
+
+    async def request(uid, time):
+        try:
+            result = await api_deadline_remind(did, RemindBody(at=f"2099-10-04T{time}"), {"id": uid})
+        except HTTPException as exc:
+            assert exc.detail == "хватит пяти напоминаний на дедлайн"
+            return exc.status_code
+        assert result["at"] == f"2099-10-04 {time}"
+        return 200
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "add_deadline_reminder", together)
+        codes = await asyncio.gather(request(7, "10:00"), request(second_user, second_time))
+    for uid in {7, second_user}:
+        times = (await db.get_user_deadline_reminders(uid))[did]
+        assert len(times) == 5 and times[:4] == initial
+        assert await request(uid, times[-1][-5:]) == 200  # повтор при заполненном лимите
+        assert await request(uid, "12:00") == 400
+        await db.mark_deadline_reminder_sent(uid, did, initial[0])
+        assert await request(uid, "12:00") == 200
+        assert (await db.get_user_deadline_reminders(uid))[did] == times[1:] + ["2099-10-04 12:00"]
+    assert sorted(codes) == expected
 
 
 def test_scheduler_runs_every_minute():
