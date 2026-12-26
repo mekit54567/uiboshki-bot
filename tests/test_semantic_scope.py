@@ -47,6 +47,15 @@ async def _lecture(db, *, group=HOME, subject=SUBJECT, distractors=0, source=Non
     return fid
 
 
+async def test_question_text_does_not_enter_search_log(db, model, caplog):
+    fid = await _lecture(db)
+    with caplog.at_level("INFO", logger=ss.logger.name):
+        hits = await ss.search(QUERY)
+    assert [row["file_id"] for row in hits] == [fid]
+    assert any("лучший косинус" in row.message for row in caplog.records)
+    assert QUERY not in caplog.text
+
+
 async def _expect_semantic_result(fid, subject=""):
     hits = await ss.search(QUERY, subject)
     assert [row["file_id"] for row in hits] == [fid]
