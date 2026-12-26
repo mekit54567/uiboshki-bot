@@ -44,6 +44,19 @@
   }
   const insets = () => "44,0,24,0";
   try { Object.defineProperty(window, "uibInsets", { configurable: true, get: () => insets, set: () => {} }); } catch (e) {}
+  // При старте Flutter фокусирует flutter-view даже внутри iframe. Пока
+  // видна заставка, не даём демо перехватить ввод в поиске родителя.
+  // inert нужен на самом документе демо, а не на внешнем теге iframe.
+  if (window.parent !== window) {
+    const root = document.documentElement;
+    root.inert = true;
+    const unlock = () => { root.inert = false; };
+    window.addEventListener("flutter-first-frame", unlock, { once: true });
+    // Та же страховка, что у заставки в site.js, если клиент не прислал событие.
+    window.addEventListener("load", () => {
+      if (root.inert) setTimeout(unlock, 15000);
+    }, { once: true });
+  }
   // сайт прячет «Открываем приложение…», когда Flutter нарисовал первый кадр
   window.addEventListener("flutter-first-frame", () => {
     try { window.parent.postMessage("uib-demo-ready", location.origin); } catch (e) {}
