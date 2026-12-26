@@ -31,6 +31,7 @@ Moodle по умолчанию — только 21 день вперёд и не
 import html as html_lib
 import re
 import logging
+from calendar import monthrange
 from datetime import datetime
 from urllib.parse import parse_qs, urljoin, urlsplit
 from zoneinfo import ZoneInfo
@@ -227,29 +228,91 @@ async def fetch_calendar_events(client: httpx.AsyncClient, months: int = CALENDA
     return await calendar_months(client, m.group(1), months)
 
 
-def _month_events(reply: dict) -> list[dict] | None:
-    """Пустой список событий допустим. Отсутствие части календаря не подтверждает отмену."""
-    data = reply.get("data")
-    weeks = data.get("weeks") if isinstance(data, dict) else None
-    if not isinstance(weeks, list) or not weeks:
+class _CalendarEvents(list[dict]):
+    """События можно добавить и из части календаря. Для удаления нужно всё окно."""
+    complete = False
+
+
+def _number(value: object) -> int | None:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and len(value) <= 12 and value.isdecimal():
+        return int(value)
+    return None
+
+
+def _day_number(day: dict, year: int, month: int) -> int | None:
+    """У Moodle день содержит timestamp, mday, year и yday (нумерация с нуля)."""
+    stamp = _number(day.get("timestamp"))
+    if stamp is None:
         return None
-    events = []
-    has_day = False
+    try:
+        actual = datetime.fromtimestamp(stamp, tz=TZ).date()
+    except (ValueError, OverflowError, OSError):
+        return None
+    if (actual.year, actual.month) != (year, month):
+        return None
+    for key, value in (("year", year), ("mon", month), ("mday", actual.day), ("yday", actual.timetuple().tm_yday - 1)):
+        if key in day and _number(day[key]) != value:
+            return None
+    return actual.day
+
+
+def _valid_event(event: dict) -> bool:
+    # Не даём одной битой записи сорвать разбор остальных событий.
+    start = _number(event.get("timestart"))
+    course = event.get("course") or {}
+    if not start or start < 0:
+        return False
+    try:
+        datetime.fromtimestamp(start, tz=TZ)
+    except (ValueError, OverflowError, OSError):
+        return False
+    return bool((_number(event.get("id")) or 0) > 0
+                and isinstance(event.get("eventtype"), str) and event["eventtype"]
+                and isinstance(event.get("component") or event.get("modulename") or "", str)
+                and isinstance(event.get("name") or "", str) and isinstance(event.get("url") or "", str)
+                and isinstance(course, dict) and isinstance(course.get("fullname") or "", str))
+
+
+def _month_events(data: dict, year: int, month: int) -> _CalendarEvents:
+    events = _CalendarEvents()
+    complete = (data.get("initialeventsloaded", True) is True
+                and _number(data.get("year", year)) == year and _number(data.get("month", month)) == month)
+    dates = []
+    weeks = data.get("weeks")
+    if not isinstance(weeks, list):
+        return events
     for week in weeks:
         days = week.get("days") if isinstance(week, dict) else None
         if not isinstance(days, list) or not days:
-            return None
+            complete = False
+            continue
+        if len(days) > 7:
+            complete = False
         for day in days:
             if not isinstance(day, dict):
-                return None
+                complete = False
+                continue
             if day.get("iscurrentmonth") is False and "events" not in day:
-                continue  # пустая ячейка на границе месяца
+                continue
+            dates.append(_day_number(day, year, month))
             batch = day.get("events")
-            if not isinstance(batch, list) or not all(isinstance(e, dict) and e.get("id") for e in batch):
-                return None
-            has_day = True
-            events.extend(batch)
-    return events if has_day else None
+            if not isinstance(batch, list):
+                complete = False
+                continue
+            if day.get("hasevents", bool(batch)) != bool(batch):
+                complete = False
+            for event in batch:
+                if not isinstance(event, dict) or not _valid_event(event):
+                    complete = False
+                    continue
+                if not event.get("name") or (event["eventtype"] in {"due", "close", "deadline", "submissionend"}
+                                             and not (event.get("component") or event.get("modulename"))):
+                    complete = False
+                events.append(event)
+    events.complete = complete and dates == list(range(1, monthrange(year, month)[1] + 1))
+    return events
 
 
 async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int = CALENDAR_MONTHS) -> list[dict] | None:
@@ -258,7 +321,8 @@ async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int =
     method = "core_calendar_get_calendar_monthly_view"
     today = datetime.now(TZ).date()
     year, month = today.year, today.month
-    events = []
+    events = _CalendarEvents()
+    events.complete = months == CALENDAR_MONTHS
     for _ in range(months):
         try:
             r = await client.post(
@@ -272,10 +336,11 @@ async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int =
             # В URL ошибки HTTP может быть sesskey.
             logger.info("СДО: календарь по AJAX не ответил (%s) — беру «Предстоящие»", type(e).__name__)
             return None
-        batch = _month_events(data) if isinstance(data, dict) and not data.get("error") else None
-        if batch is None:
+        if not isinstance(data, dict) or data.get("error") or not isinstance(data.get("data"), dict):
             logger.info("СДО: неполный ответ календаря по AJAX — беру «Предстоящие»")
             return None
+        batch = _month_events(data["data"], year, month)
+        events.complete = events.complete and batch.complete
         events.extend(batch)
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
     return events
@@ -319,7 +384,8 @@ def parse_calendar_events(events: list[dict]) -> list[dict]:
             "description": e.get("url") or "",
             "due_date":    dt.date().isoformat(),
             "due_time":    dt.strftime("%H:%M"),
-            "calendar":    True,               # из полного календаря — по нему видно, что пропало
+            "calendar":    True,               # источник времени открытия тестов
+            "window_complete": isinstance(events, _CalendarEvents) and events.complete,
         })
         if component == "mod_quiz":
             cm = quiz_cmid(e.get("url"))
@@ -376,7 +442,7 @@ async def _sync_deadlines() -> dict:
         return {"added": 0, "updated": 0, "skipped": 0, "expired": False, "error": str(e)}
 
     # В личном календаре запасного входа могут отсутствовать курсы других студентов.
-    res = await apply_items(items, allow_removal=via is None)
+    res = await apply_items(items, allow_removal=via is None and all(i.get("window_complete") for i in items))
     res["via"] = via                    # None — общей кукой; число — входом этого человека
     logger.info(f"СДО sync{f' (вход {via})' if via else ''}: добавлено {res['added']}, обновлено {res['updated']}, пропущено {res['skipped']}, "
                 f"прошлый семестр {res['old_semester']}, пропало из СДО {len(res['gone'])}")

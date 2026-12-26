@@ -42,7 +42,7 @@ async def test_personal_fallback_is_not_proof_of_removal(db, monkeypatch):
 
     async def calendar(cookie):
         events = [_event(92, "Практика", "mod_assign", "due", 5)]
-        return parser.parse_calendar_events(events)
+        return [dict(item, window_complete=True) for item in parser.parse_calendar_events(events)]
 
     monkeypatch.setattr(parser, "fetch_calendar_deadlines", calendar)
     for i in range(parser.GONE_AFTER):
