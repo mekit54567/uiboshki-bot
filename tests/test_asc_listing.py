@@ -163,3 +163,236 @@ def test_attach_build_only_for_requested_ios_version():
     })
     asc.call.assert_called_with("PATCH", "/v1/appStoreVersions/version-id/relationships/build",
                                 json={"data": {"type": "builds", "id": "processed-build"}})
+
+
+def test_automatic_notes_are_version_and_locale_specific(tmp_path):
+    store = tmp_path / 'docs' / 'store'
+    store.mkdir(parents=True)
+    old = store / 'whats-new-2.0.1.md'
+    old.write_text('old', encoding='utf-8')
+    ru = store / 'whats-new-2.0.3-ru.md'
+    ru.write_text('новый', encoding='utf-8')
+    en = store / 'whats-new-2.0.3-en-US.md'
+    en.write_text('new', encoding='utf-8')
+    assert asc_listing.resolve_notes('2.0.1', 'ru', None, tmp_path) == old
+    assert asc_listing.resolve_notes('2.0.3', 'ru', None, tmp_path) == ru
+    assert asc_listing.resolve_notes('2.0.3', 'en-US', None, tmp_path) == en
+    assert asc_listing.resolve_notes('2.0.4', 'ru', None, tmp_path) is None
+    assert asc_listing.resolve_notes('2.0.1', 'en-US', None, tmp_path) is None
+    assert asc_listing.resolve_notes('2.0.4', 'ru', old, tmp_path) == old
+
+
+@pytest.mark.parametrize(('version', 'locale'), [('../2.0.1', 'ru'), ('2.0.1', '../ru'), ('2.0.1', '')])
+def test_invalid_version_or_locale_cannot_escape_store(version, locale, tmp_path):
+    with pytest.raises(ValueError):
+        asc_listing.resolve_notes(version, locale, None, tmp_path)
+
+
+def test_missing_note_prints_unapproved_draft_and_never_uses_apple(monkeypatch, tmp_path, capsys):
+    pending = tmp_path / 'changelog.d' / 'next'
+    pending.mkdir(parents=True)
+    (pending / 'feature.md').write_text('- Удобнее искать лекции.', encoding='utf-8')
+    monkeypatch.setattr(asc_listing, 'resolve_notes', lambda *args: None)
+    monkeypatch.setattr(asc_listing, 'draft_for', lambda version: ('next (не привязано к версии)',
+                                                                  '[feature.md]\n- Удобнее искать лекции.'))
+    summary = tmp_path / 'summary.md'
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))
+    apple = Mock(side_effect=AssertionError('no Apple calls'))
+    monkeypatch.setattr(asc_listing, 'Asc', apple)
+    assert asc_listing.main(['--version', '2.0.4', '--screens', str(tmp_path)]) == 2
+    output = capsys.readouterr()
+    assert '[feature.md]' not in output.out
+    assert 'не привязано к версии' in summary.read_text(encoding='utf-8')
+    assert '[feature.md]' in summary.read_text(encoding='utf-8')
+    assert '2.0.4' in output.err
+    apple.assert_not_called()
+
+
+def test_pending_draft_contains_sources(tmp_path):
+    notes = tmp_path / 'changelog.d' / 'next'
+    notes.mkdir(parents=True)
+    (notes / 'a.md').write_text('- Пример', encoding='utf-8')
+    assert asc_listing.pending_draft(tmp_path) == '[a.md]\n- Пример'
+
+
+def test_only_requested_locale_changes_and_existing_text_is_preserved():
+    asc = Mock(dry=False)
+    asc.get.return_value = [
+        {'id': 'en-id', 'attributes': {'locale': 'en-US', 'whatsNew': 'English'}},
+        {'id': 'ru-id', 'attributes': {'locale': 'ru', 'whatsNew': 'старый'}},
+    ]
+    with pytest.raises(asc_listing.AscError, match='--replace-whats-new'):
+        asc_listing.set_whats_new(asc, 'version', 'новый')
+    asc.call.assert_not_called()
+    result = asc_listing.set_whats_new(asc, 'version', 'новый', replace=True)
+    assert [loc['id'] for loc in result] == ['ru-id']
+    asc.call.assert_called_once_with('PATCH', '/v1/appStoreVersionLocalizations/ru-id', json={'data': {
+        'type': 'appStoreVersionLocalizations', 'id': 'ru-id', 'attributes': {'whatsNew': 'новый'}}})
+
+
+def test_matching_text_is_not_patched():
+    asc = Mock(dry=False)
+    loc = {'id': 'ru', 'attributes': {'locale': 'ru', 'whatsNew': 'готово'}}
+    asc.get.return_value = [loc]
+    assert asc_listing.set_whats_new(asc, 'version', 'готово') == [loc]
+    asc.call.assert_not_called()
+
+
+def test_missing_locale_created_without_changing_other_locales():
+    asc = Mock(dry=False)
+    asc.get.return_value = [{'id': 'en', 'attributes': {'locale': 'en-US', 'whatsNew': 'keep'}}]
+    asc.call.return_value = {'data': {'id': 'ru'}}
+    assert asc_listing.set_whats_new(asc, 'version', 'текст') == [{'id': 'ru'}]
+    body = asc.call.call_args.kwargs['json']['data']
+    assert body['attributes'] == {'locale': 'ru', 'whatsNew': 'текст'}
+    assert asc.call.call_args.args == ('POST', '/v1/appStoreVersionLocalizations')
+
+
+@pytest.mark.parametrize('state', ['READY_FOR_SALE', 'WAITING_FOR_REVIEW', None])
+def test_noneditable_version_cannot_be_changed_even_with_replace(state):
+    asc = Mock(dry=False)
+    asc.get.return_value = [{'id': 'version', 'attributes': {'appStoreState': state}}]
+    with pytest.raises(asc_listing.AscError, match='не в состоянии подготовки'):
+        asc_listing.ensure_version(asc, 'app', '2.0.3')
+    asc.call.assert_not_called()
+
+
+def test_workflow_auto_selection_and_manual_options():
+    import yaml
+
+    workflow = Path(__file__).resolve().parents[1] / '.github' / 'workflows' / 'asc-listing.yml'
+    data = yaml.safe_load(workflow.read_text(encoding='utf-8'))
+    inputs = data[True]['workflow_dispatch']['inputs']
+    assert inputs['whats_new']['required'] is False
+    assert 'default' not in inputs['whats_new']
+    assert inputs['locale']['default'] == 'ru'
+    assert inputs['replace_whats_new']['default'] is False
+    run = data['jobs']['listing']['steps'][-1]['run']
+    assert '--version "$VERSION" --locale "$LOCALE"' in run
+    assert 'if [ "$LOCALE" = "ru" ]; then ARGS+=(--screens docs/store/screens/framed); fi' in run
+    assert 'if [ -n "$WHATS_NEW" ]' in run
+    assert '--replace-whats-new' in run
+
+
+def test_committed_203_notes_do_not_mix_with_other_versions():
+    path = asc_listing.resolve_notes('2.0.3', 'ru', None)
+    assert path is not None and path.name == 'whats-new-2.0.3-ru.md'
+    assert 'Подключить AI-агента' in path.read_text(encoding='utf-8')
+    assert asc_listing.resolve_notes('2.0.3', 'en-US', None) is None
+
+
+def test_main_automatically_picks_exact_release_and_locale(monkeypatch, tmp_path):
+    for key in ('ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8'):
+        monkeypatch.setenv(key, 'synthetic')
+    monkeypatch.setattr(asc_listing, 'make_token', Mock(return_value='synthetic'))
+    monkeypatch.setattr(asc_listing, 'Asc', Mock())
+    monkeypatch.setattr(asc_listing, 'find_app', Mock(return_value='app'))
+    monkeypatch.setattr(asc_listing, 'ensure_version', Mock(return_value='version'))
+    write = Mock(return_value=[{'id': 'ru'}])
+    monkeypatch.setattr(asc_listing, 'set_whats_new', write)
+    assert asc_listing.main(['--version', '2.0.3', '--screens', str(tmp_path)]) == 0
+    assert write.call_args.args[2] == (asc_listing.ROOT / 'docs/store/whats-new-2.0.3-ru.md').read_text(encoding='utf-8').strip()
+    assert write.call_args.args[3] == 'ru' and write.call_args.kwargs['replace'] is False
+
+
+def test_dry_run_new_locale_does_not_read_nonexistent_remote_screenshot_set(tmp_path):
+    asc = Mock(dry=True)
+    asc_listing.upload_set(asc, 'DRY', 'APP_IPHONE_67', [tmp_path / '1.jpg'])
+    asc.get.assert_not_called()
+    asc.call.assert_not_called()
+
+
+def test_main_without_screens_never_changes_images(monkeypatch, tmp_path):
+    for key in ('ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8'):
+        monkeypatch.setenv(key, 'synthetic')
+    monkeypatch.setattr(asc_listing, 'make_token', Mock(return_value='synthetic'))
+    monkeypatch.setattr(asc_listing, 'Asc', Mock())
+    monkeypatch.setattr(asc_listing, 'find_app', Mock(return_value='app'))
+    monkeypatch.setattr(asc_listing, 'ensure_version', Mock(return_value='version'))
+    monkeypatch.setattr(asc_listing, 'set_whats_new', Mock(return_value=[{'id': 'en'}]))
+    upload = Mock(side_effect=AssertionError('screens must not be changed'))
+    monkeypatch.setattr(asc_listing, 'upload_set', upload)
+    note = tmp_path / 'en.md'
+    note.write_text('Updated', encoding='utf-8')
+    assert asc_listing.main(['--version', '2.0.3', '--locale', 'en-US', '--whats-new', str(note)]) == 0
+    upload.assert_not_called()
+
+
+def test_exact_ios_mapping_uses_only_corresponding_changelog_section(tmp_path):
+    import json
+
+    store = tmp_path / 'docs' / 'store'
+    store.mkdir(parents=True)
+    (store / 'ios-changelog-map.json').write_text(json.dumps({'ios': {'2.0.4': '5.123.9'}}), encoding='utf-8')
+    (tmp_path / 'CHANGELOG.md').write_text(
+        '### v5.123.8 «Старое»\n- не включать\n\n'
+        '### v5.123.9 «Новое»\n- Удобнее искать лекции.\n\n'
+        '### v5.124.0 «Другое»\n- тоже не включать\n', encoding='utf-8')
+    source, draft = asc_listing.draft_for('2.0.4', tmp_path)
+    assert '5.123.9' in source and '2.0.4' in source
+    assert draft == '- Удобнее искать лекции.'
+    assert 'не привязано' in asc_listing.draft_for('2.0.5', tmp_path)[0]
+
+
+def test_ambiguous_mapped_section_fails_closed(tmp_path):
+    import json
+
+    store = tmp_path / 'docs' / 'store'
+    store.mkdir(parents=True)
+    (store / 'ios-changelog-map.json').write_text(json.dumps({'ios': {'2.0.4': '5.123.9'}}), encoding='utf-8')
+    (tmp_path / 'CHANGELOG.md').write_text('### v5.123.9 A\nтекст\n### v5.123.9 B\nтекст\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='ровно одна'):
+        asc_listing.draft_for('2.0.4', tmp_path)
+
+
+def test_summary_escapes_untrusted_changelog_and_never_logs_it(monkeypatch, tmp_path, capsys):
+    summary = tmp_path / 'summary.md'
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))
+    monkeypatch.setattr(asc_listing, 'resolve_notes', lambda *args: None)
+    unsafe = '::error::not-a-command\n</pre><script>bad</script>\n[ссылка](https://example.test/)'
+    monkeypatch.setattr(asc_listing, 'draft_for', lambda version: ('CHANGELOG.md: v5.1.1', unsafe))
+    apple = Mock(side_effect=AssertionError('no Apple calls'))
+    monkeypatch.setattr(asc_listing, 'Asc', apple)
+    assert asc_listing.main(['--version', '2.0.4']) == 2
+    captured = capsys.readouterr()
+    assert '::error::not-a-command' not in captured.out + captured.err
+    rendered = summary.read_text(encoding='utf-8')
+    assert '&lt;/pre&gt;&lt;script&gt;' in rendered
+    assert '<script>' not in rendered
+    assert '<pre>' in rendered and '</pre>' in rendered
+    assert '[ссылка](https://example.test/)' in rendered
+    apple.assert_not_called()
+
+
+def test_local_draft_output_is_explicit_and_never_logged(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+    monkeypatch.setattr(asc_listing, 'resolve_notes', lambda *args: None)
+    monkeypatch.setattr(asc_listing, 'draft_for', lambda version: ('next', 'черновик\n::warning::текст'))
+    dest = tmp_path / 'draft.txt'
+    assert asc_listing.main(['--version', '2.0.4', '--draft-output', str(dest)]) == 2
+    assert '::warning::' in dest.read_text(encoding='utf-8')
+    assert '::warning::' not in capsys.readouterr().out
+
+
+def test_log_values_cannot_inject_workflow_command():
+    assert '\n' not in asc_listing.safe_line('имя\n::error::ложь')
+    assert '\r' not in asc_listing.safe_line('имя\r::error::ложь')
+
+
+def test_automatic_source_outside_repository_is_rejected(tmp_path):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    external = tmp_path / 'outside.md'
+    external.write_text('private', encoding='utf-8')
+    with pytest.raises(ValueError, match='вне репозитория'):
+        asc_listing.repo_text(external, root)
+
+
+def test_draft_output_never_overwrites_existing_file(monkeypatch, tmp_path):
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+    monkeypatch.setattr(asc_listing, 'resolve_notes', lambda *args: None)
+    monkeypatch.setattr(asc_listing, 'draft_for', lambda version: ('next', 'черновик'))
+    dest = tmp_path / 'draft.txt'
+    dest.write_text('сохранить', encoding='utf-8')
+    assert asc_listing.main(['--version', '2.0.4', '--draft-output', str(dest)]) == 2
+    assert dest.read_text(encoding='utf-8') == 'сохранить'

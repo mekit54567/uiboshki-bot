@@ -13,9 +13,16 @@ on:
         description: "Номер версии (для новых версий выпуск сразу после одобрения Apple)"
         required: true
       whats_new:
-        description: "Файл с текстом «Что нового» (от корня репозитория)"
+        description: "Свой проверенный файл «Что нового»; пусто — по версии и локали"
+        required: false
+      locale:
+        description: "Локаль App Store Connect"
         required: true
-        default: "docs/store/whats-new-2.0.1.md"
+        default: "ru"
+      replace_whats_new:
+        description: "Заменить существующий текст в редактируемой версии"
+        type: boolean
+        default: false
       build_number:
         description: "Номер готовой iOS-сборки для этой версии (необязательно)"
         required: false
@@ -40,10 +47,15 @@ jobs:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           VERSION: ${{ inputs.version }}
           WHATS_NEW: ${{ inputs.whats_new }}
+          LOCALE: ${{ inputs.locale }}
+          REPLACE_WHATS_NEW: ${{ inputs.replace_whats_new }}
           BUILD_NUMBER: ${{ inputs.build_number }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS=(--version "$VERSION" --whats-new "$WHATS_NEW" --screens docs/store/screens/framed)
+          ARGS=(--version "$VERSION" --locale "$LOCALE")
+          if [ "$LOCALE" = "ru" ]; then ARGS+=(--screens docs/store/screens/framed); fi
+          if [ -n "$WHATS_NEW" ]; then ARGS+=(--whats-new "$WHATS_NEW"); fi
+          if [ "$REPLACE_WHATS_NEW" = "true" ]; then ARGS+=(--replace-whats-new); fi
           if [ -n "$BUILD_NUMBER" ]; then ARGS+=(--build-number "$BUILD_NUMBER"); fi
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
           python tools/asc_listing.py "${ARGS[@]}"
