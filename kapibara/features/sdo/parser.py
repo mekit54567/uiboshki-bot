@@ -31,6 +31,7 @@ Moodle по умолчанию — только 21 день вперёд и не
 import html as html_lib
 import re
 import logging
+from calendar import monthrange
 from datetime import datetime
 from urllib.parse import parse_qs, urljoin, urlsplit
 from zoneinfo import ZoneInfo
@@ -227,13 +228,103 @@ async def fetch_calendar_events(client: httpx.AsyncClient, months: int = CALENDA
     return await calendar_months(client, m.group(1), months)
 
 
+class _CalendarEvents(list[dict]):
+    """События можно добавить и из части календаря. Для удаления нужно всё окно."""
+    complete = False
+    window_end: str | None = None
+
+
+def _number(value: object) -> int | None:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and len(value) <= 12 and value.isdecimal():
+        return int(value)
+    return None
+
+
+def _day_number(day: dict, year: int, month: int) -> int | None:
+    """У Moodle день содержит timestamp, mday, year и yday (нумерация с нуля)."""
+    stamp = _number(day.get("timestamp"))
+    if stamp is None:
+        return None
+    try:
+        actual = datetime.fromtimestamp(stamp, tz=TZ).date()
+    except (ValueError, OverflowError, OSError):
+        return None
+    if (actual.year, actual.month) != (year, month):
+        return None
+    for key, value in (("year", year), ("mon", month), ("mday", actual.day), ("yday", actual.timetuple().tm_yday - 1)):
+        if key in day and _number(day[key]) != value:
+            return None
+    return actual.day
+
+
+def _valid_event(event: dict) -> bool:
+    # Не даём одной битой записи сорвать разбор остальных событий.
+    start = _number(event.get("timestart"))
+    course = event.get("course") or {}
+    if not start or start < 0:
+        return False
+    try:
+        datetime.fromtimestamp(start, tz=TZ)
+    except (ValueError, OverflowError, OSError):
+        return False
+    return bool((_number(event.get("id")) or 0) > 0
+                and isinstance(event.get("eventtype"), str) and event["eventtype"]
+                and isinstance(event.get("component") or event.get("modulename") or "", str)
+                and isinstance(event.get("name") or "", str) and isinstance(event.get("url") or "", str)
+                and isinstance(course, dict) and isinstance(course.get("fullname") or "", str))
+
+
+def _month_events(data: dict, year: int, month: int) -> _CalendarEvents:
+    events = _CalendarEvents()
+    complete = (data.get("initialeventsloaded", True) is True
+                and _number(data.get("year", year)) == year and _number(data.get("month", month)) == month)
+    dates = []
+    weeks = data.get("weeks")
+    if not isinstance(weeks, list):
+        return events
+    for week in weeks:
+        days = week.get("days") if isinstance(week, dict) else None
+        if not isinstance(days, list) or not days:
+            complete = False
+            continue
+        if len(days) > 7:
+            complete = False
+        for day in days:
+            if not isinstance(day, dict):
+                complete = False
+                continue
+            if day.get("iscurrentmonth") is False and "events" not in day:
+                continue
+            dates.append(_day_number(day, year, month))
+            batch = day.get("events")
+            if not isinstance(batch, list):
+                complete = False
+                continue
+            if day.get("hasevents", bool(batch)) != bool(batch):
+                complete = False
+            for event in batch:
+                if not isinstance(event, dict) or not _valid_event(event):
+                    complete = False
+                    continue
+                component = event.get("component") or event.get("modulename")
+                if not event.get("name") or (not component and any(t == event["eventtype"] for _, t in DEADLINE_EVENTS)):
+                    complete = False
+                events.append(event)
+    events.complete = complete and dates == list(range(1, monthrange(year, month)[1] + 1))
+    return events
+
+
 async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int = CALENDAR_MONTHS) -> list[dict] | None:
     """События календаря за months месяцев с текущего — по запросу на месяц.
     None — AJAX недоступен."""
     method = "core_calendar_get_calendar_monthly_view"
     today = datetime.now(TZ).date()
     year, month = today.year, today.month
-    events = []
+    events = _CalendarEvents()
+    events.complete = months == CALENDAR_MONTHS
+    events.window_end = calendar_end(today)
     for _ in range(months):
         try:
             r = await client.post(
@@ -241,16 +332,18 @@ async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int =
                 json=[{"index": 0, "methodname": method, "args": {
                     "year": year, "month": month, "courseid": 1, "includenavigation": False, "mini": False}}],
             )
+            r.raise_for_status()
             data = r.json()[0]
         except (*NETWORK, ValueError, KeyError, IndexError, TypeError) as e:
-            logger.info(f"СДО: календарь по AJAX не ответил ({e}) — беру «Предстоящие»")
+            # В URL ошибки HTTP может быть sesskey.
+            logger.info("СДО: календарь по AJAX не ответил (%s) — беру «Предстоящие»", type(e).__name__)
             return None
-        if data.get("error"):
-            logger.info(f"СДО: календарь по AJAX: {data.get('exception')} — беру «Предстоящие»")
+        if not isinstance(data, dict) or data.get("error") or not isinstance(data.get("data"), dict):
+            logger.info("СДО: неполный ответ календаря по AJAX — беру «Предстоящие»")
             return None
-        for week in data["data"].get("weeks", []):
-            for day in week.get("days", []):
-                events.extend(day.get("events", []))
+        batch = _month_events(data["data"], year, month)
+        events.complete = events.complete and batch.complete
+        events.extend(batch)
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
     return events
 
@@ -293,7 +386,8 @@ def parse_calendar_events(events: list[dict]) -> list[dict]:
             "description": e.get("url") or "",
             "due_date":    dt.date().isoformat(),
             "due_time":    dt.strftime("%H:%M"),
-            "calendar":    True,               # из полного календаря — по нему видно, что пропало
+            "calendar":    True,               # источник времени открытия тестов
+            "window_end": events.window_end if isinstance(events, _CalendarEvents) and events.complete else None,
         })
         if component == "mod_quiz":
             cm = quiz_cmid(e.get("url"))
@@ -349,14 +443,15 @@ async def _sync_deadlines() -> dict:
         logger.error(f"СДО sync: не удалось получить страницу: {type(e).__name__}: {e}")
         return {"added": 0, "updated": 0, "skipped": 0, "expired": False, "error": str(e)}
 
-    res = await apply_items(items)
+    # В личном календаре запасного входа могут отсутствовать курсы других студентов.
+    res = await apply_items(items, allow_removal=via is None)
     res["via"] = via                    # None — общей кукой; число — входом этого человека
     logger.info(f"СДО sync{f' (вход {via})' if via else ''}: добавлено {res['added']}, обновлено {res['updated']}, пропущено {res['skipped']}, "
                 f"прошлый семестр {res['old_semester']}, пропало из СДО {len(res['gone'])}")
     return res
 
 
-async def apply_items(items: list[dict], group_id: int | None = None) -> dict:
+async def apply_items(items: list[dict], group_id: int | None = None, *, allow_removal: bool = True) -> dict:
     """Задания из СДО → дедлайны группы. Своя группа (group_id None) — как
     всегда: external_id «sdo:<id>»; чужая (этап 1 (в), group_sync.py) —
     «sdo:<группа>:<id>» и group_id: одно задание курса потока у каждой группы
@@ -411,7 +506,7 @@ async def apply_items(items: list[dict], group_id: int | None = None) -> dict:
     if group_id:
         for i in old:
             i["external_id"] = i["external_id"].replace("sdo:", f"sdo:{group_id}:", 1)
-    gone = await drop_vanished(items + old, group_id)
+    gone = await drop_vanished(items + old, group_id, allow_removal=allow_removal)
     with aside(logger, "СДО sync: открытие тестов не записал"):  # тесты: когда открываются (quiz_opens.py, «Тест открылся»)
         from kapibara.features.deadlines import quiz_opens
         await quiz_opens.note_opens(items + old)
@@ -438,11 +533,11 @@ def _of_group(external_id: str, group_id: int | None) -> bool:
     return ":" not in rest
 
 
-async def drop_vanished(items: list[dict], group_id: int | None = None) -> list[str]:
+async def drop_vanished(items: list[dict], group_id: int | None = None, *, allow_removal: bool = True) -> list[str]:
     """Убрать дедлайны, которых больше нет в СДО (преподаватель удалил или
     скрыл задание), — раньше они висели до срока и о них напоминали.
 
-    Решаем только по полному календарю (все события окна): «Предстоящие» —
+    Решаем только по полному календарю общей сессии. «Предстоящие» —
     21 день и 10 событий, по ним отсутствие ничего не значит. Пустой ответ
     тоже не повод — скорее сбой. Задание должно пропасть GONE_AFTER синков
     подряд (СДО иногда отдаёт календарь не целиком). Не трогаем прошедшие,
@@ -452,21 +547,31 @@ async def drop_vanished(items: list[dict], group_id: int | None = None) -> list[
     → названия убранных."""
     import json
     from database import delete_deadline, get_sdo_deadlines, get_setting, set_setting
-    if not items or not all(i.get("calendar") for i in items):
+    if not items:
         return []
     key = f"sdo_missing:{group_id}" if group_id else "sdo_missing"
     seen = {i["external_id"] for i in items}
-    today, end = datetime.now(TZ).date().isoformat(), calendar_end()
+    now = datetime.now(TZ).date()
+    today, end = now.isoformat(), calendar_end(now)
     try:
         misses = json.loads(await get_setting(key) or "{}")
     except ValueError:
         misses = {}
+    if not isinstance(misses, dict):
+        misses = {}
+    # Между чтением первого месяца и применением снимка мог начаться новый месяц.
+    if not allow_removal or not all(i.get("calendar") and i.get("window_end") == end for i in items):
+        # Даже неполный ответ подтверждает присутствие увиденных заданий.
+        if seen.intersection(misses):
+            await set_setting(key, json.dumps({k: n for k, n in misses.items() if k not in seen}))
+        return []
     left, gone = {}, []
     for d in await get_sdo_deadlines():
         ext = d["external_id"]
         if not _of_group(ext, group_id) or ext in seen or d.get("manual_edit") or not (today <= d["due_date"] < end):
             continue
-        n = misses.get(ext, 0) + 1
+        previous = misses.get(ext)
+        n = previous + 1 if type(previous) is int and 0 < previous < GONE_AFTER else 1
         if n < GONE_AFTER:
             left[ext] = n
             continue
