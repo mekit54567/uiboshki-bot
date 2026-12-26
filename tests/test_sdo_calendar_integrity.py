@@ -42,7 +42,7 @@ async def test_personal_fallback_is_not_proof_of_removal(db, monkeypatch):
 
     async def calendar(cookie):
         events = [_event(92, "Практика", "mod_assign", "due", 5)]
-        return [dict(item, window_complete=True) for item in parser.parse_calendar_events(events)]
+        return [dict(item, window_end=parser.calendar_end()) for item in parser.parse_calendar_events(events)]
 
     monkeypatch.setattr(parser, "fetch_calendar_deadlines", calendar)
     for i in range(parser.GONE_AFTER):
@@ -113,8 +113,9 @@ async def test_incomplete_month_cannot_erase_a_deadline(db, monkeypatch, failure
 
 async def test_positive_partial_observation_breaks_missing_streak(db):
     did = await _saved_deadline(db)
-    other = {"calendar": True, "external_id": "sdo:92"}
+    other = {"calendar": True, "window_end": parser.calendar_end(), "external_id": "sdo:92"}
     assert not await parser.drop_vanished([other])
+    assert json.loads(await db.get_setting("sdo_missing")) == {"sdo:91": 1}
     assert not await parser.drop_vanished([{"external_id": "sdo:91"}])
     assert not await parser.drop_vanished([other])
     await _assert_saved(db, did)
@@ -136,7 +137,7 @@ def _month(year, month):
     (2026, None), (2027, None), (2027, "missing_leap_day"), (2027, "single_week"),
     (2027, "single_day"), (2027, "duplicate"), (2027, "wrong_month"), (2027, "wrong_day"),
     (2027, "event_id_only"), (2027, "missing_time"), (2027, "empty_despite_flag"),
-    (2027, "not_loaded"), (2027, "legacy"),
+    (2027, "not_loaded"), (2027, "legacy"), (2027, "missing_component"), (2027, "bad_year"),
 ])
 async def test_window_across_new_year_needs_every_day_for_removal(db, monkeypatch, start_year, defect):
     class Clock(datetime):
@@ -176,7 +177,14 @@ async def test_window_across_new_year_needs_every_day_for_removal(db, monkeypatc
             elif defect == "wrong_day":
                 days[0]["timestamp"] += 86400
             elif defect == "event_id_only":
-                days[0].update(hasevents=True, events=[{"id": 77}])
+                event = _event(93, "Семинар", "mod_assign", "due", 0)
+                event["timestart"] = days[0]["timestamp"] + 3600
+                days[0].update(hasevents=True, events=[{"id": 77}, event])
+            elif defect == "missing_component":
+                days[0].update(hasevents=True, events=[{"id": 77, "eventtype": "due", "name": "Проект",
+                                                       "timestart": days[0]["timestamp"]}])
+            elif defect == "bad_year":
+                data["year"] -= 1
             elif defect == "missing_time":
                 days[0].update(hasevents=True, events=[{"id": 77, "component": "mod_assign", "eventtype": "due"}])
             elif defect == "empty_despite_flag":
@@ -194,7 +202,7 @@ async def test_window_across_new_year_needs_every_day_for_removal(db, monkeypatc
     did = await _saved_deadline(db)
     for i in range(parser.GONE_AFTER):
         result = await parser.sync_deadlines()
-        assert result["added"] == int(i == 0)
+        assert result["added"] == int(i == 0) * (2 if defect == "event_id_only" else 1)
     assert calls == [(start_year, 12), *((start_year + 1, m) for m in range(1, 5))] * parser.GONE_AFTER
     assert await db.get_deadline_by_external_id("sdo:92")
     if defect:
@@ -202,6 +210,20 @@ async def test_window_across_new_year_needs_every_day_for_removal(db, monkeypatc
         assert not await db.get_setting("sdo_missing")
     else:
         assert result["gone"] == ["Проект"]
+
+
+async def test_december_response_cannot_remove_a_task_in_new_january_window(db, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2028, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(parser, "datetime", Clock)
+    did = await db.add_deadline("Май", "", "2028-05-01", "18:00", 0, external_id="sdo:91")
+    await db.set_setting("sdo_missing", json.dumps({"sdo:91": 1}))
+    old = {"calendar": True, "window_end": parser.calendar_end(datetime(2027, 12, 31)), "external_id": "sdo:92"}
+    assert not await parser.drop_vanished([old])
+    assert await db.get_deadline(did)
 
 
 async def test_partial_observation_keeps_legacy_counts_for_other_tasks(db):
@@ -216,7 +238,8 @@ async def test_partial_observation_keeps_legacy_counts_for_other_tasks(db):
 async def test_bad_counter_is_not_proof_of_removal(db, old):
     did = await _saved_deadline(db)
     await db.set_setting("sdo_missing", old)
-    assert not await parser.drop_vanished([{"calendar": True, "external_id": "sdo:92"}])
+    seen = {"calendar": True, "window_end": parser.calendar_end(), "external_id": "sdo:92"}
+    assert not await parser.drop_vanished([seen])
     await _assert_saved(db, did)
     assert json.loads(await db.get_setting("sdo_missing")) == {"sdo:91": 1}
 

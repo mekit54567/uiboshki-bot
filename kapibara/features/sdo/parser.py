@@ -231,6 +231,7 @@ async def fetch_calendar_events(client: httpx.AsyncClient, months: int = CALENDA
 class _CalendarEvents(list[dict]):
     """События можно добавить и из части календаря. Для удаления нужно всё окно."""
     complete = False
+    window_end: str | None = None
 
 
 def _number(value: object) -> int | None:
@@ -307,8 +308,8 @@ def _month_events(data: dict, year: int, month: int) -> _CalendarEvents:
                 if not isinstance(event, dict) or not _valid_event(event):
                     complete = False
                     continue
-                if not event.get("name") or (event["eventtype"] in {"due", "close", "deadline", "submissionend"}
-                                             and not (event.get("component") or event.get("modulename"))):
+                component = event.get("component") or event.get("modulename")
+                if not event.get("name") or (not component and any(t == event["eventtype"] for _, t in DEADLINE_EVENTS)):
                     complete = False
                 events.append(event)
     events.complete = complete and dates == list(range(1, monthrange(year, month)[1] + 1))
@@ -323,6 +324,7 @@ async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int =
     year, month = today.year, today.month
     events = _CalendarEvents()
     events.complete = months == CALENDAR_MONTHS
+    events.window_end = calendar_end(today)
     for _ in range(months):
         try:
             r = await client.post(
@@ -385,7 +387,7 @@ def parse_calendar_events(events: list[dict]) -> list[dict]:
             "due_date":    dt.date().isoformat(),
             "due_time":    dt.strftime("%H:%M"),
             "calendar":    True,               # источник времени открытия тестов
-            "window_complete": isinstance(events, _CalendarEvents) and events.complete,
+            "window_end": events.window_end if isinstance(events, _CalendarEvents) and events.complete else None,
         })
         if component == "mod_quiz":
             cm = quiz_cmid(e.get("url"))
@@ -442,7 +444,7 @@ async def _sync_deadlines() -> dict:
         return {"added": 0, "updated": 0, "skipped": 0, "expired": False, "error": str(e)}
 
     # В личном календаре запасного входа могут отсутствовать курсы других студентов.
-    res = await apply_items(items, allow_removal=via is None and all(i.get("window_complete") for i in items))
+    res = await apply_items(items, allow_removal=via is None)
     res["via"] = via                    # None — общей кукой; число — входом этого человека
     logger.info(f"СДО sync{f' (вход {via})' if via else ''}: добавлено {res['added']}, обновлено {res['updated']}, пропущено {res['skipped']}, "
                 f"прошлый семестр {res['old_semester']}, пропало из СДО {len(res['gone'])}")
@@ -549,14 +551,16 @@ async def drop_vanished(items: list[dict], group_id: int | None = None, *, allow
         return []
     key = f"sdo_missing:{group_id}" if group_id else "sdo_missing"
     seen = {i["external_id"] for i in items}
-    today, end = datetime.now(TZ).date().isoformat(), calendar_end()
+    now = datetime.now(TZ).date()
+    today, end = now.isoformat(), calendar_end(now)
     try:
         misses = json.loads(await get_setting(key) or "{}")
     except ValueError:
         misses = {}
     if not isinstance(misses, dict):
         misses = {}
-    if not allow_removal or not all(i.get("calendar") for i in items):
+    # Между чтением первого месяца и применением снимка мог начаться новый месяц.
+    if not allow_removal or not all(i.get("calendar") and i.get("window_end") == end for i in items):
         # Даже неполный ответ подтверждает присутствие увиденных заданий.
         if seen.intersection(misses):
             await set_setting(key, json.dumps({k: n for k, n in misses.items() if k not in seen}))
