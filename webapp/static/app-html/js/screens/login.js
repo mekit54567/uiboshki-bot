@@ -17,7 +17,7 @@
       const at = Math.max(+JSON.parse(ls.getItem("flutter.uib_oauth_at") || "0") || 0, +(ls.getItem("uib_oauth_at") || 0) || 0);
       ls.removeItem("flutter.uib_oauth_at");
       ls.removeItem("uib_oauth_at");
-      if (Date.now() - at < 15 * 60 * 1000) ls.setItem("flutter.uib_token", JSON.stringify(decodeURIComponent(location.hash.slice(7))));
+      if (Date.now() - at < 15 * 60 * 1000) Api.token = decodeURIComponent(location.hash.slice(7));
       history.replaceState(null, "", location.pathname + location.search);
     }
   } catch (e) {}
@@ -396,7 +396,6 @@ window.deleteMyData = async function deleteMyData({ confirmed = false } = {}) {
   try { r = await Api.post("/me/delete", body); }
   catch (e) { toast(errorText(e), "error"); return false; }
   Api.token = null;
-  Api.clearCache();
   const text = String((r && r.text) || "");
   if (!text) toast("Аккаунт отключён, данные удаляются", "done");
   else await confirmSheet({ title: "Данные удаляются", text, action: "Понятно", cancel: "Закрыть" });

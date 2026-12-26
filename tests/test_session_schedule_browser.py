@@ -295,6 +295,33 @@ def test_account_cache_races(zone):
                 await old;
                 out.late401 = unauthorized;
                 out.afterSwitch = Api.cached("/me") === undefined;
+                let fail;
+                window.fetch = () => new Promise((_, reject) => { fail = reject; });
+                const lost = Api.get("/notify").then(() => "accepted", () => "rejected");
+                Api.token = "fourth";
+                window.fetch = async () => new Response('{"new":true}');
+                await Api.get("/notify");
+                fail(new TypeError("offline"));
+                out.lost = await lost;
+                // Смена входа в другой вкладке, когда заголовки уже пришли, а тело ещё нет.
+                let reading;
+                const started = new Promise(resolve => { reading = resolve; });
+                window.fetch = async () => ({status:200, text:() => new Promise(resolve => {
+                    finish = resolve;
+                    reading();
+                })});
+                const body = Api.get("/me").then(() => "accepted", () => "rejected");
+                await started;
+                Prefs.set("uib_token", "other-tab");
+                finish('{"source":"stale"}');
+                out.body = await body;
+                window.fetch = delayed;
+                const group = Api.get("/today").then(() => "accepted", () => "rejected");
+                window.fetch = async () => new Response('{"group":{"name":"Б"}}');
+                await Api.post("/me/group", {});
+                finish(new Response('{"lessons":[]}'));
+                out.group = await group;
+                out.groupCache = Api.cached("/today") === undefined;
                 window.fetch = async () => new Response(null, {status:401});
                 await Api.get("/me").catch(() => null);
                 out.current401 = unauthorized;
@@ -304,5 +331,7 @@ def test_account_cache_races(zone):
                 assert result[path] == ["rejected", 0], result
             assert result["late401"] == 0 and result["current401"] == 1
             assert result["afterSwitch"]
+            assert result["lost"] == result["body"] == result["group"] == "rejected"
+            assert result["groupCache"]
         finally:
             browser.close()

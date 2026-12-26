@@ -91,16 +91,31 @@ class ApiError extends Error {
 const groupCachePath = /^\/(me|today|day|week|schedule|subjects|notes|files|lecture-search|homework|deadlines|sdo|notify|rating|optional)([/?]|$)/;
 const Api = {
   get token() { return Prefs.get("uib_token"); },
-  set token(v) { Prefs.set("uib_token", v); },
+  set token(v) {
+    if (!v || v !== this.token) this.clearCache();
+    Prefs.set("uib_token", v);
+  },
   onUnauthorized: null,
   /** Без сети — последний удачный ответ GET (как Api.get в app/lib/api/api.dart). */
   offline: false,
+  sessionEpoch: 0,
   groupEpoch: 0,
+  _scope(path) {
+    return { token: this.token, session: this.sessionEpoch, group: groupCachePath.test(path) ? this.groupEpoch : null };
+  },
+  _checkScope(scope) {
+    // В другой вкладке может смениться сам вход, а в этой — группа или поколение кэша.
+    if (scope.session !== this.sessionEpoch || scope.token !== this.token ||
+        (scope.group !== null && scope.group !== this.groupEpoch)) {
+      throw new ApiError("Аккаунт или группа изменились. Обнови экран.", 409);
+    }
+  },
   async _req(method, path, body, timeout = 8000) {
+    const scope = this._scope(path);
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeout);
     const headers = { "Content-Type": "application/json" };
-    if (this.token) headers.Authorization = "Bearer " + this.token;
+    if (scope.token) headers.Authorization = "Bearer " + scope.token;
     // с экрана «Домой» — своё хранилище и свой вход: в «Устройствах» — «Ярлык», не Safari
     if (matchMedia("(display-mode: standalone)").matches || navigator.standalone) headers["X-Client"] = "home";
     let r;
@@ -109,12 +124,14 @@ const Api = {
     } catch (e) {
       throw new ApiError(e.name === "AbortError" ? "Сервер не ответил — проверь интернет" : "Нет связи с сервером — проверь интернет");
     } finally { clearTimeout(timer); }
+    this._checkScope(scope); // старый 401 не должен завершать новый вход
     if (r.status === 401 && !path.startsWith("/auth/")) {
       if (this.onUnauthorized) this.onUnauthorized();
       throw new ApiError("Вход устарел — войди снова", 401);
     }
     let data = null;
     const text = await r.text();
+    this._checkScope(scope);
     if (text) {
       try { data = JSON.parse(text); }
       catch (e) { throw new ApiError("Сервер сейчас не в духе — попробуй чуть позже", r.status); }
@@ -127,16 +144,16 @@ const Api = {
     return data;
   },
   async get(path, onCached) {
-    const epoch = this.groupEpoch;
+    const scope = this._scope(path);
     try {
       const data = await this._req("GET", path);
-      if (!groupCachePath.test(path) || epoch === this.groupEpoch) {
-        try { localStorage.setItem("uib_cache:" + path, JSON.stringify(data)); } catch (e) {}
-      }
+      this._checkScope(scope);
+      try { localStorage.setItem("uib_cache:" + path, JSON.stringify(data)); } catch (e) {}
       this.offline = false;
       return data;
     } catch (e) {
-      if (e.status || (groupCachePath.test(path) && epoch !== this.groupEpoch)) throw e;
+      if (e.status) throw e;
+      this._checkScope(scope); // при обрыве не отдаём прежнему экрану кэш нового входа
       const c = this.cached(path);
       if (c !== undefined) { this.offline = true; if (onCached) onCached(); return c; }
       throw e;
@@ -171,6 +188,8 @@ const Api = {
   patch(path, body = {}) { return this._req("PATCH", path, body); },
   del(path) { return this._req("DELETE", path); },
   clearCache() {
+    this.sessionEpoch++;
+    this.offline = false;
     try {
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const k = localStorage.key(i);
