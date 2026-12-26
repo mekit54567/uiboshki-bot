@@ -115,11 +115,21 @@ void main() {
     for (final l in labels) {
       expect(find.text(l), findsOneWidget);
     }
-    expect(find.text('Срок прошёл · 1'), findsOneWidget);
+    // С местным временем заголовок просроченных может оказаться за областью кэширования.
+    final scroll = find.byType(Scrollable).first;
+    final late = find.text('Срок прошёл · 1');
+    await t.scrollUntilVisible(late, 150, scrollable: scroll);
+    await settle(t);
+    expect(late, findsOneWidget);
+    expect(late.hitTestable(), findsOneWidget);
     expect(top(t, find.text(labels.first)), lessThan(top(t, find.text(labels.last))));
-    expect(top(t, find.text(labels.last)), lessThan(top(t, find.text('Срок прошёл · 1'))));
+    expect(top(t, find.text(labels.last)), lessThan(top(t, late)));
 
-    await t.tap(find.descendant(of: hot, matching: find.text('Сдать')));
+    final submit = find.descendant(of: hot, matching: find.text('Сдать'));
+    await t.scrollUntilVisible(submit, -150, scrollable: scroll);
+    await settle(t);
+    expect(submit.hitTestable(), findsOneWidget);
+    await t.tap(submit);
     await settle(t);
     expect(asked, contains('GET /api/sdo/submit-rules?cmid=0&deadline_id=1'));
   });

@@ -417,7 +417,18 @@ void main() {
     await settle(t);
     expect(find.text('завтра первая пара в'), findsOneWidget);
     expect(find.text('завтра · 3 пары'), findsOneWidget);
+    // С местным временем последнюю карточку ListView строит только при прокрутке.
+    final last = find.text('Анализ данных');
+    await t.scrollUntilVisible(last, 150, scrollable: find.byType(Scrollable).first);
+    await settle(t);
+    expect(last.hitTestable(), findsOneWidget);
     expect(find.byType(LessonCard), findsNWidgets(4)); // сегодняшняя и все три завтрашние
+    expect(t.widgetList<LessonCard>(find.byType(LessonCard)).map((c) => c.lesson.title), [
+      'Философия',
+      'Производственная практика',
+      'Архитектура предприятия',
+      'Анализ данных',
+    ]);
 
     // завтрашний день не пришёл — как раньше, одна строка
     await t.pumpWidget(_wrap(TodayScreen(key: UniqueKey(), api: fakeApi(overrides: answers([], withDay: false)))));
