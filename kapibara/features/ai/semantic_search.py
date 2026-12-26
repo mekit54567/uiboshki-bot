@@ -158,19 +158,17 @@ async def search(query: str, subject: str = "", k: int = TOP, *, include_sdo: bo
         if await si.has_vectors(db, p):
             qv = qv_all = await _query_vec(query, p)
             if qv:
+                # Ограничиваем поиск до выбора ближайших векторов. Иначе чужие
+                # фрагменты могут занять весь POOL и вытеснить доступную лекцию.
                 rows = await (await db.execute(
                     f"SELECT rowid, distance, embedding FROM {vt} WHERE embedding MATCH ? AND k = ? "
-                    "ORDER BY distance", (si._pack(qv), POOL * (4 if subject else 1)))).fetchall()
-                ids = [r[0] for r in rows]
-                if ids:
-                    ok = {r[0] for r in await (await db.execute(
-                        f"SELECT c.id FROM chunks c JOIN m.files f ON f.id = c.file_id "
-                        f"WHERE c.id IN ({','.join('?' * len(ids))})" + subj_sql, [*ids, *subj_args])).fetchall()}
-                    for cid, dist, blob in rows:
-                        if cid in ok and len(sem) < POOL:
-                            sem.append(cid)
-                            sims[cid] = 1.0 - dist
-                            vecs[cid] = unpack(blob)
+                    "AND rowid IN (SELECT id FROM chunks WHERE file_id IN ("
+                    "SELECT f.id FROM m.files f WHERE 1" + subj_sql + ")) ORDER BY distance",
+                    [si._pack(qv), POOL, *subj_args])).fetchall()
+                for cid, dist, blob in rows:
+                    sem.append(cid)
+                    sims[cid] = 1.0 - dist
+                    vecs[cid] = unpack(blob)
         fused = rrf(lex, sem)
         if not subject:
             # без предмета не тянем лекции к «привет» и «спасибо»: нужен
