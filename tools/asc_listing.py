@@ -5,7 +5,7 @@
 
 Что делает (всё — в версии iOS, «Подготовка к отправке»; «Add for Review» не нажимает):
 1. находит приложение по bundle id ru.uiboshki.app, находит версию или создаёт её
-   (выпуск вручную);
+   с автоматическим выпуском после одобрения Apple; существующую настройку не меняет;
 2. прописывает «Что нового» в локали ru (и во всех остальных, что уже есть у версии);
 3. для каждой папки скринов (appstore-6.9, appstore-6.3) очищает набор нужного размера
    и заливает файлы по порядку 1…N.
@@ -73,14 +73,18 @@ def ensure_version(asc: Asc, app_id: str, version: str) -> str:
     found = asc.get(f"/v1/apps/{app_id}/appStoreVersions",
                     **{"filter[versionString]": version, "filter[platform]": "IOS"})
     if found:
-        state = found[0]["attributes"].get("appStoreState")
+        attributes = found[0]["attributes"]
+        state = attributes.get("appStoreState")
+        release_type = attributes.get("releaseType") or "не указан в ответе"
         print(f"версия {version} уже есть, состояние: {state}")
+        print(f"Выбран режим {release_type}, существующая настройка не изменена")
         return found[0]["id"]
     body = {"data": {"type": "appStoreVersions",
-                     "attributes": {"platform": "IOS", "versionString": version, "releaseType": "MANUAL"},
+                     "attributes": {"platform": "IOS", "versionString": version, "releaseType": "AFTER_APPROVAL"},
                      "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}}
     vid = asc.call("POST", "/v1/appStoreVersions", json=body)["data"]["id"]
-    print(f"создана версия {version}")
+    print(f"{'При запуске будет создана' if asc.dry else 'Создана'} версия {version} "
+          "с автоматическим выпуском после одобрения Apple")
     return vid
 
 
@@ -200,7 +204,7 @@ def main(argv: list[str]) -> int:
     except (AscError, httpx.HTTPError) as e:
         print(f"ошибка: {e}", file=sys.stderr)
         return 1
-    print("готово: на проверку НЕ отправлено, это делает Никита в App Store Connect")
+    print("готово: на проверку НЕ отправлено, отправка выполняется отдельно в App Store Connect")
     return 0
 
 
