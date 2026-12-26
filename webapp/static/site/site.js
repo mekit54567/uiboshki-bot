@@ -207,5 +207,7 @@
     if (b.dataset.retry && selected) open(selected);
     else if (b.dataset.w !== undefined) { week = +b.dataset.w; renderSchedule(); }
   });
-  idle();
+  // Поле уже доступно, пока браузер ещё загружает этот скрипт.
+  if (q.value.trim()) changed();
+  else idle();
 })();
