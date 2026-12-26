@@ -227,6 +227,29 @@ async def fetch_calendar_events(client: httpx.AsyncClient, months: int = CALENDA
     return await calendar_months(client, m.group(1), months)
 
 
+def _month_events(reply: dict) -> list[dict] | None:
+    """Пустой список событий допустим. Отсутствие части календаря не подтверждает отмену."""
+    data = reply.get("data")
+    weeks = data.get("weeks") if isinstance(data, dict) else None
+    if not isinstance(weeks, list) or not weeks:
+        return None
+    events = []
+    for week in weeks:
+        days = week.get("days") if isinstance(week, dict) else None
+        if not isinstance(days, list) or not days:
+            return None
+        for day in days:
+            if not isinstance(day, dict):
+                return None
+            if day.get("iscurrentmonth") is False and "events" not in day:
+                continue  # пустая ячейка на границе месяца
+            batch = day.get("events")
+            if not isinstance(batch, list) or not all(isinstance(e, dict) for e in batch):
+                return None
+            events.extend(batch)
+    return events
+
+
 async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int = CALENDAR_MONTHS) -> list[dict] | None:
     """События календаря за months месяцев с текущего — по запросу на месяц.
     None — AJAX недоступен."""
@@ -241,16 +264,17 @@ async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int =
                 json=[{"index": 0, "methodname": method, "args": {
                     "year": year, "month": month, "courseid": 1, "includenavigation": False, "mini": False}}],
             )
+            r.raise_for_status()
             data = r.json()[0]
         except (*NETWORK, ValueError, KeyError, IndexError, TypeError) as e:
-            logger.info(f"СДО: календарь по AJAX не ответил ({e}) — беру «Предстоящие»")
+            # В URL ошибки HTTP может быть sesskey.
+            logger.info("СДО: календарь по AJAX не ответил (%s) — беру «Предстоящие»", type(e).__name__)
             return None
-        if data.get("error"):
-            logger.info(f"СДО: календарь по AJAX: {data.get('exception')} — беру «Предстоящие»")
+        batch = _month_events(data) if isinstance(data, dict) and not data.get("error") else None
+        if batch is None:
+            logger.info("СДО: неполный ответ календаря по AJAX — беру «Предстоящие»")
             return None
-        for week in data["data"].get("weeks", []):
-            for day in week.get("days", []):
-                events.extend(day.get("events", []))
+        events.extend(batch)
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
     return events
 
@@ -349,14 +373,15 @@ async def _sync_deadlines() -> dict:
         logger.error(f"СДО sync: не удалось получить страницу: {type(e).__name__}: {e}")
         return {"added": 0, "updated": 0, "skipped": 0, "expired": False, "error": str(e)}
 
-    res = await apply_items(items)
+    # В личном календаре запасного входа могут отсутствовать курсы других студентов.
+    res = await apply_items(items, allow_removal=via is None)
     res["via"] = via                    # None — общей кукой; число — входом этого человека
     logger.info(f"СДО sync{f' (вход {via})' if via else ''}: добавлено {res['added']}, обновлено {res['updated']}, пропущено {res['skipped']}, "
                 f"прошлый семестр {res['old_semester']}, пропало из СДО {len(res['gone'])}")
     return res
 
 
-async def apply_items(items: list[dict], group_id: int | None = None) -> dict:
+async def apply_items(items: list[dict], group_id: int | None = None, *, allow_removal: bool = True) -> dict:
     """Задания из СДО → дедлайны группы. Своя группа (group_id None) — как
     всегда: external_id «sdo:<id>»; чужая (этап 1 (в), group_sync.py) —
     «sdo:<группа>:<id>» и group_id: одно задание курса потока у каждой группы
@@ -411,7 +436,7 @@ async def apply_items(items: list[dict], group_id: int | None = None) -> dict:
     if group_id:
         for i in old:
             i["external_id"] = i["external_id"].replace("sdo:", f"sdo:{group_id}:", 1)
-    gone = await drop_vanished(items + old, group_id)
+    gone = await drop_vanished(items + old, group_id, allow_removal=allow_removal)
     with aside(logger, "СДО sync: открытие тестов не записал"):  # тесты: когда открываются (quiz_opens.py, «Тест открылся»)
         from kapibara.features.deadlines import quiz_opens
         await quiz_opens.note_opens(items + old)
@@ -438,7 +463,7 @@ def _of_group(external_id: str, group_id: int | None) -> bool:
     return ":" not in rest
 
 
-async def drop_vanished(items: list[dict], group_id: int | None = None) -> list[str]:
+async def drop_vanished(items: list[dict], group_id: int | None = None, *, allow_removal: bool = True) -> list[str]:
     """Убрать дедлайны, которых больше нет в СДО (преподаватель удалил или
     скрыл задание), — раньше они висели до срока и о них напоминали.
 
@@ -452,7 +477,7 @@ async def drop_vanished(items: list[dict], group_id: int | None = None) -> list[
     → названия убранных."""
     import json
     from database import delete_deadline, get_sdo_deadlines, get_setting, set_setting
-    if not items or not all(i.get("calendar") for i in items):
+    if not items:
         return []
     key = f"sdo_missing:{group_id}" if group_id else "sdo_missing"
     seen = {i["external_id"] for i in items}
@@ -461,6 +486,11 @@ async def drop_vanished(items: list[dict], group_id: int | None = None) -> list[
         misses = json.loads(await get_setting(key) or "{}")
     except ValueError:
         misses = {}
+    if not allow_removal or not all(i.get("calendar") for i in items):
+        # Даже неполный ответ подтверждает присутствие увиденных заданий.
+        if seen.intersection(misses):
+            await set_setting(key, json.dumps({k: n for k, n in misses.items() if k not in seen}))
+        return []
     left, gone = {}, []
     for d in await get_sdo_deadlines():
         ext = d["external_id"]
