@@ -251,3 +251,58 @@ def test_campus_time(zone, width):
         page.get_by_role("tab", name="Сегодня").click()
         pw.expect(today).to_contain_text("Расписание на сегодня ещё не загружено")
         browser.close()
+
+
+@pytest.mark.parametrize("zone", ["Europe/Moscow", "Asia/Vladivostok"])
+def test_account_cache_races(zone):
+    """Запросы прошлого входа не могут изменить новый профиль даже после обрыва сети."""
+    pw = pytest.importorskip("playwright.sync_api")
+    exe = os.environ.get("CHROMIUM") or shutil.which("chromium")
+    if not exe:
+        pytest.skip("нужен Chromium")
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=exe, args=["--mute-audio"])
+        try:
+            page = browser.new_page(timezone_id=zone, service_workers="block")
+            page.route("**/*", lambda route: route.fulfill(body="<main></main>", content_type="text/html")
+                       if route.request.url == "https://schedule.test/" else route.abort())
+            page.goto("https://schedule.test/")
+            page.add_script_tag(path=STATIC / "app-html/js/core.js")
+            result = page.evaluate("""async () => {
+                const out = {};
+                for (const path of ["/sdo/grades", "/notify", "/today", "/me", "/inbox"]) {
+                    Api.token = "first";
+                    let finish;
+                    window.fetch = () => new Promise(resolve => { finish = resolve; });
+                    const old = Api.get(path).then(() => "accepted", () => "rejected");
+                    Api.token = null;
+                    Api.clearCache();
+                    Api.token = "second";
+                    window.fetch = async () => new Response('{"score":0}');
+                    await Api.get(path);
+                    finish(new Response('{"score":97}'));
+                    const status = await old;
+                    window.fetch = async () => { throw new TypeError("offline"); };
+                    out[path] = [status, (await Api.get(path)).score];
+                }
+                let finish, unauthorized = 0;
+                Api.onUnauthorized = () => { unauthorized++; };
+                const delayed = () => new Promise(resolve => { finish = resolve; });
+                window.fetch = delayed;
+                const old = Api.get("/me").catch(() => null);
+                Api.token = "third";
+                finish(new Response(null, {status:401}));
+                await old;
+                out.late401 = unauthorized;
+                out.afterSwitch = Api.cached("/me") === undefined;
+                window.fetch = async () => new Response(null, {status:401});
+                await Api.get("/me").catch(() => null);
+                out.current401 = unauthorized;
+                return out;
+            }""")
+            for path in ("/sdo/grades", "/notify", "/today", "/me", "/inbox"):
+                assert result[path] == ["rejected", 0], result
+            assert result["late401"] == 0 and result["current401"] == 1
+            assert result["afterSwitch"]
+        finally:
+            browser.close()
