@@ -130,7 +130,12 @@ function openChat(want = {}) {
     const top = $(".ch-top"), list = $(".ch-list"), input = $("textarea"), bar = $(".ch-bar"), picker = $(".ch-file");
 
     // ── хранение ──
-    const persist = () => Prefs.set(CH_STORE, JSON.stringify({ chats, current: id ?? "" }));
+    // Поздний ответ (включая ошибку) не должен восстановить вопрос после выхода.
+    const scope = Api._scope("/chat");
+    const currentSession = () => alive && Api.sameScope(scope);
+    const persist = () => {
+      if (currentSession()) Prefs.set(CH_STORE, JSON.stringify({ chats, current: id ?? "" }));
+    };
     const openThread = (c) => {
       id = c.id; log = inFlight.get(id) || c.log.map(chMsg); waiting = inFlight.has(id);
       subject = c.subject; dirty = false;
@@ -320,7 +325,7 @@ function openChat(want = {}) {
     };
     const takeThink = (r) => { if (r && r.think && typeof r.think === "object") thinkOffer = r.think; };
     const deliver = (l, cid, answer) => {
-      if (!alive) return;
+      if (!currentSession()) return;
       if (inFlight.get(cid) === l) inFlight.delete(cid);
       if (l !== log) {
         // пока ждали, ушли в другой чат — ответ в свой (если его не удалили)
@@ -341,6 +346,7 @@ function openChat(want = {}) {
     const answerOf = (r, withFiles) => chMsg({ role: "assistant", content: r.content || "", html: r.html || "", sources: r.sources || [],
       files: withFiles ? r.files || [] : [], choose: withFiles ? r.choose || [] : [], think: r.think });
     const send = async (again = null, againAtt = null) => {
+      if (!currentSession()) { toast("Вход изменился. Открой чат заново.", "info"); return; }
       const text = again ?? input.value.trim();
       const a = again !== null ? againAtt : att;
       if ((!text && !a) || waiting) return;
@@ -393,6 +399,7 @@ function openChat(want = {}) {
     };
     /** «Подумать ещё»: тот же вопрос заново решает модель второго уровня; новый ответ — под прежним. */
     const think = async () => {
+      if (!currentSession()) { toast("Вход изменился. Открой чат заново.", "info"); return; }
       if (waiting || log.length < 2 || log[log.length - 1].role !== "assistant") return;
       tick();
       const l = log, cid = id;

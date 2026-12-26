@@ -103,12 +103,13 @@ const Api = {
   _scope(path) {
     return { token: this.token, session: this.sessionEpoch, group: groupCachePath.test(path) ? this.groupEpoch : null };
   },
-  _checkScope(scope) {
+  sameScope(scope) {
     // В другой вкладке может смениться сам вход, а в этой — группа или поколение кэша.
-    if (scope.session !== this.sessionEpoch || scope.token !== this.token ||
-        (scope.group !== null && scope.group !== this.groupEpoch)) {
-      throw new ApiError("Аккаунт или группа изменились. Обнови экран.", 409);
-    }
+    return scope.session === this.sessionEpoch && scope.token === this.token &&
+      (scope.group === null || scope.group === this.groupEpoch);
+  },
+  _checkScope(scope) {
+    if (!this.sameScope(scope)) throw new ApiError("Аккаунт или группа изменились. Обнови экран.", 409);
   },
   async _req(method, path, body, timeout = 8000) {
     const scope = this._scope(path);
