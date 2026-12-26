@@ -40,6 +40,91 @@ def test_no_keys_is_error(monkeypatch, tmp_path):
     assert asc_listing.main(["--version", "2.0.1", "--whats-new", str(f), "--screens", str(tmp_path)]) == 2
 
 
+def test_new_ios_version_releases_only_after_approval(capsys):
+    asc = Mock(dry=False)
+    asc.get.return_value = []
+    asc.call.return_value = {"data": {"id": "new-version"}}
+
+    assert asc_listing.ensure_version(asc, "app-id", "2.1.0") == "new-version"
+    asc.get.assert_called_once_with("/v1/apps/app-id/appStoreVersions", **{
+        "filter[versionString]": "2.1.0", "filter[platform]": "IOS",
+    })
+    asc.call.assert_called_once_with("POST", "/v1/appStoreVersions", json={"data": {
+        "type": "appStoreVersions",
+        "attributes": {"platform": "IOS", "versionString": "2.1.0", "releaseType": "AFTER_APPROVAL"},
+        "relationships": {"app": {"data": {"type": "apps", "id": "app-id"}}},
+    }})
+    assert "после одобрения Apple" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("release_type", ["MANUAL", "SCHEDULED", "AFTER_APPROVAL", None])
+def test_existing_version_keeps_release_setting(release_type, capsys):
+    attributes = {"appStoreState": "PREPARE_FOR_SUBMISSION"}
+    if release_type is not None:
+        attributes["releaseType"] = release_type
+    asc = Mock(dry=False)
+    asc.get.return_value = [{"id": "existing-version", "attributes": attributes}]
+
+    assert asc_listing.ensure_version(asc, "app-id", "2.1.0") == "existing-version"
+    asc.call.assert_not_called()  # даже черновик с MANUAL или SCHEDULED не меняем
+    output = capsys.readouterr().out
+    assert (release_type or "не указан в ответе") in output
+    assert "существующая настройка не изменена" in output
+
+
+def test_dry_run_does_not_send_creation(monkeypatch, capsys):
+    asc = asc_listing.Asc("synthetic-token", dry=True)
+    monkeypatch.setattr(asc, "get", Mock(return_value=[]))
+    request = Mock(side_effect=AssertionError("dry run must not write"))
+    monkeypatch.setattr(asc.http, "request", request)
+    try:
+        assert asc_listing.ensure_version(asc, "app-id", "2.1.0") == "DRY"
+        request.assert_not_called()
+        output = capsys.readouterr().out
+        assert "[dry-run] POST /v1/appStoreVersions" in output
+        assert "будет создана" in output and "после одобрения Apple" in output
+    finally:
+        asc.http.close()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_listing_does_not_submit_or_change_existing_release(monkeypatch, tmp_path, existing):
+    for name in ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8"):
+        monkeypatch.setenv(name, "synthetic")
+    monkeypatch.setattr(asc_listing, "make_token", Mock(return_value="synthetic"))
+    calls = []
+
+    class FakeAsc:
+        dry = False
+
+        def get(self, path, **_params):
+            if path == "/v1/apps":
+                return [{"id": "app"}]
+            if path == "/v1/apps/app/appStoreVersions":
+                return ([{"id": "version", "attributes": {"appStoreState": "PREPARE_FOR_SUBMISSION",
+                                                             "releaseType": "MANUAL"}}] if existing else [])
+            if path == "/v1/appStoreVersions/version/appStoreVersionLocalizations":
+                return [{"id": "ru", "attributes": {"locale": "ru"}}]
+            raise AssertionError(path)
+
+        def call(self, method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            if path == "/v1/appStoreVersions":
+                return {"data": {"id": "version"}}
+            return {"data": {}}
+
+    monkeypatch.setattr(asc_listing, "Asc", lambda *_: FakeAsc())
+    note = tmp_path / "note.md"
+    note.write_text("Изменения", encoding="utf-8")
+    assert asc_listing.main(["--version", "2.1.0", "--whats-new", str(note), "--screens", str(tmp_path)]) == 0
+    assert [(method, path) for method, path, _ in calls] == (
+        ([] if existing else [("POST", "/v1/appStoreVersions")]) +
+        [("PATCH", "/v1/appStoreVersionLocalizations/ru")]
+    )
+    if not existing:
+        assert calls[0][2]["json"]["data"]["attributes"]["releaseType"] == "AFTER_APPROVAL"
+
+
 @pytest.mark.parametrize(("folder", "display_type"), [
     ("appstore-6.9", "APP_IPHONE_67"),
     ("appstore-6.3", "APP_IPHONE_61"),
