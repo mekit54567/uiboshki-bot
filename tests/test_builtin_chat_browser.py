@@ -71,6 +71,33 @@ def test_new_chat_keeps_drafts_attachments_and_pending_answer_in_its_own_thread(
     assert not page.get_by_text("Ответ в новый чат", exact=True).is_visible()
 
 
+@pytest.mark.parametrize("fresh", [True, False], ids=["fresh", "classic"])
+def test_logout_while_chat_is_waiting_keeps_new_session_clean(stand, monkeypatch, fresh):  # noqa: F811
+    page, origin = open_shell(stand, monkeypatch, 320, "dark", fresh=fresh)
+    page.goto(origin + "/app")
+    page.get_by_role("tab", name="Учёба", exact=True).click()
+    page.get_by_role("button", name=re.compile("Kapi ИИ")).click()
+    page.get_by_role("textbox", name="Вопрос").fill("Вопрос из предыдущего аккаунта")
+    page.evaluate("""() => {
+        const native = window.fetch;
+        window.fetch = (url, opts) => url === "/api/v1/chat"
+            ? new Promise(resolve => { window.finishChat = resolve; })
+            : native(url, opts);
+    }""")
+    page.get_by_role("button", name="Отправить", exact=True).click()
+    page.wait_for_function("typeof window.finishChat === 'function'")
+    stored = page.evaluate("""async () => {
+        await logout(true);
+        Api.token = "next-session";
+        Prefs.set("uib_cache:chats", "next-history");
+        window.finishChat(new Response('{"content":"old","html":"old"}'));
+        // Дожидаемся обработчика ответа и записи истории в очереди микрозадач.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return Prefs.get("uib_cache:chats");
+    }""")
+    assert stored == "next-history"
+
+
 @pytest.fixture
 async def mini_group(account):  # noqa: F811
     from database import set_user_group

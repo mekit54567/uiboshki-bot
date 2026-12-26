@@ -182,9 +182,10 @@ async function afterStart() {
 }
 
 async function logout(expired = false) {
+  const session = Api.sessionEpoch, token = Api.token;
   if (!expired) { try { await Api.post("/auth/logout"); } catch (e) {} }
+  if (session !== Api.sessionEpoch || token !== Api.token) return;
   Api.token = null;
-  Api.clearCache();
   Nav.stack.forEach((s) => s.remove());
   Nav.stack = [];
   showLogin();
