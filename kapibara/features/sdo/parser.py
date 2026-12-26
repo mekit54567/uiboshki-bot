@@ -234,6 +234,7 @@ def _month_events(reply: dict) -> list[dict] | None:
     if not isinstance(weeks, list) or not weeks:
         return None
     events = []
+    has_day = False
     for week in weeks:
         days = week.get("days") if isinstance(week, dict) else None
         if not isinstance(days, list) or not days:
@@ -244,10 +245,11 @@ def _month_events(reply: dict) -> list[dict] | None:
             if day.get("iscurrentmonth") is False and "events" not in day:
                 continue  # пустая ячейка на границе месяца
             batch = day.get("events")
-            if not isinstance(batch, list) or not all(isinstance(e, dict) for e in batch):
+            if not isinstance(batch, list) or not all(isinstance(e, dict) and e.get("id") for e in batch):
                 return None
+            has_day = True
             events.extend(batch)
-    return events
+    return events if has_day else None
 
 
 async def calendar_months(client: httpx.AsyncClient, sesskey: str, months: int = CALENDAR_MONTHS) -> list[dict] | None:
@@ -467,7 +469,7 @@ async def drop_vanished(items: list[dict], group_id: int | None = None, *, allow
     """Убрать дедлайны, которых больше нет в СДО (преподаватель удалил или
     скрыл задание), — раньше они висели до срока и о них напоминали.
 
-    Решаем только по полному календарю (все события окна): «Предстоящие» —
+    Решаем только по полному календарю общей сессии. «Предстоящие» —
     21 день и 10 событий, по ним отсутствие ничего не значит. Пустой ответ
     тоже не повод — скорее сбой. Задание должно пропасть GONE_AFTER синков
     подряд (СДО иногда отдаёт календарь не целиком). Не трогаем прошедшие,
@@ -486,6 +488,8 @@ async def drop_vanished(items: list[dict], group_id: int | None = None, *, allow
         misses = json.loads(await get_setting(key) or "{}")
     except ValueError:
         misses = {}
+    if not isinstance(misses, dict):
+        misses = {}
     if not allow_removal or not all(i.get("calendar") for i in items):
         # Даже неполный ответ подтверждает присутствие увиденных заданий.
         if seen.intersection(misses):
@@ -496,7 +500,8 @@ async def drop_vanished(items: list[dict], group_id: int | None = None, *, allow
         ext = d["external_id"]
         if not _of_group(ext, group_id) or ext in seen or d.get("manual_edit") or not (today <= d["due_date"] < end):
             continue
-        n = misses.get(ext, 0) + 1
+        previous = misses.get(ext)
+        n = previous + 1 if type(previous) is int and 0 < previous < GONE_AFTER else 1
         if n < GONE_AFTER:
             left[ext] = n
             continue

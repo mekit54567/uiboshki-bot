@@ -115,3 +115,50 @@ async def test_positive_partial_observation_breaks_missing_streak(db):
     assert not await parser.drop_vanished([{"external_id": "sdo:91"}])
     assert not await parser.drop_vanished([other])
     await _assert_saved(db, did)
+
+
+async def test_partial_observation_keeps_legacy_counts_for_other_tasks(db):
+    await db.set_setting("sdo_missing", json.dumps({"sdo:91": 1, "sdo:92": 1}))
+    await db.set_setting("sdo_missing:77", json.dumps({"sdo:77:91": 1}))
+    assert not await parser.drop_vanished([{"calendar": True, "external_id": "sdo:91"}], allow_removal=False)
+    assert json.loads(await db.get_setting("sdo_missing")) == {"sdo:92": 1}
+    assert json.loads(await db.get_setting("sdo_missing:77")) == {"sdo:77:91": 1}
+
+
+@pytest.mark.parametrize("old", ["broken", "null", '{"sdo:91": "1"}', '{"sdo:91": 100}'])
+async def test_bad_counter_is_not_proof_of_removal(db, old):
+    did = await _saved_deadline(db)
+    await db.set_setting("sdo_missing", old)
+    assert not await parser.drop_vanished([{"calendar": True, "external_id": "sdo:92"}])
+    await _assert_saved(db, did)
+    assert json.loads(await db.get_setting("sdo_missing")) == {"sdo:91": 1}
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_calendar_request_count_and_failed_fallback(db, monkeypatch, fail):
+    did = await _saved_deadline(db)
+    await db.set_setting("sdo_missing", json.dumps({"sdo:91": 1}))
+    monkeypatch.setattr(parser, "SDO_SESSION_COOKIE", "synthetic-shared")
+    monkeypatch.setattr(parser, "fetch_calendar_deadlines", fetch_calendar_deadlines)
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if request.url.path == "/my/":
+            return httpx.Response(200, text='<script>M.cfg={"sesskey":"example"}</script>')
+        if fail:
+            return httpx.Response(503)
+        # Неделя с пустой ячейкой и днём без событий. Не нужна загрузка HTML.
+        days = [{"iscurrentmonth": False}, {"events": []}]
+        return httpx.Response(200, json=[{"error": False, "data": {"weeks": [{"days": days}]}}])
+
+    monkeypatch.setattr(parser.sdo_net, "client", lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    result = await parser.sync_deadlines()
+    if fail:
+        assert calls == ["/my/", "/lib/ajax/service.php", "/calendar/view.php"]
+        assert result["error"] and not result["expired"]
+    else:
+        assert calls == ["/my/"] + ["/lib/ajax/service.php"] * parser.CALENDAR_MONTHS
+        assert not result["expired"] and not result["gone"]
+    await _assert_saved(db, did)
+    assert json.loads(await db.get_setting("sdo_missing")) == {"sdo:91": 1}
