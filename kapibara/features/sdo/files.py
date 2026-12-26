@@ -31,6 +31,7 @@ from urllib.parse import unquote, urlparse
 import httpx
 from bs4 import BeautifulSoup, Tag
 
+from database.sdo_materials import HomeImport
 from kapibara.core.config import SDO_BASE_URL
 from kapibara.core.categories import detect_category
 from kapibara.features.sdo.courses import clean_course_name, is_old_semester, match_subject, off_schedule  # noqa: F401
@@ -414,12 +415,12 @@ async def _download(client: httpx.AsyncClient, f: SdoFile) -> tuple[bytes, str]:
 
 
 async def import_files(bot, chat_id: int, client: httpx.AsyncClient, files: list[SdoFile],
-                       progress=None) -> dict:
+                       progress=None, *, context: HomeImport) -> dict:
     """Выгружает файлы, которых ещё нет в боте (по source). progress(done,
     total) — чтобы обновлять сообщение старосте."""
     from aiogram.types import BufferedInputFile
 
-    from database import add_file, get_file_sources, save_file_text
+    from database import get_file_sources, save_file_text
     from kapibara.features.lectures.extract import read_document
 
     known = await get_file_sources()
@@ -428,7 +429,13 @@ async def import_files(bot, chat_id: int, client: httpx.AsyncClient, files: list
              "failed": 0, "too_big": 0, "not_file": 0}
     for i, f in enumerate(todo, 1):
         try:
+            if not await context.active():
+                stats["stale"] = True
+                break
             data, name = await download(client, f)
+            if not await context.active():
+                stats["stale"] = True
+                break
             msg = await bot.send_document(chat_id, BufferedInputFile(data, filename=name),
                                           disable_notification=True)
             tg_file_id = msg.document.file_id if msg.document else None
@@ -437,7 +444,10 @@ async def import_files(bot, chat_id: int, client: httpx.AsyncClient, files: list
             if not tg_file_id:
                 stats["failed"] += 1
                 continue
-            fid = await add_file(f.title, f.subject, tg_file_id, name, 0, category=f.category, source=f.source)
+            fid = await context.save(f.title, f.subject, tg_file_id, name, f.category, f.source)
+            if fid is None:
+                stats["stale"] = True
+                break
             stats["added"] += 1
             doc = await read_document(data, name)
             if doc.text.strip():
