@@ -102,9 +102,11 @@ async def send_morning_schedule(bot: Bot):
                     head += f"\n{note}"
             body = format_day(events, now.date(), now=now) if events is not None else await get_today_schedule(gid)
             title, short = morning_push(events, home, prefs, weather_text) if events is not None else (None, None)
-            await deliver(bot, uid, f"{head}\n\n{body}", kind="morning", tab="today", title=title, body=short,
-                          reply_markup=app_button("📅 Открыть расписание", "today"))
-            await pace()
+            try:
+                await deliver(bot, uid, f"{head}\n\n{body}", kind="morning", tab="today", title=title, body=short,
+                              reply_markup=app_button("📅 Открыть расписание", "today"))
+            finally:
+                await pace()  # отказ Telegram тоже потратил запрос; следующий не отправляем без паузы
 
 
 def morning_push(events: list[dict], home: str | None, prefs: dict, weather: str | None):
