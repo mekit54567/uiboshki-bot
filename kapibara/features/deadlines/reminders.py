@@ -64,14 +64,16 @@ async def send_due(bot, now: datetime | None = None):
     from kapibara.core.utils import esc
     now = now or datetime.now(TZ)
     for r in await due_deadline_reminders(now.strftime(FMT)):
-        if not await mark_deadline_reminder_sent(r["user_id"], r["deadline_id"], r["remind_at"]):
-            continue
         # Группа, скрытие и сдача могли измениться после постановки напоминания.
+        # Ошибка чтения оставляет запись ожидающей следующего прохода.
         current = next((d for d in await get_active_deadlines(r["user_id"])
                         if d["id"] == r["deadline_id"]), None)
+        if not await mark_deadline_reminder_sent(r["user_id"], r["deadline_id"], r["remind_at"]):
+            continue
         if current is None:
             continue
-        r = {**r, **current}
+        r = {**r, **{key: current[key] for key in ("subject", "description", "due_date", "due_time")
+                     if key in current}}
         due = datetime.strptime(r["due_date"], "%Y-%m-%d").date()
         desc = (r.get("description") or "").strip()
         text = (f"⏰ <b>Напоминание: {esc(r['subject'])}</b>\n{due_label(due, now.date(), r.get('due_time'))}"
