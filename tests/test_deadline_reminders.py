@@ -168,3 +168,48 @@ async def test_reminder_not_delivered_after_group_change(db, monkeypatch):
     assert len(delivered) == 1 and "Личный срок" in delivered[0]
     await dr.send_due(object(), datetime(2026, 10, 4, 18, 1, tzinfo=TZ))
     assert len(delivered) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_workers_claim_one_personal_reminder(db, monkeypatch):
+    from kapibara.features.notifications import delivery
+    did = await db.add_deadline("Личный срок", "", "2026-10-05", "18:00", 7, personal=True)
+    await db.add_deadline_reminder(7, did, "2026-10-04 18:00")
+    original = db.due_deadline_reminders
+    barrier = asyncio.Barrier(2)
+    delivered = []
+
+    async def scan(now):
+        rows = await original(now)
+        await asyncio.wait_for(barrier.wait(), timeout=5)
+        return rows
+
+    async def deliver(_bot, _uid, text, **_kwargs):
+        delivered.append(text)
+
+    monkeypatch.setattr(db, "due_deadline_reminders", scan)
+    monkeypatch.setattr(delivery, "deliver", deliver)
+    await asyncio.gather(*(dr.send_due(object(), datetime(2026, 10, 4, 18, 0, tzinfo=TZ)) for _ in range(2)))
+    assert len(delivered) == 1
+
+
+@pytest.mark.asyncio
+async def test_reminder_rechecks_done_after_due_scan(db, monkeypatch):
+    from kapibara.features.notifications import delivery
+    did = await db.add_deadline("Личный срок", "", "2026-10-05", "18:00", 7, personal=True)
+    await db.add_deadline_reminder(7, did, "2026-10-04 18:00")
+    original = db.due_deadline_reminders
+    delivered = []
+
+    async def scan(now):
+        rows = await original(now)
+        await db.set_deadline_done(did, 7, True)
+        return rows
+
+    async def deliver(_bot, _uid, text, **_kwargs):
+        delivered.append(text)
+
+    monkeypatch.setattr(db, "due_deadline_reminders", scan)
+    monkeypatch.setattr(delivery, "deliver", deliver)
+    await dr.send_due(object(), datetime(2026, 10, 4, 18, 0, tzinfo=TZ))
+    assert delivered == []
