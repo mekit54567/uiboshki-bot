@@ -139,3 +139,32 @@ async def test_reminder_goes_through_delivery(db, monkeypatch):
     monkeypatch.setattr(delivery, "deliver", deliver)
     await dr.send_due(object(), datetime(2026, 10, 4, 18, 0, tzinfo=TZ))
     assert got == [(7, "Напоминание: Практика 2", "Анализ данных · срок завтра до 18:00 МСК")]
+
+
+@pytest.mark.asyncio
+async def test_reminder_not_delivered_after_group_change(db, monkeypatch):
+    from kapibara.core import config
+    from kapibara.features.notifications import delivery
+
+    monkeypatch.setattr(config, "HOME_GROUP_ID", 100)
+    await db.upsert_group(101, "Первая")
+    await db.upsert_group(102, "Вторая")
+    await db.upsert_user(7, "", "Пример")
+    await db.set_user_group(7, 101)
+    old = await db.add_deadline("Старая группа", "", "2026-10-05", "18:00", 0, group_id=101)
+    own = await db.add_deadline("Личный срок", "", "2026-10-05", "18:00", 7, personal=True)
+    for did in (old, own):
+        await db.add_deadline_reminder(7, did, "2026-10-04 18:00")
+    assert {d["id"] for d in await db.get_active_deadlines(7)} == {old, own}
+    await db.set_user_group(7, 102)
+    assert {d["id"] for d in await db.get_active_deadlines(7)} == {own}
+    delivered = []
+
+    async def deliver(_bot, _uid, text, **_kwargs):
+        delivered.append(text)
+
+    monkeypatch.setattr(delivery, "deliver", deliver)
+    await dr.send_due(object(), datetime(2026, 10, 4, 18, 0, tzinfo=TZ))
+    assert len(delivered) == 1 and "Личный срок" in delivered[0]
+    await dr.send_due(object(), datetime(2026, 10, 4, 18, 1, tzinfo=TZ))
+    assert len(delivered) == 1
