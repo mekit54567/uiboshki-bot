@@ -393,7 +393,8 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
         raise SubmitError("СДО не показал прежние файлы ответа — замени их на сайте")
     for f in listing["list"]:
         if (not isinstance(f, dict) or not isinstance(f.get("filename"), str)
-                or not f["filename"] or f["filename"] == "."
+                or not f["filename"] or f["filename"] in (".", "..")
+                or "/" in f["filename"] or f.get("type", "file") != "file"
                 or not isinstance(f.get("filepath"), str) or not f["filepath"].startswith("/")):
             raise SubmitError("СДО не показал прежние файлы ответа — замени их на сайте")
     for f in listing["list"]:

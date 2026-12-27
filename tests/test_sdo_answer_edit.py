@@ -143,7 +143,8 @@ async def test_edit_stops_when_delete_is_not_confirmed(moodle, monkeypatch, repl
     {"list": [{}]},
     {"list": [{"filename": "old.docx", "filepath": "/"}, {}]},
     {"list": [{"filename": ".", "filepath": "/"}]},
-], ids=["error", "exception", "missing-file", "mixed-invalid", "ambiguous-folder"])
+    {"list": [{"filename": "folder", "filepath": "/", "type": "folder"}]},
+], ids=["error", "exception", "missing-file", "mixed-invalid", "ambiguous-folder", "folder"])
 async def test_edit_stops_when_initial_draft_listing_is_invalid(moodle, monkeypatch, listing):
     real_call = Moodle.__call__
 
