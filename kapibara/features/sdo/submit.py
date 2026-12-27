@@ -388,19 +388,30 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
         listing = resp.json()
     except ValueError:
         listing = None
-    if not isinstance(listing, dict) or not isinstance(listing.get("list"), list):
+    if not resp.is_success or not isinstance(listing, dict) or not isinstance(listing.get("list"), list):
         raise SubmitError("СДО не показал прежние файлы ответа — замени их на сайте")
     for f in listing["list"]:
         if not isinstance(f, dict):
-            continue
+            raise SubmitError("СДО не показал прежние файлы ответа — замени их на сайте")
         resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=delete", data=dict(
             base, filepath=f.get("filepath") or "/", filename=f.get("filename") or "."))
         try:
             res = resp.json()
         except ValueError:
             res = None
-        if res is False or (isinstance(res, dict) and res.get("error")):
+        if (not resp.is_success or (res is not True and not isinstance(res, dict))
+                or (isinstance(res, dict) and res.get("error"))):
             raise SubmitError(f"не вышло убрать старый файл «{f.get('filename', '')}» — замени на сайте")
+    if listing["list"]:
+        resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=dir",
+                                 data=dict(base, filepath="/"))
+        try:
+            remaining = resp.json()
+        except ValueError:
+            remaining = None
+        if (not resp.is_success or not isinstance(remaining, dict)
+                or not isinstance(remaining.get("list"), list) or remaining["list"]):
+            raise SubmitError("СДО не подтвердила удаление прежних файлов — проверь ответ на сайте")
 
 
 async def submit_file(cookie: str, cmid: int, name: str = "", data: bytes = b"",
