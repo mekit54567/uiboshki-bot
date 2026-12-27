@@ -89,6 +89,10 @@ class _UiboAppState extends State<UiboApp> {
   @override
   void initState() {
     super.initState();
+    // Виджет переживает процесс. После прерванного выхода или потери входа
+    // прежний снимок нужно убрать, даже если сеть недоступна.
+    widget.api.sessionRevision.addListener(_clearWidgets);
+    if (!_loggedIn) _clearWidgets();
     // опрос «какая тёмная лучше» (шаг 9): меняет вид и шлёт голос отсюда
     DarkVote.setLook = _setLook;
     DarkVote.look = () => _look;
@@ -123,8 +127,11 @@ class _UiboAppState extends State<UiboApp> {
     });
   }
 
+  void _clearWidgets() => unawaited(HomeWidgets.clear());
+
   @override
   void dispose() {
+    widget.api.sessionRevision.removeListener(_clearWidgets);
     _sun?.cancel();
     super.dispose();
   }
@@ -170,7 +177,6 @@ class _UiboAppState extends State<UiboApp> {
       await AppPush.forget(widget.api); // пуши — пока вход ещё действует
       await widget.api.logout();
       if (widget.api.token != null) return;
-      unawaited(HomeWidgets.clear());
       unawaited(SdoRelogin.forget());
       if (!mounted) return;
       // При 401 открытая карточка или файл могут находиться поверх домашней страницы.

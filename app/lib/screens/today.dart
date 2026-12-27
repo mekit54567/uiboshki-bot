@@ -236,6 +236,7 @@ class _TodayScreenState extends State<TodayScreen> {
 
   Future<TodayData> _load() async {
     final api = widget.api;
+    final profile = api.profileRevision;
     final clock = campusTime(now());
     final today = iso(clock);
     final tomorrow = iso(clock.add(const Duration(days: 1)));
@@ -305,6 +306,8 @@ class _TodayScreenState extends State<TodayScreen> {
       nextDay: nextDay,
       inboxUnread: !stale && j['inbox_unread'] is int ? j['inbox_unread'] as int : null,
     );
+    // /today мог прийти до смены входа, а необязательные запросы — после.
+    if (profile != api.profileRevision) throw ApiError('Аккаунт или группа изменились. Обновите экран.');
     // виджеты рабочего стола — свежим днём, не запасом (запас догонит сеть)
     if (mounted && !Api.cacheOnly) {
       unawaited(HomeWidgets.fromToday(api, stale ? today : '${j['date'] ?? today}', data));

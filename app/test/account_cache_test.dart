@@ -14,6 +14,8 @@ import 'package:uiboshki/api/token_store.dart';
 import 'package:uiboshki/main.dart';
 import 'package:uiboshki/screens/login.dart';
 import 'package:uiboshki/screens/shell.dart';
+import 'package:uiboshki/screens/today.dart' show TodayScreen;
+import 'package:uiboshki/theme/app_theme.dart';
 import 'package:uiboshki/widget_data.dart';
 import 'package:uiboshki/widgets/common.dart' show Loader;
 
@@ -39,6 +41,17 @@ class _LockedBox extends MemoryBox {
 
 http.Response _json(Object body, [int code = 200]) =>
     http.Response.bytes(utf8.encode(jsonEncode(body)), code, headers: {'content-type': 'application/json'});
+
+FakeSink useWidgetSink() {
+  final previous = HomeWidgets.sink;
+  final sink = FakeSink();
+  HomeWidgets.sink = sink;
+  addTearDown(() async {
+    await HomeWidgets.clear();
+    HomeWidgets.sink = previous;
+  });
+  return sink;
+}
 
 void main() {
   setUp(() {
@@ -216,15 +229,72 @@ void main() {
     expect(await next.get('/sdo/grades'), {'points': 47});
   });
 
+  testWidgets('«Сегодня» не возвращает виджет после очистки, пока ждёт данные недели', (t) async {
+    phone(t);
+    final sink = useWidgetSink();
+    final week = Completer<http.Response>();
+    final api = Api(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/week')) return week.future;
+        if (req.url.path.endsWith('/today')) return _json({'lessons': []});
+        return _json({});
+      }),
+    )..token = 'first';
+    await t.pumpWidget(
+      AppStyle(
+        p: Palette.depth,
+        font: FontChoice.book,
+        child: MaterialApp(
+          home: Scaffold(body: TodayScreen(api: api)),
+        ),
+      ),
+    );
+    await settle(t);
+    expect(await Api.fromCache(() => api.get('/today')), isNotNull);
+    expect(sink.ops, isEmpty);
+    await api.saveToken('second');
+    await HomeWidgets.clear();
+    week.complete(_json({}));
+    await settle(t);
+    expect(sink.ops, ['clear']);
+  });
+
+  testWidgets('при старте без входа офлайн стирается оставшееся расписание виджета', (t) async {
+    phone(t);
+    final sink = useWidgetSink();
+    final api = fakeApi(token: null, offline: () => true);
+    await HomeWidgets.fromToday(fakeApi(), '2026-10-08', demoToday());
+    expect(sink.ops, ['save']);
+    await t.pumpWidget(UiboApp(api: api, design2: true));
+    await settle(t);
+    expect(find.byType(LoginScreen), findsOneWidget);
+    await HomeWidgets.fromDeadlines([]);
+    expect(sink.ops, ['save', 'clear']);
+  });
+
+  testWidgets('смена входа без кнопки выхода стирает виджет, повтор того же входа сохраняет его', (t) async {
+    phone(t);
+    final sink = useWidgetSink();
+    final api = fakeApi(
+      overrides: {
+        'GET /api/meta': {
+          'features': {'design2': true, 'design3': 'off'},
+        },
+      },
+    );
+    await t.pumpWidget(UiboApp(api: api, design2: true));
+    await settle(t);
+    expect(sink.ops.last, 'save');
+    await api.saveToken(api.token);
+    expect(sink.ops.last, 'save');
+    await api.saveToken('second');
+    await HomeWidgets.fromDeadlines([]);
+    expect(sink.ops.last, 'clear');
+  });
+
   testWidgets('при смене группы виджет очищается, даже когда свежее расписание недоступно', (t) async {
     phone(t);
-    final previous = HomeWidgets.sink;
-    final sink = FakeSink();
-    HomeWidgets.sink = sink;
-    addTearDown(() async {
-      await HomeWidgets.clear();
-      HomeWidgets.sink = previous;
-    });
+    final sink = useWidgetSink();
     var offline = false;
     final api = fakeApi(
       offline: () => offline,

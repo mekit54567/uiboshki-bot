@@ -131,7 +131,12 @@ class Api {
     r'^/(me|today|day|week|schedule|subjects|notes|files|lecture-search|homework|deadlines|sdo|notify|rating|optional)([/?]|$)',
   );
   int _groupEpoch = 0;
-  int _sessionEpoch = 0;
+  final _sessionRevision = ValueNotifier<int>(0);
+  ValueListenable<int> get sessionRevision => _sessionRevision;
+  int get _sessionEpoch => _sessionRevision.value;
+
+  /// Для экранов, которые собирают один результат из нескольких запросов.
+  (int, int) get profileRevision => (_sessionEpoch, _groupEpoch);
   int _cleaning = 0;
 
   // Ответы до выхода или смены группы нельзя ни показывать, ни сохранять.
@@ -234,7 +239,7 @@ class Api {
 
   /// Выход — данные с телефона стираются (как «выйти» в PWA).
   Future<void> clearCache() {
-    _sessionEpoch++;
+    _sessionRevision.value++;
     return _clearSaved(groupOnly: false);
   }
 
