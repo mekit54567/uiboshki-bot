@@ -113,6 +113,24 @@ async def test_edit_answer_replaces_old_files(moodle):
 
 
 @pytest.mark.asyncio
+async def test_edit_stops_when_delete_is_not_confirmed(moodle, monkeypatch):
+    real_call = Moodle.__call__
+
+    def call(self, request):
+        if "draftfiles_ajax.php?action=delete" in str(request.url):
+            self.calls.append((request.method, str(request.url), request.content))
+            return httpx.Response(200, text="<html>Ошибка СДО</html>")
+        return real_call(self, request)
+
+    monkeypatch.setattr(Moodle, "__call__", call)
+    with pytest.raises(sdo_submit.SubmitError):
+        await sdo_submit.submit_file(COOKIE, 4242, files=[("new.pdf", b"%PDF-new")], replace=True)
+    assert moodle.draft == ["old.docx"]
+    assert not any("action=upload" in url or (method == "POST" and "mod/assign/view.php" in url)
+                   for method, url, _ in moodle.calls)
+
+
+@pytest.mark.asyncio
 async def test_plain_submit_keeps_old_files(moodle):
     await sdo_submit.submit_file(COOKIE, 4242, files=[("new.pdf", b"%PDF-new")])
     assert moodle.draft == ["old.docx", "new.pdf"]
