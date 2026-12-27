@@ -72,7 +72,7 @@ class Moodle:
             return httpx.Response(200, text=EDIT_PAGE)
         if "draftfiles_ajax.php?action=list" in url:
             return httpx.Response(200, json={"itemid": 555, "path": [{"name": "Files", "path": "/"}],
-                "filecount": len(self.draft), "tree": {},
+                "filecount": len(self.draft), "tree": {"children": []},
                 "list": [{"filename": n, "filepath": "/", "fullname": n,
                           "type": "zip" if n.endswith(".zip") else "file"} for n in self.draft]})
         if "draftfiles_ajax.php?action=delete" in url:
