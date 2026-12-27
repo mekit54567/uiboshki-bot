@@ -388,19 +388,23 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
         listing = resp.json()
     except ValueError:
         listing = None
-    if not resp.is_success or not isinstance(listing, dict) or not isinstance(listing.get("list"), list):
+    if (not resp.is_success or not isinstance(listing, dict) or listing.get("error")
+            or listing.get("exception") or not isinstance(listing.get("list"), list)):
         raise SubmitError("СДО не показал прежние файлы ответа — замени их на сайте")
     for f in listing["list"]:
-        if not isinstance(f, dict):
+        if (not isinstance(f, dict) or not isinstance(f.get("filename"), str)
+                or not f["filename"] or f["filename"] == "."
+                or not isinstance(f.get("filepath"), str) or not f["filepath"].startswith("/")):
             raise SubmitError("СДО не показал прежние файлы ответа — замени их на сайте")
+    for f in listing["list"]:
         resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=delete", data=dict(
-            base, filepath=f.get("filepath") or "/", filename=f.get("filename") or "."))
+            base, filepath=f["filepath"], filename=f["filename"]))
         try:
             res = resp.json()
         except ValueError:
             res = None
         if (not resp.is_success or (res is not True and not isinstance(res, dict))
-                or (isinstance(res, dict) and res.get("error"))):
+                or (isinstance(res, dict) and (res.get("error") or res.get("exception")))):
             raise SubmitError(f"не вышло убрать старый файл «{f.get('filename', '')}» — замени на сайте")
     if listing["list"]:
         resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=dir",
@@ -409,8 +413,9 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
             remaining = resp.json()
         except ValueError:
             remaining = None
-        if (not resp.is_success or not isinstance(remaining, dict)
-                or not isinstance(remaining.get("list"), list) or remaining["list"]):
+        if (not resp.is_success or not isinstance(remaining, dict) or remaining.get("error")
+                or remaining.get("exception") or not isinstance(remaining.get("list"), list)
+                or remaining["list"]):
             raise SubmitError("СДО не подтвердила удаление прежних файлов — проверь ответ на сайте")
 
 

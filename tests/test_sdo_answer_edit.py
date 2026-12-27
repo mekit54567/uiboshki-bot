@@ -137,6 +137,54 @@ async def test_edit_stops_when_delete_is_not_confirmed(moodle, monkeypatch, repl
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("listing", [
+    {"list": [], "error": "failed"},
+    {"list": [], "exception": "failure"},
+    {"list": [{}]},
+    {"list": [{"filename": "old.docx", "filepath": "/"}, {}]},
+    {"list": [{"filename": ".", "filepath": "/"}]},
+], ids=["error", "exception", "missing-file", "mixed-invalid", "ambiguous-folder"])
+async def test_edit_stops_when_initial_draft_listing_is_invalid(moodle, monkeypatch, listing):
+    real_call = Moodle.__call__
+
+    def call(self, request):
+        if "draftfiles_ajax.php?action=dir" in str(request.url):
+            self.calls.append((request.method, str(request.url), request.content))
+            return httpx.Response(200, json=listing)
+        return real_call(self, request)
+
+    monkeypatch.setattr(Moodle, "__call__", call)
+    with pytest.raises(sdo_submit.SubmitError):
+        await sdo_submit.submit_file(COOKIE, 4242, files=[("new.pdf", b"%PDF-new")], replace=True)
+    assert moodle.draft == ["old.docx"]
+    assert not any("action=delete" in url or "action=upload" in url
+                   for _, url, _ in moodle.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [{"list": [], "error": "failed"},
+                                     {"list": [], "exception": "failure"}])
+async def test_edit_stops_when_final_draft_listing_reports_error(moodle, monkeypatch, failure):
+    real_call = Moodle.__call__
+    calls = 0
+
+    def call(self, request):
+        nonlocal calls
+        if "draftfiles_ajax.php?action=dir" in str(request.url):
+            calls += 1
+            if calls == 2:
+                self.calls.append((request.method, str(request.url), request.content))
+                return httpx.Response(200, json=failure)
+        return real_call(self, request)
+
+    monkeypatch.setattr(Moodle, "__call__", call)
+    with pytest.raises(sdo_submit.SubmitError):
+        await sdo_submit.submit_file(COOKIE, 4242, files=[("new.pdf", b"%PDF-new")], replace=True)
+    assert not any("action=upload" in url or (method == "POST" and "mod/assign/view.php" in url)
+                   for method, url, _ in moodle.calls)
+
+
+@pytest.mark.asyncio
 async def test_edit_accepts_boolean_confirmation_after_verified_removal(moodle, monkeypatch):
     real_call = Moodle.__call__
 
