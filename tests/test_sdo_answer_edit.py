@@ -70,9 +70,11 @@ class Moodle:
         self.calls.append((request.method, url, body))
         if "action=editsubmission" in url:
             return httpx.Response(200, text=EDIT_PAGE)
-        if "draftfiles_ajax.php?action=dir" in url:
-            return httpx.Response(200, json={"list": [{"filename": n, "filepath": "/", "type": "file"}
-                                                      for n in self.draft]})
+        if "draftfiles_ajax.php?action=list" in url:
+            return httpx.Response(200, json={"itemid": 555, "path": [{"name": "Files", "path": "/"}],
+                "filecount": len(self.draft), "tree": {},
+                "list": [{"filename": n, "filepath": "/", "fullname": n,
+                          "type": "zip" if n.endswith(".zip") else "file"} for n in self.draft]})
         if "draftfiles_ajax.php?action=delete" in url:
             form = parse_qs(body.decode())
             assert form["itemid"] == ["555"] and form["sesskey"] == ["SK123"]
@@ -117,8 +119,8 @@ async def test_edit_answer_replaces_old_files(moodle):
     httpx.Response(200, text="<html>Ошибка СДО</html>"),
     httpx.Response(500, json={"filepath": "/"}),
     httpx.Response(200, json={"filepath": "/"}),
-    httpx.Response(200, json=True),
-], ids=["html", "server-error", "still-in-draft", "true-but-still-in-draft"])
+    httpx.Response(200, json=False),
+], ids=["html", "server-error", "still-in-draft", "false"])
 async def test_edit_stops_when_delete_is_not_confirmed(moodle, monkeypatch, reply):
     real_call = Moodle.__call__
 
@@ -140,16 +142,19 @@ async def test_edit_stops_when_delete_is_not_confirmed(moodle, monkeypatch, repl
 @pytest.mark.parametrize("listing", [
     {"list": [], "error": "failed"},
     {"list": [], "exception": "failure"},
+    {"list": [], "filecount": 1},
+    {"list": [], "filecount": 0, "tree": {"children": [{"filepath": "/folder/"}]}},
+    {"list": [], "filecount": 0, "itemid": 556},
     {"list": [{}]},
-    {"list": [{"filename": "old.docx", "filepath": "/"}, {}]},
+    {"list": [{"filename": "old.docx", "filepath": "/", "type": "file"}, {}]},
     {"list": [{"filename": ".", "filepath": "/"}]},
     {"list": [{"filename": "folder", "filepath": "/", "type": "folder"}]},
-], ids=["error", "exception", "missing-file", "mixed-invalid", "ambiguous-folder", "folder"])
+], ids=["error", "exception", "missing-counted-file", "hidden-folder", "wrong-itemid", "missing-file", "mixed-invalid", "ambiguous-folder", "folder"])
 async def test_edit_stops_when_initial_draft_listing_is_invalid(moodle, monkeypatch, listing):
     real_call = Moodle.__call__
 
     def call(self, request):
-        if "draftfiles_ajax.php?action=dir" in str(request.url):
+        if "draftfiles_ajax.php?action=list" in str(request.url):
             self.calls.append((request.method, str(request.url), request.content))
             return httpx.Response(200, json=listing)
         return real_call(self, request)
@@ -164,14 +169,15 @@ async def test_edit_stops_when_initial_draft_listing_is_invalid(moodle, monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [{"list": [], "error": "failed"},
-                                     {"list": [], "exception": "failure"}])
+                                     {"list": [], "exception": "failure"},
+                                     {"list": [], "filecount": 1}])
 async def test_edit_stops_when_final_draft_listing_reports_error(moodle, monkeypatch, failure):
     real_call = Moodle.__call__
     calls = 0
 
     def call(self, request):
         nonlocal calls
-        if "draftfiles_ajax.php?action=dir" in str(request.url):
+        if "draftfiles_ajax.php?action=list" in str(request.url):
             calls += 1
             if calls == 2:
                 self.calls.append((request.method, str(request.url), request.content))
@@ -186,18 +192,11 @@ async def test_edit_stops_when_final_draft_listing_reports_error(moodle, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_edit_accepts_boolean_confirmation_after_verified_removal(moodle, monkeypatch):
-    real_call = Moodle.__call__
-
-    def call(self, request):
-        response = real_call(self, request)
-        if "draftfiles_ajax.php?action=delete" in str(request.url):
-            return httpx.Response(200, json=True)
-        return response
-
-    monkeypatch.setattr(Moodle, "__call__", call)
+async def test_edit_replaces_zip_using_moodle_list_format(moodle):
+    moodle.draft = ["old.zip"]
     await sdo_submit.submit_file(COOKIE, 4242, files=[("new.pdf", b"%PDF-new")], replace=True)
     assert moodle.draft == ["new.pdf"]
+    assert sum("action=list" in url for _, url, _ in moodle.calls) == 2
 
 
 @pytest.mark.asyncio

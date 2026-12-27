@@ -14,7 +14,7 @@
    экран «Файл уйдёт преподавателю от твоего имени»).
 
 «Редактировать ответ» (владелец 09.10, 3.3) — тот же путь, но перед загрузкой
-черновая область очищается от прежних файлов (draftfiles_ajax.php dir/delete):
+черновая область очищается от прежних файлов (draftfiles_ajax.php list/delete):
 новые файлы заменяют старые. «Удалить ответ» — action=removesubmissionconfirm
 и POST формы подтверждения (action=removesubmission, sesskey), как кнопка
 «Продолжить» в браузере.
@@ -382,7 +382,7 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
     """Убрать из черновой области ответа прежние файлы: Moodle кладёт туда уже
     сданные файлы, и без этого новые добавились бы к старым."""
     base = {"sesskey": page["sesskey"], "client_id": page["client_id"], "itemid": page["itemid"]}
-    resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=dir",
+    resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=list",
                              data=dict(base, filepath="/"))
     try:
         listing = resp.json()
@@ -391,11 +391,18 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
     if (not resp.is_success or not isinstance(listing, dict) or listing.get("error")
             or listing.get("exception") or not isinstance(listing.get("list"), list)):
         raise SubmitError("СДО не показал прежние файлы ответа — замени их на сайте")
+    if ("itemid" in listing and str(listing["itemid"]) != page["itemid"]
+            or "tree" in listing and (not isinstance(listing["tree"], dict)
+                                      or listing["tree"].get("children", []) != [])):
+        raise SubmitError("СДО не показала все файлы ответа — замени их на сайте")
+    if ("filecount" in listing and
+            (type(listing["filecount"]) is not int or listing["filecount"] != len(listing["list"]))):
+        raise SubmitError("СДО не показала все файлы ответа — замени их на сайте")
     for f in listing["list"]:
         if (not isinstance(f, dict) or not isinstance(f.get("filename"), str)
                 or not f["filename"] or f["filename"] in (".", "..")
-                or "/" in f["filename"] or f.get("type", "file") != "file"
-                or not isinstance(f.get("filepath"), str) or not f["filepath"].startswith("/")):
+                or "/" in f["filename"] or f.get("type") not in ("file", "zip")
+                or f.get("filepath") != "/"):
             raise SubmitError("СДО не показал прежние файлы ответа — замени их на сайте")
     for f in listing["list"]:
         resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=delete", data=dict(
@@ -404,11 +411,11 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
             res = resp.json()
         except ValueError:
             res = None
-        if (not resp.is_success or (res is not True and not isinstance(res, dict))
-                or (isinstance(res, dict) and (res.get("error") or res.get("exception")))):
+        if (not resp.is_success or not isinstance(res, dict) or res.get("error")
+                or res.get("exception") or res.get("filepath") != f["filepath"]):
             raise SubmitError(f"не вышло убрать старый файл «{f.get('filename', '')}» — замени на сайте")
     if listing["list"]:
-        resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=dir",
+        resp = await client.post(f"{SDO_BASE_URL}/repository/draftfiles_ajax.php?action=list",
                                  data=dict(base, filepath="/"))
         try:
             remaining = resp.json()
@@ -416,7 +423,11 @@ async def _clear_draft(client: httpx.AsyncClient, page: dict):
             remaining = None
         if (not resp.is_success or not isinstance(remaining, dict) or remaining.get("error")
                 or remaining.get("exception") or not isinstance(remaining.get("list"), list)
-                or remaining["list"]):
+                or remaining["list"] or ("itemid" in remaining and str(remaining["itemid"]) != page["itemid"])
+                or ("tree" in remaining and (not isinstance(remaining["tree"], dict)
+                                              or remaining["tree"].get("children", []) != []))
+                or ("filecount" in remaining and
+                    (type(remaining["filecount"]) is not int or remaining["filecount"] != 0))):
             raise SubmitError("СДО не подтвердила удаление прежних файлов — проверь ответ на сайте")
 
 
