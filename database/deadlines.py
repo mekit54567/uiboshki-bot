@@ -405,12 +405,14 @@ async def due_deadline_reminders(now: str) -> list[dict]:
         return [dict(r) for r in rows]
 
 
-async def mark_deadline_reminder_sent(user_id: int, deadline_id: int, remind_at: str):
+async def mark_deadline_reminder_sent(user_id: int, deadline_id: int, remind_at: str) -> bool:
     async with connect() as db:
-        await db.execute("UPDATE deadline_reminders SET sent=1 WHERE user_id=? AND deadline_id=? AND remind_at=?",
-                         (user_id, deadline_id, remind_at))
+        cursor = await db.execute("UPDATE deadline_reminders SET sent=1 WHERE user_id=? AND deadline_id=? AND remind_at=? AND sent=0",
+                                  (user_id, deadline_id, remind_at))
+        claimed = cursor.rowcount == 1
         # старше месяца — не нужны
         await db.execute("DELETE FROM deadline_reminders WHERE sent=1 AND remind_at < datetime('now', '-30 days')")
         # дедлайна уже нет (удалили, /clearsem) — такие никогда не придут
         await db.execute("DELETE FROM deadline_reminders WHERE deadline_id NOT IN (SELECT id FROM deadlines)")
         await db.commit()
+        return claimed
