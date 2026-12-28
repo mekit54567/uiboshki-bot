@@ -80,7 +80,8 @@ async def test_sdo_respects_changes_since_first_read(db, monkeypatch, concurrent
 
     monkeypatch.setattr(schedule, "get_group_subjects", subjects)
     monkeypatch.setattr(db, "update_deadline_due", change_then_sync)
-    item = dict(external_id="sdo:73", subject="Практика", description="", due_date="2099-01-16", due_time="18:00")
+    item = {"external_id": "sdo:73", "subject": "Практика", "description": "",
+            "due_date": "2099-01-16", "due_time": "18:00"}
     result = await sdo.apply_items([item], allow_removal=False)
     assert (result["updated"], result["skipped"], result["moved"]) == (0, 1, {})
     if concurrent == "manual":

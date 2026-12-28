@@ -483,10 +483,13 @@ async def apply_items(items: list[dict], group_id: int | None = None, *, allow_r
         if existing:
             fresh = (item["subject"], item["due_date"], item["due_time"])
             if (existing["subject"], existing["due_date"], existing["due_time"]) != fresh:
-                await update_deadline_due(existing["id"], *fresh)
+                previous = await update_deadline_due(existing["id"], *fresh)
+                if previous is None:
+                    skipped += 1
+                    continue
                 updated += 1
-                if (existing["due_date"], existing["due_time"]) != fresh[1:]:
-                    moved[existing["id"]] = existing["due_date"]
+                if previous != fresh[1:]:
+                    moved[existing["id"]] = previous[0]
             else:
                 skipped += 1
             continue
