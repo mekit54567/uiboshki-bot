@@ -57,6 +57,44 @@ async def test_parallel_sdo_updates_use_current_due_date(db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("concurrent", ["manual", "delete", "same_sync"])
+async def test_sdo_respects_changes_since_first_read(db, monkeypatch, concurrent):
+    from kapibara.features.schedule import parser as schedule
+    from kapibara.features.sdo import parser as sdo
+
+    did = await db.add_deadline("Практика", "", "2099-01-15", "18:00", 0, external_id="sdo:73")
+    await db.add_deadline_reminder(7, did, "2099-01-15 17:00")
+    original = db.update_deadline_due
+
+    async def subjects(**kwargs):
+        return []
+
+    async def change_then_sync(*args):
+        if concurrent == "manual":
+            await db.edit_deadline(did, "Ручной срок", "", "2099-01-15", "19:00")
+        elif concurrent == "delete":
+            await db.delete_deadline(did)
+        else:
+            await original(*args)
+        return await original(*args)
+
+    monkeypatch.setattr(schedule, "get_group_subjects", subjects)
+    monkeypatch.setattr(db, "update_deadline_due", change_then_sync)
+    item = dict(external_id="sdo:73", subject="Практика", description="", due_date="2099-01-16", due_time="18:00")
+    result = await sdo.apply_items([item], allow_removal=False)
+    assert (result["updated"], result["skipped"], result["moved"]) == (0, 1, {})
+    if concurrent == "manual":
+        saved = await db.get_deadline(did)
+        assert (saved["subject"], saved["due_time"]) == ("Ручной срок", "19:00")
+        assert await db.get_user_deadline_reminders(7) == {did: ["2099-01-15 17:00"]}
+    elif concurrent == "delete":
+        assert await db.get_deadline(did) is None
+        assert await db.get_user_deadline_reminders(7) == {}
+    else:
+        assert await db.get_user_deadline_reminders(7) == {did: ["2099-01-16 17:00"]}
+
+
+@pytest.mark.asyncio
 async def test_failed_move_preserves_deadline_and_all_rows(db):
     did = await db.add_deadline("Практика", "", "2099-01-15", "18:00", 0)
     times = ["2099-01-15 15:00", "2099-01-15 17:00"]
