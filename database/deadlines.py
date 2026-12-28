@@ -127,9 +127,10 @@ def _visible_sql() -> str:
             f"AND m0.user_id = ? AND m0.hidden = 1))")
 
 
-async def _visible_params(viewer_id: int) -> tuple:
+async def _visible_params(viewer_id: int, db: aiosqlite.Connection | None = None) -> tuple:
     from database.groups import viewer_group
-    return (viewer_id, *_shared_in()[1], await viewer_group(viewer_id), viewer_id)
+    group = await viewer_group(viewer_id) if db is None else await viewer_group(viewer_id, connection=db)
+    return (viewer_id, *_shared_in()[1], group, viewer_id)
 
 
 def _shared_in() -> tuple[str, tuple]:
@@ -432,14 +433,46 @@ async def due_deadline_reminders(now: str) -> list[dict]:
         return [dict(r) for r in rows]
 
 
+async def _mark_reminder(db: aiosqlite.Connection, user_id: int, deadline_id: int, remind_at: str) -> bool:
+    cursor = await db.execute(
+        "UPDATE deadline_reminders SET sent=1 WHERE user_id=? AND deadline_id=? AND remind_at=? AND sent=0",
+        (user_id, deadline_id, remind_at),
+    )
+    if cursor.rowcount != 1:
+        return False
+    # Старше месяца или без самого дедлайна напоминания больше не нужны.
+    await db.execute("DELETE FROM deadline_reminders WHERE sent=1 AND remind_at < datetime('now', '-30 days')")
+    await db.execute("DELETE FROM deadline_reminders WHERE deadline_id NOT IN (SELECT id FROM deadlines)")
+    return True
+
+
 async def mark_deadline_reminder_sent(user_id: int, deadline_id: int, remind_at: str) -> bool:
     async with connect() as db:
-        cursor = await db.execute("UPDATE deadline_reminders SET sent=1 WHERE user_id=? AND deadline_id=? AND remind_at=? AND sent=0",
-                                  (user_id, deadline_id, remind_at))
-        claimed = cursor.rowcount == 1
-        # старше месяца — не нужны
-        await db.execute("DELETE FROM deadline_reminders WHERE sent=1 AND remind_at < datetime('now', '-30 days')")
-        # дедлайна уже нет (удалили, /clearsem) — такие никогда не придут
-        await db.execute("DELETE FROM deadline_reminders WHERE deadline_id NOT IN (SELECT id FROM deadlines)")
+        claimed = await _mark_reminder(db, user_id, deadline_id, remind_at)
         await db.commit()
         return claimed
+
+
+async def _reminder_details(db: aiosqlite.Connection, uid: int, did: int) -> dict | None:
+    # Те же правила видимости и личных полей, что на экране дедлайнов.
+    fields = ", ".join(f"COALESCE(m.{name}, d.{name}) AS {name}" for name in _MINE_FIELDS)
+    row = await (await db.execute(f"""
+        SELECT {fields} FROM deadlines d
+        LEFT JOIN deadline_mine m ON m.deadline_id=d.id AND m.user_id=?
+        WHERE d.id=? AND {_visible_sql()}
+          AND NOT EXISTS (SELECT 1 FROM deadline_done WHERE deadline_id=d.id AND user_id=?)
+    """, (uid, did, *await _visible_params(uid, db), uid))).fetchone()
+    return dict(row) if row else None
+
+
+async def claim_deadline_reminder(user_id: int, deadline_id: int, remind_at: str) -> dict | None:
+    """Выдать одному обработчику только актуальное и ещё видимое задание."""
+    async with connect() as db:
+        db.row_factory = aiosqlite.Row
+        # UPDATE удерживает запись до commit. При ошибке чтения соединение
+        # закроется без фиксации, при отмене или переносе ключ уже не подойдёт.
+        if not await _mark_reminder(db, user_id, deadline_id, remind_at):
+            return None
+        current = await _reminder_details(db, user_id, deadline_id)
+        await db.commit()
+        return current

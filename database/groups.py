@@ -33,10 +33,14 @@ async def get_group(group_id: int) -> dict | None:
         return dict(row) if row else None
 
 
+async def _read_user_group(db: aiosqlite.Connection, user_id: int) -> int | None:
+    row = await (await db.execute("SELECT group_id FROM users WHERE user_id = ?", (user_id,))).fetchone()
+    return row[0] if row else None
+
+
 async def get_user_group(user_id: int) -> int | None:
     async with connect() as db:
-        row = await (await db.execute("SELECT group_id FROM users WHERE user_id = ?", (user_id,))).fetchone()
-        return row[0] if row else None
+        return await _read_user_group(db, user_id)
 
 
 async def set_user_group(user_id: int, group_id: int, *, respect_sdo: bool = False) -> bool:
@@ -101,14 +105,16 @@ def file_scope_sql(alias: str = "f") -> str:
             f"(SELECT 1 FROM file_groups fg WHERE fg.file_id = {alias}.id AND fg.group_id = ?))")
 
 
-async def viewer_group(user_id: int | None) -> int:
+async def viewer_group(user_id: int | None, *, connection: aiosqlite.Connection | None = None) -> int:
     """Группа, чьи общие данные видит человек. Не выбрал (только что пришёл —
     приложение и бот тут же спрашивают группу) — своя, как было до этапа 1.
     С 19.11 своя группа открыта всем, кто её выбрал: проверку по чату группы
     в Telegram (members.py, 09.10) Никита убрал."""
     if not home():
         return 0
-    gid = await get_user_group(user_id) if user_id else None
+    if not user_id:
+        return home()
+    gid = await _read_user_group(connection, user_id) if connection is not None else await get_user_group(user_id)
     if gid and gid != home():
         return gid
     return home()

@@ -64,6 +64,7 @@ from database.deadlines import (
     get_user_deadline_reminders,
     due_deadline_reminders,
     mark_deadline_reminder_sent,
+    claim_deadline_reminder,
 )
 from database.files import (
     add_file,
@@ -216,6 +217,7 @@ __all__ = ["DATABASE_PATH",
     "get_user_deadline_reminders",
     "due_deadline_reminders",
     "mark_deadline_reminder_sent",
+    "claim_deadline_reminder",
     "add_file",
     "get_file_sources",
     "get_file_by_id",

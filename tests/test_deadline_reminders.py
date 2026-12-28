@@ -221,22 +221,23 @@ async def test_reminder_retries_after_visibility_read_fails(db, monkeypatch):
     did = await db.add_deadline("Личный срок", "", "2026-10-05", "18:00", 7, personal=True)
     at = "2026-10-04 18:00"
     await db.add_deadline_reminder(7, did, at)
-    original = db.get_active_deadlines
+    from database import deadlines
+    original = deadlines._reminder_details
     attempts = 0
     delivered = []
 
-    async def read(uid):
+    async def read(conn, uid, did):
         nonlocal attempts
         attempts += 1
         if attempts == 1:
             raise RuntimeError("временный сбой чтения")
-        rows = await original(uid)
-        return [{**row, "user_id": 999} for row in rows]
+        row = await original(conn, uid, did)
+        return {**row, "user_id": 999}
 
     async def deliver(_bot, uid, text, **_kwargs):
         delivered.append((uid, text))
 
-    monkeypatch.setattr(db, "get_active_deadlines", read)
+    monkeypatch.setattr(deadlines, "_reminder_details", read)
     monkeypatch.setattr(delivery, "deliver", deliver)
     now = datetime(2026, 10, 4, 18, 0, tzinfo=TZ)
     with pytest.raises(RuntimeError, match="сбой чтения"):
