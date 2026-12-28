@@ -58,33 +58,28 @@ def label(at: str, now: datetime | None = None) -> str:
 
 
 async def send_due(bot, now: datetime | None = None):
-    from database import due_deadline_reminders, get_active_deadlines, mark_deadline_reminder_sent
+    from database import claim_deadline_reminder, due_deadline_reminders
     from kapibara.features.deadlines.labels import due_label
     from kapibara.core.telegram import app_button
     from kapibara.core.utils import esc
     now = now or datetime.now(TZ)
-    for r in await due_deadline_reminders(now.strftime(FMT)):
-        # Группа, скрытие и сдача могли измениться после постановки напоминания.
-        # Ошибка чтения оставляет запись ожидающей следующего прохода.
-        current = next((d for d in await get_active_deadlines(r["user_id"])
-                        if d["id"] == r["deadline_id"]), None)
-        if not await mark_deadline_reminder_sent(r["user_id"], r["deadline_id"], r["remind_at"]):
+    for item in await due_deadline_reminders(now.strftime(FMT)):
+        uid = item["user_id"]
+        r = await claim_deadline_reminder(uid, item["deadline_id"], item["remind_at"])
+        if r is None:
             continue
-        if current is None:
-            continue
-        r = {**r, **{key: current[key] for key in ("subject", "description", "due_date", "due_time")
-                     if key in current}}
+        # До обращения к службе доставки транзакция уже завершена.
         due = datetime.strptime(r["due_date"], "%Y-%m-%d").date()
         desc = (r.get("description") or "").strip()
         text = (f"⏰ <b>Напоминание: {esc(r['subject'])}</b>\n{due_label(due, now.date(), r.get('due_time'))}"
                 + (f"\n📝 {esc(desc[:300])}" if desc and not desc.startswith("http") else ""))
         from kapibara.features.notifications.push_text import split_subject, when
         name, course = split_subject(r["subject"])
-        with aside(logger, f"напоминание о дедлайне не дошло до {r['user_id']}", level=logging.INFO):  # обычно — бот заблокирован
+        with aside(logger, f"напоминание о дедлайне не дошло до {uid}", level=logging.INFO):  # обычно — бот заблокирован
             # через слой доставки: раньше — только Telegram, и в приложении
             # (вход через VK/Яндекс) своё напоминание не приходило совсем
             from kapibara.features.notifications import delivery
-            await delivery.deliver(bot, r["user_id"], text, kind="deadlines", tab="deadlines",
+            await delivery.deliver(bot, uid, text, kind="deadlines", tab="deadlines",
                                    title=f"Напоминание: {name}",
                                    body=" · ".join(x for x in (course, "срок " + when(r["due_date"], r.get("due_time"), now.date())) if x),
                                    reply_markup=app_button("📋 Открыть дедлайны", "deadlines"),
