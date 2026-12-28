@@ -372,12 +372,19 @@ async def auth_identities(user: dict = CurrentUser):
 @router.delete("/api/auth/identities/{provider}")
 async def auth_unlink(provider: str, user: dict = CurrentUser):
     """Отвязать. Аккаунт без Telegram не может отвязать последний вход."""
-    from database.identities import is_local, list_for, unlink
-    if is_local(user["id"]) and len(await list_for(user["id"])) <= 1:
-        raise HTTPException(400, "Это твой единственный вход — сначала привяжи другой")
-    if not await unlink(user["id"], provider):
+    from database.identities import LastLoginError, unlink
+    from kapibara.features.identity import apple as apple_signin
+    from kapibara.features.identity import oauth
+
+    available = set(oauth.available())
+    if apple_signin.enabled():
+        available.add("apple")
+    try:
+        removed = await unlink(user["id"], provider, available=available)
+    except LastLoginError as exc:
+        raise HTTPException(400, "Это твой единственный доступный вход. Сначала привяжи другой.") from exc
+    if not removed:
         raise HTTPException(404, "Не привязан")
     if provider == "apple":
-        from kapibara.features.identity import apple as apple_signin
         await apple_signin.revoke_for(user["id"])      # Apple требует отзывать вход
     return {"ok": True}

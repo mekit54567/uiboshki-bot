@@ -167,3 +167,114 @@ async def test_app_gets_one_time_code_not_token(db, client, keys):  # noqa: F811
     state, _ = _start(client, client_kind="app")
     assert client.post("/api/auth/exchange", json={"code": state, "verifier": verifier}).status_code == 400
     assert client.post("/api/auth/vk/start", json={"client": "app", "challenge": "коротко"}).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_last_provider_with_two_profiles_stays_linked(db, client, keys):  # noqa: F811
+    from database import identities
+
+    # Оба успешных входа у одного провайдера привязаны к одному аккаунту.
+    state, _ = _start(client)
+    login = client.get(f"/api/auth/vk/callback?code=good&state={state}", follow_redirects=False)
+    headers = {"Authorization": f"Bearer {_token(login.headers['location'])}"}
+    uid = client.get("/api/me", headers=headers).json()["id"]
+    keys.update(subject="vk-second")
+    state, _ = _start(client, headers=headers)
+    page = client.get(f"/api/auth/vk/callback?code=good&state={state}")
+    confirm = page.text.split("name='state' value='", 1)[1].split("'", 1)[0]
+    assert client.post("/api/auth/vk/confirm", content=f"state={confirm}").status_code == 200
+    assert len(await identities.list_for(uid)) == 2
+
+    assert client.delete("/api/auth/identities/vk", headers=headers).status_code == 400
+    for subject in ("vk-1", "vk-second"):
+        keys.update(subject=subject)
+        state, _ = _start(client)
+        login = client.get(f"/api/auth/vk/callback?code=good&state={state}", follow_redirects=False)
+        again = {"Authorization": f"Bearer {_token(login.headers['location'])}"}
+        assert client.get("/api/me", headers=again).json()["id"] == uid
+
+
+@pytest.mark.asyncio
+async def test_concurrent_unlinks_leave_one_login(db, keys, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from database import identities
+    from webapp.routes.auth import auth_unlink
+
+    uid = await identities.new_local_user("Тест")
+    for provider in ("vk", "yandex"):
+        await identities.link(provider, "example", uid)
+    barrier = asyncio.Barrier(2)
+    original = identities.unlink
+
+    async def together(*args, **kwargs):
+        await asyncio.wait_for(barrier.wait(), timeout=5)
+        return await original(*args, **kwargs)
+
+    async def remove(provider):
+        try:
+            assert await auth_unlink(provider, {"id": uid}) == {"ok": True}
+            return 200
+        except HTTPException as error:
+            return error.status_code
+
+    monkeypatch.setattr(identities, "unlink", together)
+    statuses = await asyncio.gather(remove("vk"), remove("yandex"))
+    assert sorted(statuses) == [200, 400]
+    assert len(await identities.list_for(uid)) == 1
+
+
+@pytest.mark.asyncio
+async def test_only_available_login_cannot_be_removed(db, keys, monkeypatch):
+    from fastapi import HTTPException
+    from database import identities
+    from webapp.routes.auth import auth_unlink
+
+    uid = await identities.new_local_user("Тест")
+    await identities.link("vk", "example", uid)
+    await identities.link("yandex", "example", uid)
+    monkeypatch.setattr(oauth, "available", lambda: ["vk"])
+    with pytest.raises(HTTPException) as problem:
+        await auth_unlink("vk", {"id": uid})
+    assert problem.value.status_code == 400
+    assert await identities.find_user("vk", "example") == uid
+    assert await auth_unlink("yandex", {"id": uid}) == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_other_provider_stays_usable_after_removing_two_profiles(db, client, keys):  # noqa: F811
+    from database import identities
+    from database.sessions import create_session
+
+    uid = await identities.new_local_user("Тест")
+    for subject in ("first", "second"):
+        await identities.link("vk", subject, uid)
+    await identities.link("yandex", "only", uid)
+    h = {"Authorization": f"Bearer {await create_session(uid, 'Пример')}"}
+    assert client.delete("/api/auth/identities/vk", headers=h).status_code == 200
+    assert [row["provider"] for row in await identities.list_for(uid)] == ["yandex"]
+    assert client.delete("/api/auth/identities/vk", headers=h).status_code == 404
+    keys.update(subject="only")
+    state, _ = _start(client, provider="yandex")
+    browser = client.get(f"/api/auth/yandex/callback?code=good&state={state}", follow_redirects=False)
+    again = {"Authorization": f"Bearer {_token(browser.headers['location'])}"}
+    assert client.get("/api/me", headers=again).json()["id"] == uid
+
+
+@pytest.mark.asyncio
+async def test_apple_is_an_alternative_only_while_configured(db, keys, monkeypatch):
+    from fastapi import HTTPException
+    from database import identities
+    from kapibara.features.identity import apple
+    from webapp.routes.auth import auth_unlink
+
+    uid = await identities.new_local_user("Тест")
+    await identities.link("vk", "test", uid)
+    await identities.link("apple", "test", uid)
+    monkeypatch.setattr(apple, "enabled", lambda: False)
+    with pytest.raises(HTTPException) as problem:
+        await auth_unlink("vk", {"id": uid})
+    assert problem.value.status_code == 400
+    monkeypatch.setattr(apple, "enabled", lambda: True)
+    assert await auth_unlink("vk", {"id": uid}) == {"ok": True}
+    assert await identities.find_user("apple", "test") == uid
