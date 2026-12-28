@@ -197,8 +197,11 @@ async def revoke_session(user_id: int, session_id: int | None = None, token: str
 # Подписка на пуш живёт, пока жива её сессия (NULL — Mini App в Telegram или
 # подписка старше колонки session_id). Отправка проверяет это ещё раз: сессия
 # могла истечь сама.
-LIVE_SESSION_SQL = ("(session_id IS NULL OR session_id IN "
-                    "(SELECT id FROM sessions WHERE revoked = 0 AND expires_at >= ?))")
+_LIVE_IDS = "SELECT id FROM sessions WHERE user_id = ? AND revoked = 0 AND expires_at >= ?"
+LIVE_SESSION_SQL = f"(session_id IS NULL OR session_id IN ({_LIVE_IDS}))"
+# Регистрируем устройство тем же SQL-запросом, которым перепроверяем вход.
+# Иначе старый запрос после выхода способен занять адрес уже другой подписки.
+PUSH_REGISTRATION_SQL = f"(? IS NULL OR ? IN ({_LIVE_IDS}))"
 
 
 def live_now() -> str:

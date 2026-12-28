@@ -108,3 +108,27 @@ async def test_legacy_registration_can_still_be_pruned(db, monkeypatch, channel)
 
     assert await push(channel, monkeypatch, gone) == 0
     assert await active(channel, 7) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["app", "web"])
+async def test_stale_session_is_rejected_by_subscribe_api(db, channel):
+    import base64
+
+    from fastapi import HTTPException, Request
+    from webapp.routes import push as api
+
+    sid = await login(7)
+    user = {"id": 7, "session_id": sid}
+    request = Request({"type": "http", "headers": []})
+    await sessions.revoke_session(7, session_id=sid)
+    with pytest.raises(HTTPException) as problem:
+        if channel == "app":
+            body = api.AppPushSub(platform="fcm", token="synthetic-push-device", key=base64.b64encode(b"a" * 32).decode())
+            await api.app_push_subscribe(body, request, user)
+        else:
+            body = api.PushSub(endpoint="https://fcm.googleapis.com/fcm/send/fixture",
+                               keys=api.PushKeys(p256dh="fixture", auth="fixture"))
+            await api.push_subscribe(body, request, user)
+    assert problem.value.status_code == 401
+    assert await active(channel, 7) == []
