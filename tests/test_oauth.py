@@ -239,3 +239,42 @@ async def test_only_available_login_cannot_be_removed(db, keys, monkeypatch):
     assert problem.value.status_code == 400
     assert await identities.find_user("vk", "example") == uid
     assert await auth_unlink("yandex", {"id": uid}) == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_other_provider_stays_usable_after_removing_two_profiles(db, client, keys):  # noqa: F811
+    from database import identities
+    from database.sessions import create_session
+
+    uid = await identities.new_local_user("Тест")
+    for subject in ("first", "second"):
+        await identities.link("vk", subject, uid)
+    await identities.link("yandex", "only", uid)
+    h = {"Authorization": f"Bearer {await create_session(uid, 'Пример')}"}
+    assert client.delete("/api/auth/identities/vk", headers=h).status_code == 200
+    assert [row["provider"] for row in await identities.list_for(uid)] == ["yandex"]
+    assert client.delete("/api/auth/identities/vk", headers=h).status_code == 404
+    keys.update(subject="only")
+    state, _ = _start(client, provider="yandex")
+    browser = client.get(f"/api/auth/yandex/callback?code=good&state={state}", follow_redirects=False)
+    again = {"Authorization": f"Bearer {_token(browser.headers['location'])}"}
+    assert client.get("/api/me", headers=again).json()["id"] == uid
+
+
+@pytest.mark.asyncio
+async def test_apple_is_an_alternative_only_while_configured(db, keys, monkeypatch):
+    from fastapi import HTTPException
+    from database import identities
+    from kapibara.features.identity import apple
+    from webapp.routes.auth import auth_unlink
+
+    uid = await identities.new_local_user("Тест")
+    await identities.link("vk", "test", uid)
+    await identities.link("apple", "test", uid)
+    monkeypatch.setattr(apple, "enabled", lambda: False)
+    with pytest.raises(HTTPException) as problem:
+        await auth_unlink("vk", {"id": uid})
+    assert problem.value.status_code == 400
+    monkeypatch.setattr(apple, "enabled", lambda: True)
+    assert await auth_unlink("vk", {"id": uid}) == {"ok": True}
+    assert await identities.find_user("apple", "test") == uid

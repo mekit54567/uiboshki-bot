@@ -75,8 +75,24 @@ async def list_for(user_id: int) -> list[dict]:
         return [dict(r) for r in rows]
 
 
-async def unlink(user_id: int, provider: str) -> bool:
+class LastLoginError(ValueError):
+    """У пользователя без Telegram не останется доступного способа входа."""
+
+
+async def unlink(user_id: int, provider: str, *, available: set[str]) -> bool:
     async with connect() as db:
+        if is_local(user_id):
+            # Отвязка снимает все профили одного сервиса. Смотрим именно
+            # оставшиеся способы входа, не позволяя двум отвязкам обогнать друг друга.
+            await db.execute("BEGIN IMMEDIATE")
+            rows = await (await db.execute(
+                "SELECT DISTINCT provider FROM identities WHERE user_id = ?", (user_id,)
+            )).fetchall()
+            linked = {row[0] for row in rows}
+            if provider not in linked:
+                return False
+            if not (linked - {provider}) & available:
+                raise LastLoginError
         cur = await db.execute("DELETE FROM identities WHERE user_id = ? AND provider = ?", (user_id, provider))
         await db.commit()
         return cur.rowcount > 0
