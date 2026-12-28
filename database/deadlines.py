@@ -34,34 +34,61 @@ async def edit_deadline(did: int, subject: str, description: str, due_date: str,
         await db.commit()
 
 
-async def update_deadline_due(did: int, subject: str, due_date: str, due_time: str | None):
-    """Новый срок или название (синк СДО). Свои напоминания, которые ещё не
-    пришли, едут вместе со сроком: «за день» до старого срока после переноса
-    пришло бы мимо."""
+async def update_deadline_due(did: int, subject: str, due_date: str, due_time: str | None) -> tuple[str, str | None] | None:
+    """Вернуть прежний срок, если синхронизация действительно изменила запись."""
     from datetime import datetime
     fmt = "%Y-%m-%d %H:%M"
     async with connect() as db:
-        old = await (await db.execute("SELECT due_date, due_time FROM deadlines WHERE id=?", (did,))).fetchone()
+        # Второй синк должен читать срок уже после первого переноса. Ручная
+        # правка между чтением календаря и этой транзакцией имеет приоритет.
+        await db.execute("BEGIN IMMEDIATE")
+        old = await (await db.execute(
+            "SELECT due_date, due_time, subject FROM deadlines WHERE id=? AND COALESCE(manual_edit, 0)=0",
+            (did,),
+        )).fetchone()
+        if not old or old == (due_date, due_time, subject):
+            return None
         await db.execute(
             "UPDATE deadlines SET subject=?, due_date=?, due_time=? WHERE id=?",
             (subject, due_date, due_time, did)
         )
         try:
             shift = (datetime.strptime(f"{due_date} {(due_time or '23:59')[:5]}", fmt)
-                     - datetime.strptime(f"{old[0]} {(old[1] or '23:59')[:5]}", fmt)) if old else None
+                     - datetime.strptime(f"{old[0]} {(old[1] or '23:59')[:5]}", fmt))
         except (TypeError, ValueError):
             shift = None
         if shift:
-            rows = await (await db.execute(
-                "SELECT user_id, remind_at FROM deadline_reminders WHERE deadline_id=? AND sent=0", (did,))).fetchall()
+            # У человека со своей датой срок на экране не менялся.
+            rows = await (await db.execute("""
+                SELECT r.user_id, r.remind_at FROM deadline_reminders r
+                WHERE r.deadline_id=? AND r.sent=0 AND NOT EXISTS (
+                    SELECT 1 FROM deadline_mine m
+                    WHERE m.deadline_id=r.deadline_id AND m.user_id=r.user_id
+                      AND (m.hidden=1 OR m.due_date IS NOT NULL OR m.due_time IS NOT NULL)
+                )
+            """, (did,))).fetchall()
+            moves = []
             for uid, at in rows:
                 try:
                     new_at = (datetime.strptime(at, fmt) + shift).strftime(fmt)
-                except ValueError:
+                except (ValueError, OverflowError):
                     continue
-                await db.execute("UPDATE OR IGNORE deadline_reminders SET remind_at=? "
-                                 "WHERE user_id=? AND deadline_id=? AND remind_at=?", (new_at, uid, did, at))
+                moves.append((uid, at, new_at))
+            if moves:
+                # Новое время может совпадать со старым временем соседнего
+                # напоминания. Освобождаем все переносимые ключи сразу, затем
+                # сохраняем новые. Уже отправленное время повторять нельзя.
+                await db.executemany(
+                    "DELETE FROM deadline_reminders WHERE user_id=? AND deadline_id=? AND remind_at=? AND sent=0",
+                    [(uid, did, at) for uid, at, _ in moves],
+                )
+                await db.executemany(
+                    "INSERT INTO deadline_reminders (user_id, deadline_id, remind_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT (user_id, deadline_id, remind_at) DO NOTHING",
+                    [(uid, did, new_at) for uid, _, new_at in moves],
+                )
         await db.commit()
+        return old[0], old[1]
 
 
 async def is_deadline_skipped(external_id: str) -> bool:
