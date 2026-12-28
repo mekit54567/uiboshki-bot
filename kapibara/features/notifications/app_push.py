@@ -308,7 +308,11 @@ async def push_report(user_id: int, data: dict) -> list[dict]:
     from database.app_push import delete_app_push, get_app_pushes
     on = platforms()
     out = []
-    for row in await get_app_pushes(user_id):
+    for index, row in enumerate(await get_app_pushes(user_id)):
+        # За время ответа предыдущему устройству могли отозвать или
+        # переоформить оставшиеся подписки.
+        if index and row not in await get_app_pushes(user_id):
+            continue
         item = {"platform": row["platform"], "device": row.get("device") or ""}
         out.append(item)
         if not on.get(row["platform"]):
@@ -321,7 +325,7 @@ async def push_report(user_id: int, data: dict) -> list[dict]:
         with aside(logger, f"пуш приложения {user_id} ({row['platform']})", level=logging.INFO):
             res = await send(row, data)
         if res == GONE:
-            await delete_app_push(row["platform"], row["token"])
+            await delete_app_push(row["platform"], row["token"], user_id, only_id=row["id"])
         item["result"] = res
     return out
 

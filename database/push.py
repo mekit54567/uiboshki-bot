@@ -8,13 +8,18 @@ MAX_SUBS = 5
 
 
 async def save_push_sub(user_id: int, endpoint: str, p256dh: str, auth: str, device: str = "",
-                        session_id: int | None = None):
+                        session_id: int | None = None) -> bool:
+    from database.sessions import PUSH_REGISTRATION_SQL, live_now
     async with connect() as db:
-        await db.execute(
-            "INSERT INTO push_subs (endpoint, user_id, p256dh, auth, device, session_id) VALUES (?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, "
-            "auth = excluded.auth, device = excluded.device, session_id = excluded.session_id",
-            (endpoint, user_id, p256dh, auth, device[:120], session_id))
+        # Новая строка поднимается в начало списка устройств. Ответ от прежней
+        # подписки не должен снять новую регистрацию с тем же адресом.
+        cur = await db.execute(
+            "INSERT OR REPLACE INTO push_subs (endpoint, user_id, p256dh, auth, device, session_id) "
+            f"SELECT ?, ?, ?, ?, ?, ? WHERE {PUSH_REGISTRATION_SQL}",
+            (endpoint, user_id, p256dh, auth, device[:120], session_id,
+             session_id, session_id, user_id, live_now()))
+        if cur.rowcount != 1:
+            return False
         # не больше MAX_SUBS устройств на человека — старые вытесняются (ревью безопасности 09.10:
         # сотни подписок на «висящий» адрес задерживали рассылку всем)
         await db.execute(
@@ -22,6 +27,7 @@ async def save_push_sub(user_id: int, endpoint: str, p256dh: str, auth: str, dev
             "(SELECT endpoint FROM push_subs WHERE user_id = ? ORDER BY rowid DESC LIMIT ?)",
             (user_id, user_id, MAX_SUBS))
         await db.commit()
+        return True
 
 
 async def get_push_subs(user_id: int) -> list[dict]:
@@ -29,16 +35,20 @@ async def get_push_subs(user_id: int) -> list[dict]:
     from database.sessions import LIVE_SESSION_SQL, live_now
     async with connect() as db:
         db.row_factory = aiosqlite.Row
-        rows = await (await db.execute(f"SELECT * FROM push_subs WHERE user_id = ? AND {LIVE_SESSION_SQL}",
-                                       (user_id, live_now()))).fetchall()
+        rows = await (await db.execute(f"SELECT rowid AS registration, * FROM push_subs WHERE user_id = ? AND {LIVE_SESSION_SQL}",
+                                       (user_id, user_id, live_now()))).fetchall()
         return [dict(r) for r in rows]
 
 
-async def delete_push_sub(endpoint: str, user_id: int | None = None) -> int:
+async def delete_push_sub(endpoint: str, user_id: int | None = None, *, only_if: dict | None = None) -> int:
     sql = "DELETE FROM push_subs WHERE endpoint = ?"
     args: list[object] = [endpoint]
     if user_id is not None:
         sql, args = sql + " AND user_id = ?", args + [user_id]
+    if only_if is not None:
+        # SQLite может повторно использовать rowid удалённой строки.
+        sql += " AND rowid = ? AND session_id IS ? AND p256dh = ? AND auth = ?"
+        args += [only_if["registration"], only_if["session_id"], only_if["p256dh"], only_if["auth"]]
     async with connect() as db:
         cur = await db.execute(sql, args)
         await db.commit()

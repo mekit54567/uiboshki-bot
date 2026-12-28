@@ -60,16 +60,21 @@ async def push(user_id: int, kind: str, html: str, tab: str | None = None, title
     with aside(logger, f"пуш приложения {user_id}", level=logging.INFO):
         sent += await app_push.push_user(user_id, {**data, "tab": tab or ""})
     subs = await get_push_subs(user_id)
-    if sent and subs and kind not in ALWAYS_ALL and not await _tg_copy(user_id):
+    check_copy = bool(sent and subs and kind not in ALWAYS_ALL)
+    if check_copy and not await _tg_copy(user_id):
         subs = []                 # пуш дошёл до телефона, «дублировать» выключено — в PWA не копируем
-    for sub in subs:
+    for index, sub in enumerate(subs):
+        # Пока шёл запрос к другому браузеру или читались настройки,
+        # текущая подписка могла перейти к другому человеку.
+        if (index or check_copy) and sub not in await get_push_subs(user_id):
+            continue
         try:
             code = await webpush.send(sub, data)
         except (*NETWORK, ValueError, KeyError) as e:
             logger.info(f"пуш {user_id}: {type(e).__name__}: {e}")
             continue
         if code in (404, 410):
-            await delete_push_sub(sub["endpoint"])      # подписку удалили в браузере
+            await delete_push_sub(sub["endpoint"], user_id, only_if=sub)
         elif code < 300:
             sent += 1
         else:
