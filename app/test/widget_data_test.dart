@@ -1,14 +1,19 @@
 // Виджеты рабочего стола (второй круг дизайна, 12.10): снимок для виджета
 // из «Сегодня» и «Сдать», и что при выключенном новом дизайне он стирается.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uiboshki/api/api.dart';
 import 'package:uiboshki/api/models.dart';
 import 'package:uiboshki/main.dart';
 import 'package:uiboshki/screens/look_screen.dart';
 import 'package:uiboshki/screens/today.dart';
+import 'package:uiboshki/theme/app_theme.dart';
 import 'package:uiboshki/widget_data.dart';
 import 'package:uiboshki/widgets/common.dart' show now;
 
@@ -253,6 +258,113 @@ void main() {
     await HomeWidgets.fromDeadlines([dl]);
     expect((sink.saved.last['dl'] as Map)['t'], 'Лаба 3');
     expect((sink.saved.last['days'] as List), hasLength(2));
+  });
+
+  testWidgets('«Сдать» успел снять срок, пока экран «Сегодня» ждёт расписание', (t) async {
+    phone(t);
+    final sink = HomeWidgets.sink = FakeSink();
+    final day = Completer<http.Response>();
+    final due = iso(campusTime(now()).add(const Duration(days: 1)));
+    final api = Api(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/day')) return day.future;
+        if (req.url.path.endsWith('/today')) {
+          final body = {
+            'lessons': [],
+            'deadlines': {
+              'soon': [
+                {'id': 42, 'subject': 'Старый срок', 'due_date': due, 'due_time': '15:00'},
+              ],
+            },
+          };
+          return http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
+        }
+        return http.Response('{}', 200);
+      }),
+    )..token = 'test-token';
+    await t.pumpWidget(
+      AppStyle(
+        p: Palette.depth,
+        font: FontChoice.book,
+        child: MaterialApp(
+          home: Scaffold(body: TodayScreen(api: api)),
+        ),
+      ),
+    );
+    await settle(t);
+    expect(await Api.fromCache(() => api.get('/today')), isNotNull);
+    expect(sink.saved, isEmpty);
+    await HomeWidgets.fromDeadlines([]);
+    day.complete(http.Response('{"lessons":[]}', 200));
+    await settle(t);
+    expect(sink.saved.single['dl'], isNull);
+  });
+
+  // Пока «Сегодня» ждёт расписание на завтра, другая вкладка уже получила новые данные.
+  Future<FakeSink> slowTomorrow(Future<void> Function(Deadline old) refresh) async {
+    final sink = HomeWidgets.sink = FakeSink(widgets: 1);
+    final started = Completer<void>();
+    final answer = Completer<http.Response>();
+    final api = Api(
+      client: MockClient((req) {
+        expect(req.url.path, '/api/v1/day');
+        started.complete();
+        return answer.future;
+      }),
+    )..token = 'test-token';
+    final data = demoToday();
+    final date = iso(campusTime(now()).add(const Duration(days: 1)));
+    final old = Deadline(id: 1, subject: 'Прежний срок', dueDate: date, dueTime: '12:00');
+    final pending = HomeWidgets.fromToday(api, '2026-10-08', TodayData(data.lessons, data.tomorrowFirst, [old], ''));
+    try {
+      await started.future.timeout(const Duration(seconds: 3));
+      await refresh(old);
+    } finally {
+      answer.complete(http.Response('{"lessons":[]}', 200));
+      await pending;
+    }
+    return sink;
+  }
+
+  test('ответ на завтра дополняет пары, но не возвращает снятый срок', () async {
+    final sink = await slowTomorrow((_) => HomeWidgets.fromDeadlines([]));
+    final saved = sink.saved.single;
+    expect(saved['dl'], isNull);
+    final days = saved['days'] as List;
+    expect(days.first['l'], hasLength(5));
+    expect(days.last['part'], isFalse);
+    expect(days.last['l'], isEmpty);
+  });
+
+  test('ответ на завтра сохраняет замену срока из «Сдать»', () async {
+    final sink = await slowTomorrow(
+      (old) =>
+          HomeWidgets.fromDeadlines([Deadline(id: 2, subject: 'Новый срок', dueDate: old.dueDate, dueTime: '17:00')]),
+    );
+    expect(sink.saved.single['dl']['t'], 'Новый срок');
+  });
+
+  test('ответ на завтра предыдущего дня не затирает более свежие пары', () async {
+    final sink = await slowTomorrow(
+      (_) => HomeWidgets.fromToday(fakeApi(), '2026-10-09', TodayData(const [], null, const [], '')),
+    );
+    final saved = sink.saved.single;
+    expect(saved['days'][0]['d'], '2026-10-09');
+    expect(saved['dl'], isNull);
+  });
+
+  test('старый запрос экрана не заменяет свежие пары и не возвращает их после очистки', () async {
+    final sink = HomeWidgets.sink = FakeSink();
+    final older = HomeWidgets.beginToday();
+    final newer = HomeWidgets.beginToday();
+    final api = fakeApi();
+    await HomeWidgets.fromToday(api, '2026-10-09', demoToday(), started: newer);
+    await HomeWidgets.fromToday(api, '2026-10-08', demoToday(), started: older);
+    expect(sink.saved.single['days'][0]['d'], '2026-10-09');
+    final beforeClear = HomeWidgets.beginToday();
+    await HomeWidgets.clear();
+    await HomeWidgets.fromToday(api, '2026-10-10', demoToday(), started: beforeClear);
+    expect(sink.ops, ['save', 'clear']);
   });
 
   testWidgets('«Оформление»: внизу одна строка про виджеты', (t) async {
