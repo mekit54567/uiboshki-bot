@@ -100,13 +100,22 @@ const Api = {
   offline: false,
   sessionEpoch: 0,
   groupEpoch: 0,
+  // Вкладки делят localStorage. Событие storage может прийти уже после ответа.
+  get groupStamp() { return Prefs.get("uib_group_stamp", ""); },
+  _cacheKey(path, scope) {
+    // Поздняя запись по старому ключу не затрёт свежий ответ другой группы.
+    const prefix = scope.stamp ? "group:" + scope.stamp + ":" : "";
+    return "uib_cache:" + prefix + path;
+  },
   _scope(path) {
-    return { token: this.token, session: this.sessionEpoch, group: groupCachePath.test(path) ? this.groupEpoch : null };
+    const grouped = groupCachePath.test(path);
+    return { token: this.token, session: this.sessionEpoch, group: grouped ? this.groupEpoch : null,
+      stamp: grouped ? this.groupStamp : null };
   },
   sameScope(scope) {
     // В другой вкладке может смениться сам вход, а в этой — группа или поколение кэша.
     return scope.session === this.sessionEpoch && scope.token === this.token &&
-      (scope.group === null || scope.group === this.groupEpoch);
+      (scope.group === null || (scope.group === this.groupEpoch && scope.stamp === this.groupStamp));
   },
   _checkScope(scope) {
     if (!this.sameScope(scope)) throw new ApiError("Аккаунт или группа изменились. Обнови экран.", 409);
@@ -149,21 +158,22 @@ const Api = {
     try {
       const data = await this._req("GET", path);
       this._checkScope(scope);
-      try { localStorage.setItem("uib_cache:" + path, JSON.stringify(data)); } catch (e) {}
+      try { localStorage.setItem(this._cacheKey(path, scope), JSON.stringify(data)); } catch (e) {}
       this.offline = false;
       return data;
     } catch (e) {
       if (e.status) throw e;
       this._checkScope(scope); // при обрыве не отдаём прежнему экрану кэш нового входа
-      const c = this.cached(path);
+      const c = this.cached(path, scope);
       if (c !== undefined) { this.offline = true; if (onCached) onCached(); return c; }
       throw e;
     }
   },
   /** Последний запомненный ответ GET (undefined — нет): экран рисуется сразу. */
-  cached(path) {
+  cached(path, scope = this._scope(path)) {
     try {
-      const v = localStorage.getItem("uib_cache:" + path);
+      const v = localStorage.getItem(this._cacheKey(path, scope));
+      this._checkScope(scope);
       return v === null ? undefined : JSON.parse(v);
     } catch (e) { return undefined; }
   },
@@ -175,13 +185,19 @@ const Api = {
     if (data && ((path === "/me/group" && data.group) || (path === "/sdo/connect" && data.group_changed === true))) {
       this.groupEpoch++;
       this.offline = false;
+      const stamp = globalThis.crypto?.randomUUID?.() || Date.now() + "-" + Math.random();
+      const previous = this.groupStamp;
+      Prefs.set("uib_group_stamp", stamp);
       try {
         for (let i = localStorage.length - 1; i >= 0; i--) {
           const key = localStorage.key(i);
           const match = /^(?:flutter\.)?uib_cache:(.+)$/.exec(key || "");
-          if (match && groupCachePath.test(match[1])) localStorage.removeItem(key);
+          if (match && (groupCachePath.test(match[1]) ||
+            (previous && match[1].startsWith("group:" + previous + ":")))) localStorage.removeItem(key);
         }
       } catch (e) {}
+      // Когда хранилище было заполнено, первое сохранение могло не пройти.
+      if (this.groupStamp === previous) Prefs.set("uib_group_stamp", stamp);
     }
     return data;
   },
