@@ -103,4 +103,102 @@ void main() {
     });
     expect(cached, {'n': 2}); // свежий ответ уже в запасе
   });
+
+  const grades = '/sdo/grades';
+  http.Response ok(int n) => http.Response(jsonEncode({'updated': n, 'courses': []}), 200);
+
+  testWidgets('при позднем ответе запас зависит от более свежей успешной загрузки', (t) async {
+    for (final scenario in ['новее', 'ошибка', 'другой путь']) {
+      final old = Completer<http.Response>();
+      var n = 0;
+      final api = _api((_) async {
+        if (++n == 2) return old.future;
+        return n == 3 && scenario == 'ошибка' ? http.Response('{}', 503) : ok(n);
+      });
+      await api.get(grades);
+      await t.pump();
+      final pending = api.get(grades);
+      await t.pump(Api.timeout + const Duration(milliseconds: 1));
+      expect((await pending)['updated'], 1);
+      if (scenario == 'ошибка') {
+        await expectLater(api.get(grades), throwsA(isA<ApiError>()));
+      } else {
+        expect((await api.get(scenario == 'новее' ? grades : '/week'))['updated'], 3);
+      }
+      await t.pump();
+      old.complete(ok(2));
+      await t.pump();
+      final cached = await Api.fromCache(() => api.get(grades));
+      expect(cached['updated'], scenario == 'новее' ? 3 : 2, reason: scenario);
+      expect(n, 3);
+    }
+  });
+
+  testWidgets('повреждённый поздний JSON не стирает запас', (t) async {
+    final old = Completer<http.Response>();
+    var n = 0;
+    final api = _api((_) async => ++n == 1 ? ok(1) : old.future);
+    await api.get(grades);
+    await t.pump();
+    final pending = api.get(grades);
+    await t.pump(Api.timeout + const Duration(milliseconds: 1));
+    expect((await pending)['updated'], 1);
+    old.complete(http.Response('broken-json', 200));
+    await t.pump();
+    expect(await Api.fromCache(() => api.get(grades)), {'updated': 1, 'courses': []});
+  });
+
+  testWidgets('параллельные загрузки хранят ответ более нового запроса', (t) async {
+    final first = Completer<http.Response>();
+    var n = 0;
+    final api = _api((_) async => ++n == 1 ? first.future : ok(n));
+    final pending = api.get(grades);
+    await t.pump();
+    expect((await api.get(grades))['updated'], 2);
+    await t.pump();
+    first.complete(ok(1));
+    expect((await pending)['updated'], 1);
+    await t.pump();
+    expect(await Api.fromCache(() => api.get(grades)), {'updated': 2, 'courses': []});
+  });
+
+  testWidgets('опоздавший ответ не восстанавливает старую группу', (t) async {
+    final old = Completer<http.Response>();
+    var n = 0;
+    final api = _api((r) async {
+      if (r.method == 'POST') return http.Response('{"group":{"id":2}}', 200);
+      if (++n == 2) return old.future;
+      return ok(n);
+    });
+    await api.get(grades);
+    await t.pump();
+    final pending = api.get(grades);
+    await t.pump(Api.timeout + const Duration(milliseconds: 1));
+    expect((await pending)['updated'], 1);
+    await api.post('/me/group', {'id': 2});
+    old.complete(ok(2));
+    await t.pump();
+    expect(await Api.fromCache(() => api.get(grades)), isNull);
+  });
+
+  testWidgets('после закрытия окна ожидания старый запрос уже не участвует в обновлении', (t) async {
+    final old = Completer<http.Response>();
+    var n = 0;
+    final api = _api((_) async {
+      if (++n == 2) return old.future;
+      return ok(n);
+    });
+    await api.get(grades);
+    await t.pump();
+    final pending = api.get(grades);
+    await t.pump(Api.timeout + const Duration(milliseconds: 1));
+    expect((await pending)['updated'], 1);
+    await t.pump(Api.lateTimeout + const Duration(milliseconds: 1));
+    old.completeError(http.ClientException('cancelled'));
+    await t.pump();
+    expect(await Api.fromCache(() => api.get(grades)), {'updated': 1, 'courses': []});
+    await api.get(grades);
+    await t.pump();
+    expect(await Api.fromCache(() => api.get(grades)), {'updated': 3, 'courses': []});
+  });
 }
