@@ -159,8 +159,14 @@ class HomeWidgets {
       ? _ChannelSink()
       : null;
 
-  // Выход, смена группы или отключение виджетов отменяют незавершённое обновление.
+  // Общий порядок для двух вкладок. «Сдать» меняет только срок, а следующее
+  // расписание или очистка отменяют всю старую запись.
+  static int _order = 0;
   static int _generation = 0;
+  static int _lastDeadlines = 0;
+
+  /// Отметка до загрузки пар и дополнительных данных экрана «Сегодня».
+  static int beginToday() => ++_order;
 
   /// Последние пары и горящий срок: «Сдать» обновляет только срок.
   static List<Object?>? _days;
@@ -169,15 +175,18 @@ class HomeWidgets {
   static Future<bool> _enabled() async => design2FromPrefs(await SharedPreferences.getInstance());
 
   /// После загрузки «Сегодня» (день [date] — как его назвал сервер).
-  static Future<void> fromToday(Api api, String date, TodayData data) async {
+  static Future<void> fromToday(Api api, String date, TodayData data, {int? started}) async {
     final sink = HomeWidgets.sink;
     if (sink == null) return;
-    final generation = _generation;
+    final generation = started ?? beginToday();
+    if (generation <= _generation) return;
+    _generation = generation;
     try {
+      // Пока «Сегодня» ждал остальные запросы, «Сдать» мог снять срок совсем.
+      if (_lastDeadlines < generation) _deadline = hotDeadline(data.soon, now());
       final enabled = await _enabled();
       if (generation != _generation) return;
       if (!enabled) return await clear();
-      final at = now();
       List<Lesson>? tomorrow;
       // завтра целиком — лишний запрос, только если виджет правда стоит
       if (data.tomorrowFirst != null && await _installed(sink) > 0) {
@@ -190,13 +199,12 @@ class HomeWidgets {
         } catch (_) {}
       }
       if (generation != _generation) return;
-      _deadline = hotDeadline(data.soon, at);
-      final snap = widgetSnapshot(at: at, date: date, data: data, tomorrow: tomorrow, deadline: _deadline);
-      _days = snap['days'] as List<Object?>;
       // пока ждали сеть, сервер мог выключить новый дизайн
       final stillEnabled = await _enabled();
       if (generation != _generation) return;
       if (!stillEnabled) return await clear();
+      final snap = widgetSnapshot(at: now(), date: date, data: data, tomorrow: tomorrow, deadline: _deadline);
+      _days = snap['days'] as List<Object?>;
       await sink.save(jsonEncode(snap));
     } catch (_) {
       // виджет — не главное: ошибка канала экран не трогает
@@ -209,22 +217,22 @@ class HomeWidgets {
     if (sink == null) return;
     final generation = _generation;
     try {
+      _lastDeadlines = ++_order;
+      _deadline = hotDeadline(list, now());
       final enabled = await _enabled();
       if (generation != _generation) return;
       if (!enabled) return await clear();
-      final at = now();
-      _deadline = hotDeadline(list, at);
       final days = _days;
       if (days == null) return; // пар ещё не знаем — снимок запишет «Сегодня»
       await sink.save(
-        jsonEncode({'v': widgetSnapshotVersion, 'at': at.millisecondsSinceEpoch, 'days': days, 'dl': _deadline}),
+        jsonEncode({'v': widgetSnapshotVersion, 'at': now().millisecondsSinceEpoch, 'days': days, 'dl': _deadline}),
       );
     } catch (_) {}
   }
 
   /// Стереть снимок: новый дизайн выключен или вышел из аккаунта.
   static Future<void> clear() async {
-    _generation++;
+    _generation = ++_order;
     _days = null;
     _deadline = null;
     try {
