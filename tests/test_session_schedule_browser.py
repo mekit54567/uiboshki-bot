@@ -335,3 +335,72 @@ def test_account_cache_races(zone):
             assert result["groupCache"]
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize(("endpoint", "reply"), [
+    ("/me/group", {"group": {"name": "Б"}}),
+    ("/sdo/connect", {"group_changed": True}),
+])
+def test_group_changed_in_another_tab(endpoint, reply):
+    """Тот же вход, но уже другая группа, пока старая вкладка ждёт расписание."""
+    pw = pytest.importorskip("playwright.sync_api")
+    exe = os.environ.get("CHROMIUM") or shutil.which("chromium")
+    if not exe:
+        pytest.skip("нужен Chromium")
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=exe, args=["--mute-audio"])
+        try:
+            context = browser.new_context(service_workers="block")
+            context.route("**/*", lambda route: route.fulfill(body="<main></main>", content_type="text/html")
+                          if route.request.url == "https://schedule.test/" else route.abort())
+            first, second = context.new_page(), context.new_page()
+            for tab in (first, second):
+                tab.goto("https://schedule.test/")
+                tab.add_script_tag(path=STATIC / "app-html/js/core.js")
+            first.evaluate("""() => {
+                Api.token = "same";
+                Prefs.set("uib_cache:chats", "свой чат");
+                Prefs.set("uib_cache:/sdo/grades", "старая группа");
+            }""")
+            for phase in ("headers", "body", "offline"):
+                first.evaluate("""async phase => {
+                    let started;
+                    const ready = new Promise(resolve => { started = resolve; });
+                    const pause = () => new Promise((resolve, reject) => {
+                        window.finish = () => {
+                            if (phase === "offline") reject(new TypeError("offline"));
+                            const old = JSON.stringify({group:"А"});
+                            resolve(phase === "body" ? old : new Response(old));
+                        };
+                        started();
+                    });
+                    window.fetch = phase === "body" ? async () => ({status:200, text:pause}) : pause;
+                    window.pending = Api.get("/today").then(data => data.group, e => e.status);
+                    await ready;
+                }""", phase)
+                second.evaluate("""async ([endpoint, reply]) => {
+                    window.fetch = async () => new Response(JSON.stringify(reply));
+                    await Api.post(endpoint);
+                    window.fetch = async () => new Response(JSON.stringify({group:"Б"}));
+                    await Api.get("/today");
+                }""", [endpoint, reply])
+                result = first.evaluate("""async () => {
+                    window.finish();
+                    const status = await window.pending;
+                    window.fetch = async () => { throw new TypeError("offline"); };
+                    return [status, (await Api.get("/today")).group, Api.token,
+                            Prefs.get("uib_cache:chats"), Prefs.get("uib_cache:/sdo/grades")];
+                }""")
+                assert result == [409, "Б", "same", "свой чат", None], phase
+                assert second.evaluate("Api.cached('/today').group") == "Б"
+            second.evaluate("""async () => {
+                window.fetch = async () => new Response('{"group_changed":false}');
+                await Api.post("/sdo/connect");
+            }""")
+            first.reload()
+            first.add_script_tag(path=STATIC / "app-html/js/core.js")
+            assert first.evaluate("Api.cached('/today').group") == "Б"
+            first.evaluate("Api.token = null")
+            assert second.evaluate("Api.cached('/today') === undefined")
+        finally:
+            browser.close()
