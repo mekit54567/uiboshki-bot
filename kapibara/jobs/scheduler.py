@@ -20,6 +20,7 @@ from kapibara.core.utils import esc, today_msk, esc_attr
 from kapibara.core.errors import aside
 from kapibara.core.telegram import app_button
 from kapibara.features.notifications.broadcast import pace
+from kapibara.features.notifications import study_break
 
 logger = logging.getLogger(__name__)
 TZ = ZoneInfo(TIMEZONE)
@@ -71,6 +72,8 @@ async def send_morning_schedule(bot: Bot):
     from kapibara.features.groups.optional_subjects import apply_for
     from kapibara.features.schedule.parser import format_day
 
+    if study_break.active():
+        return
     now = datetime.now(TZ)
     weather_text = None          # погоду берём один раз и только если кому-то нужна
     raw_of = await _group_raws()
@@ -158,6 +161,9 @@ async def send_group_morning(bot: Bot, chat_id: int | None = None) -> str:
     заметками к парам. Без предметов по выбору. Пар нет — молчим. Отключить —
     /groupmorning off у старосты. chat_id — куда (превью старосте).
     Возвращает, что вышло: sent / no_chat / off / no_lessons."""
+    automatic = chat_id is None
+    if automatic and study_break.active():
+        return "off"
     from aiogram.types import BufferedInputFile
     from database import get_setting
     from kapibara.core.config import BOT_USERNAME, GROUP_NAME, OPTIONAL_SUBJECTS
@@ -178,6 +184,8 @@ async def send_group_morning(bot: Bot, chat_id: int | None = None) -> str:
         return "no_lessons"
     data = await asyncio.to_thread(card.build_own, raw, "today", now, GROUP_NAME, BOT_USERNAME)
     caption = morning_caption(lessons, await _notes_block(now.date().isoformat()))
+    if automatic and study_break.active():
+        return "off"
     await bot.send_photo(chat_id, BufferedInputFile(data, "today.jpg"), caption=caption,
                          parse_mode="HTML", reply_markup=group_app_kb())
     return "sent"
@@ -238,6 +246,8 @@ async def send_deadline_reminders(bot: Bot):
     # подписчику собирается персонально (общие + его личные, не отмеченные им
     # самим), а не одним и тем же текстом всем подряд.
     from kapibara.features.notifications import prefs as notify_prefs
+    if study_break.active():
+        return
     weekday = today_msk().weekday()
     users = await get_all_subscribed_users()
     for uid in users:
@@ -258,7 +268,7 @@ async def send_deadline_reminders(bot: Bot):
     if STAROSTA_ID and await group_chat():
         with aside(logger, "Не смог отправить старосте запрос на публикацию дедлайнов"):
             shared = await get_deadlines_soon(days=3, shared_only=True)
-            if shared:
+            if shared and not study_break.active():
                 text = _format_deadline_reminders(shared)
                 await bot.send_message(
                     STAROSTA_ID,
@@ -281,6 +291,8 @@ async def check_lesson_reminders(bot: Bot):
     по выбору — двумя запросами на всех, а расписание разбирается один раз на
     каждый набор скрытых предметов, а не на каждого человека."""
     global _sent_reminders
+    if study_break.active():
+        return
     with aside(logger, "напоминания о парах"):
         from kapibara.features.notifications import prefs as notify_prefs
         from kapibara.core.config import OPTIONAL_SUBJECTS
@@ -336,7 +348,7 @@ async def check_lesson_reminders(bot: Bot):
             for e, remind_mins, kind in notify_prefs.plan_reminders(by_hide[key_h], prefs):
                 t = e["time_start"]
                 diff = abs((t - (now + timedelta(minutes=remind_mins))).total_seconds())
-                if diff > 60:
+                if diff > 60 or study_break.active(t - timedelta(minutes=remind_mins)):
                     continue
                 key = (today, uid, t.strftime("%H:%M"), remind_mins)
                 if key in _sent_reminders:

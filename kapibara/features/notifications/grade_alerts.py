@@ -194,9 +194,9 @@ async def check_user(bot, user_id: int, cookie: str, notify: bool = True) -> boo
     if seen is None or now != seen:
         # работу, которой в журнале больше нет, не забываем: вдруг СДО отдал журнал не целиком
         await set_setting(f"graded:{user_id}", json.dumps({**(seen or {}), **now}, ensure_ascii=False))
-    if not (diff or done) or not notify:
+    from kapibara.features.notifications import delivery, study_break
+    if not (diff or done) or not notify or study_break.active():
         return False
-    from kapibara.features.notifications import delivery
     title, short = checked_head(done) if done else headline(diff)
     text = "\n\n".join(x for x in (checked_text(done) if done else "", message(diff) if diff else "") if x)
     await delivery.deliver(bot, user_id, text, kind="grades", tab="sdo", title=title, body=short,

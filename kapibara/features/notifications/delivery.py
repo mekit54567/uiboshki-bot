@@ -9,6 +9,7 @@ RuStore, APNs — сервисы доставки видят только шиф
 import logging
 import re
 from kapibara.core.errors import NETWORK, aside
+from kapibara.features.notifications import study_break
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,8 @@ async def push(user_id: int, kind: str, html: str, tab: str | None = None, title
     → сколько ушло. title — свой заголовок вместо общего по kind (вечерняя
     сводка: «Завтра: 3 пары с 09:00»), body — свой короткий текст вместо
     начала сообщения Telegram (push_text.py)."""
+    if study_break.suppress(kind):
+        return 0
     from kapibara.features.notifications import app_push
     from kapibara.features.notifications import webpush
     from database.push import delete_push_sub, get_push_subs
@@ -68,8 +71,11 @@ async def push(user_id: int, kind: str, html: str, tab: str | None = None, title
         # текущая подписка могла перейти к другому человеку.
         if (index or check_copy) and sub not in await get_push_subs(user_id):
             continue
+        ttl = study_break.lifetime(kind, 3600)
+        if not ttl:
+            break
         try:
-            code = await webpush.send(sub, data)
+            code = await webpush.send(sub, data, **({"ttl": ttl} if ttl < 3600 else {}))
         except (*NETWORK, ValueError, KeyError) as e:
             logger.info(f"пуш {user_id}: {type(e).__name__}: {e}")
             continue
@@ -112,11 +118,14 @@ async def deliver(bot, user_id: int, html: str, *, kind: str, tab: str | None = 
     from kapibara.features.notifications import prefs as notify_prefs
     from kapibara.features.privacy import privacy
     from database import get_user
-    if await privacy.blocked(user_id):
+    if study_break.suppress(kind) or await privacy.blocked(user_id):
         return None
     prefs = notify_prefs.merge(None)          # не прочитались настройки — как по умолчанию, но доставить
     with aside(logger, f"настройки уведомлений {user_id}", level=logging.INFO):
         prefs = notify_prefs.merge((await get_user(user_id) or {}).get("notify"))
+    # За время ожидания БД и каждой доставки может наступить полночь.
+    if study_break.suppress(kind):
+        return None
     now = _now()
     quiet = not urgent and kind not in QUIET_EXEMPT and notify_prefs.quiet_now(prefs, now)
     with aside(logger, f"лента уведомлений {user_id}", level=logging.INFO):
@@ -133,6 +142,6 @@ async def deliver(bot, user_id: int, html: str, *, kind: str, tab: str | None = 
     from database.identities import is_local
     if is_local(user_id):
         return None               # вошёл через VK/Яндекс, Telegram нет — только пуш
-    if sent and not always_tg and not prefs["tg_copy"]:
+    if study_break.suppress(kind) or (sent and not always_tg and not prefs["tg_copy"]):
         return None               # «только в приложение»: пуш дошёл — в Telegram не дублируем
     return await bot.send_message(user_id, html, parse_mode=parse_mode, reply_markup=reply_markup)

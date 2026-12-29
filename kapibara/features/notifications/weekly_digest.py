@@ -125,7 +125,10 @@ def build(raw: bytes, monday: date, deadlines: list[dict], home: str | None,
 
 async def send_all(bot, now: datetime | None = None):
     """Воскресенье вечером: обзор следующей недели каждому, у кого включено."""
+    from kapibara.features.notifications import study_break
     from kapibara.features.notifications import prefs as notify_prefs
+    if study_break.active(now):
+        return
     from kapibara.core.config import OPTIONAL_SUBJECTS
     from database import get_active_deadlines, get_all_optional_answers, get_reminder_users
     from kapibara.core.telegram import app_button

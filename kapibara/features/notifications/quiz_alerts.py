@@ -39,6 +39,7 @@ from kapibara.features.deadlines.quiz_opens import (  # noqa: F401 — их бр
     FMT, PEEK_KEY, _parse, next_open, note_opens, remember, signature,
 )
 from kapibara.core.errors import aside
+from kapibara.features.notifications import study_break
 
 logger = logging.getLogger(__name__)
 
@@ -111,10 +112,10 @@ def due_now(quizzes: list[dict], opens: dict[int, str], now: datetime) -> list[t
             continue
         for m in CHOICES:
             at = close - timedelta(minutes=m)
-            if at <= now < at + timedelta(minutes=min(LATE, max(1, m // 2))):
+            if at <= now < at + timedelta(minutes=min(LATE, max(1, m // 2))) and not study_break.active(at):
                 out.append((d, f"r{m}", at.strftime(FMT), m))
         o = _parse(opens.get(quiz_time.quiz_cmid(d.get("description")) or 0))
-        if o and o <= now < o + timedelta(minutes=OPEN_LATE):
+        if o and o <= now < o + timedelta(minutes=OPEN_LATE) and not study_break.active(o):
             out.append((d, "open", "", 0))
     return out
 
@@ -135,6 +136,8 @@ async def send_due(bot, now: datetime | None = None) -> int:
     from kapibara.features.deadlines import quiz_time
     from database import get_all_optional_answers, get_quiz_limits, get_reminder_users
     from database.sdo import get_quiz_deadlines, get_quiz_opens, mark_quiz_alert
+    if study_break.active(now):
+        return 0
     now = now or datetime.now(TZ)
     quizzes = await get_quiz_deadlines(now.date().isoformat())
     if not quizzes:

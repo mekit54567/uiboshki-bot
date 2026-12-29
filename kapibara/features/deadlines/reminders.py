@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from kapibara.core.utils import TZ
 from kapibara.core.errors import aside
+from kapibara.features.notifications import study_break
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,8 @@ async def send_due(bot, now: datetime | None = None):
     for item in await due_deadline_reminders(now.strftime(FMT)):
         uid = item["user_id"]
         r = await claim_deadline_reminder(uid, item["deadline_id"], item["remind_at"])
-        if r is None:
+        # Забираем запись штатно, даже если проверка впервые запустилась уже после перерыва.
+        if r is None or study_break.active(now) or study_break.skipped_stamp(item["remind_at"]):
             continue
         # До обращения к службе доставки транзакция уже завершена.
         due = datetime.strptime(r["due_date"], "%Y-%m-%d").date()
