@@ -36,6 +36,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from kapibara.core.errors import aside
+from kapibara.features.notifications import study_break
 
 logger = logging.getLogger(__name__)
 
@@ -187,18 +188,23 @@ def _fcm_gone(code: int, body: dict) -> bool:
     return code == 400 and "registration token" in str(err.get("message", "")).lower()
 
 
-async def send_fcm(token: str, env: dict) -> str:
+async def send_fcm(token: str, env: dict, tag: str = "") -> str:
     acc = _fcm_account()
     if acc is None:
         return ERROR
-    msg = {"message": {"token": token, "data": {"v": str(env["v"]), "e": env["e"]},
-                       "android": {"priority": "high", "ttl": f"{TTL}s"}}}
     url = FCM_URL.format(project=acc["project_id"])
-    code, body = await _request(url, json_body=msg, headers={"Authorization": f"Bearer {await _fcm_access(acc)}"})
-    if code == 401:                                    # токен Google протух раньше срока — ещё раз
+    for attempt in range(2):
+        bearer = await _fcm_access(acc)
+        # Авторизация в Google и повтор после 401 тоже могут пересечь границу паузы.
+        ttl = study_break.lifetime(tag, TTL)
+        if not ttl:
+            return "hidden"
+        msg = {"message": {"token": token, "data": {"v": str(env["v"]), "e": env["e"]},
+                           "android": {"priority": "high", "ttl": f"{ttl}s"}}}
+        code, body = await _request(url, json_body=msg, headers={"Authorization": f"Bearer {bearer}"})
+        if code != 401 or attempt:
+            break
         _fcm_token["value"] = ""
-        code, body = await _request(url, json_body=msg,
-                                    headers={"Authorization": f"Bearer {await _fcm_access(acc)}"})
     if code < 300:
         return OK
     if _fcm_gone(code, body):
@@ -209,12 +215,15 @@ async def send_fcm(token: str, env: dict) -> str:
 
 # ── RuStore Push ─────────────────────────────────────────────────────────────
 
-async def send_rustore(token: str, env: dict) -> str:
+async def send_rustore(token: str, env: dict, tag: str = "") -> str:
+    ttl = study_break.lifetime(tag, TTL)
+    if not ttl:
+        return "hidden"
     project, secret = _env("RUSTORE_PROJECT_ID"), _env("RUSTORE_SERVICE_TOKEN")
     if not (project and secret):
         return ERROR
     msg = {"message": {"token": token, "data": {"v": str(env["v"]), "e": env["e"]},
-                       "android": {"ttl": f"{TTL}s"}}}
+                       "android": {"ttl": f"{ttl}s"}}}
     code, body = await _request(RUSTORE_URL.format(project=project), json_body=msg,
                                 headers={"Authorization": f"Bearer {secret}"})
     if code < 300:
@@ -257,12 +266,15 @@ def apns_payload(env: dict, tag: str = "") -> dict:
 
 
 async def send_apns(token: str, env: dict, tag: str = "") -> str:
+    ttl = study_break.lifetime(tag, TTL)
+    if not ttl:
+        return "hidden"
     if not _apns_ok():
         return ERROR
     host = APNS_SANDBOX_HOST if _env("APNS_SANDBOX") in ("1", "true", "yes") else APNS_HOST
     headers = {"authorization": f"bearer {apns_jwt()}", "apns-push-type": "alert", "apns-priority": "10",
                "apns-topic": _env("APNS_TOPIC") or "ru.uiboshki.app",
-               "apns-expiration": str(int(time.time()) + TTL)}
+               "apns-expiration": str(int(time.time()) + ttl)}
     if tag:
         headers["apns-collapse-id"] = tag[:64]
     code, body = await _request(f"{host}/3/device/{token}", json_body=apns_payload(env, tag),
@@ -281,16 +293,16 @@ async def send_apns(token: str, env: dict, tag: str = "") -> str:
 # ── Отправка человеку ────────────────────────────────────────────────────────
 
 async def send(row: dict, data: dict) -> str:
-    """Одно устройство (строка app_push) → ok / gone / error."""
+    """Одно устройство (строка app_push) → ok / gone / error / hidden."""
     from kapibara.core import crypto
     key = parse_key(crypto.decrypt(row["key_enc"]) or "")
     if key is None:
         return GONE                                    # ключ не читается — пусть приложение подпишется заново
     env = envelope({k: data.get(k) or "" for k in ("title", "body", "tab", "tag")}, key)
     if row["platform"] == "fcm":
-        return await send_fcm(row["token"], env)
+        return await send_fcm(row["token"], env, data.get("tag") or "")
     if row["platform"] == "rustore":
-        return await send_rustore(row["token"], env)
+        return await send_rustore(row["token"], env, data.get("tag") or "")
     if row["platform"] == "apns":
         return await send_apns(row["token"], env, data.get("tag") or "")
     return GONE
@@ -318,7 +330,7 @@ async def push_report(user_id: int, data: dict) -> list[dict]:
         if not on.get(row["platform"]):
             item["result"] = "off"
             continue
-        if row["platform"] == "apns" and data.get("tag") in IOS_HIDDEN:
+        if study_break.suppress(data.get("tag") or "") or (row["platform"] == "apns" and data.get("tag") in IOS_HIDDEN):
             item["result"] = "hidden"
             continue
         res = ERROR

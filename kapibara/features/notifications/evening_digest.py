@@ -110,7 +110,9 @@ async def send_all(bot, now: datetime | None = None):
     from kapibara.core import config
     if not config.design2_on():
         return                                    # DESIGN2=0 — откат нового дизайна целиком
-    from kapibara.features.notifications import delivery
+    from kapibara.features.notifications import delivery, study_break
+    if study_break.active(now):
+        return
     from kapibara.features.notifications import prefs as notify_prefs
     from kapibara.features.schedule import parser as schedule_parser
     from database import get_all_optional_answers, get_deadlines_soon, get_reminder_users

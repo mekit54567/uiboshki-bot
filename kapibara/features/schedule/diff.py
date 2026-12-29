@@ -25,6 +25,7 @@ from kapibara.core.config import GROUP_CHAT_ID, TIMEZONE
 from database import get_schedule_snapshot, save_schedule_snapshot
 from kapibara.features.schedule.parser import FETCH_ERRORS, fetch_schedule_raw, parse_events_for_date
 from kapibara.core.errors import NETWORK, aside
+from kapibara.features.notifications import study_break
 from aiogram.exceptions import TelegramAPIError
 from kapibara.core.utils import esc
 
@@ -268,7 +269,8 @@ async def check_schedule_changes(bot):
         if diff_events(old_events, new_events):
             changed_days.append((d, offset, old_events, new_events))
 
-    if not changed_days:
+    # Снимки и отметки в приложении актуальны, даже если рассылка выключена.
+    if not changed_days or study_break.active():
         return
 
     # Каждому — только про то, что он видит: без предметов по выбору, на
@@ -308,7 +310,7 @@ async def check_schedule_changes(bot):
         text = text_for(frozenset(OPTIONAL_SUBJECTS))
         from kapibara.features.groups import members
         chat = GROUP_CHAT_ID or await members.chat_id()     # или запомненный чат (handlers/members_chat.py)
-        if chat and text:
+        if chat and text and not study_break.active():
             try:
                 await bot.send_message(chat, text, parse_mode="HTML")
             except (TelegramAPIError, *NETWORK) as e:

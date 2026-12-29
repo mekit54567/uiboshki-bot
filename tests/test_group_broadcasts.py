@@ -29,7 +29,15 @@ async def two_groups(db, monkeypatch):
     for uid, gid in ((HOME_USER, HOME), (OTHER_USER, OTHER)):
         await db.upsert_user(uid, "", f"u{uid}")
         await db.set_user_group(uid, gid)
-    day = datetime.now(scheduler.TZ).replace(hour=12, minute=0, second=0, microsecond=0, tzinfo=None)
+    # День с занятиями не зависит от того, запустил ли CI проверки на каникулах.
+    day = datetime(2027, 1, 11, 12)
+
+    class SchoolDay(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return day.replace(hour=8, tzinfo=tz)
+
+    monkeypatch.setattr(scheduler, "datetime", SchoolDay)
 
     async def home_raw(*a, **k):
         return _ical("Своя пара", day)

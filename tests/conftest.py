@@ -110,6 +110,16 @@ def _fixed_semester(monkeypatch):
     monkeypatch.setattr(gradebook, "_now_msk", lambda: datetime(2026, 9, 26, 12, 0))
 
 
+@pytest.fixture(autouse=True)
+def _ordinary_study_day(monkeypatch):
+    """Дата только для решения о паузе. Пограничные тесты задают время отдельно."""
+    from datetime import datetime
+    from kapibara.core.utils import TZ
+    from kapibara.features.notifications import study_break
+
+    monkeypatch.setattr(study_break, "now", lambda: datetime(2026, 9, 26, 12, 0, tzinfo=TZ))
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "consent_real: настоящая проверка согласия (privacy.blocked)")
 

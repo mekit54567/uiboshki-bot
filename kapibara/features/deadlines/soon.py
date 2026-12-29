@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 
 from kapibara.core.utils import TZ
 from kapibara.core.errors import aside
+from kapibara.features.notifications import study_break
 
 logger = logging.getLogger(__name__)
 LATE = 30           # мин
@@ -33,7 +34,7 @@ def is_due(d: dict, hours: int, now: datetime) -> bool:
     """Сейчас — то самое «за hours ч до срока» (с запасом LATE минут), и срок не прошёл."""
     due = due_at(d)
     at = due - timedelta(hours=hours)
-    return at <= now < min(at + timedelta(minutes=LATE), due)
+    return at <= now < min(at + timedelta(minutes=LATE), due) and not study_break.active(at)
 
 
 def text(d: dict, hours: int, now: datetime) -> tuple[str, str, str]:
@@ -61,6 +62,8 @@ async def send_due(bot, now: datetime | None = None) -> int:
     from database.sdo import mark_quiz_alert
     from kapibara.core.telegram import app_button
     from kapibara.features.notifications.quiz_alerts import visible_to
+    if study_break.active(now):
+        return 0
     now = now or datetime.now(TZ)
     users = [(u, p) for u in await get_reminder_users()
              if (p := notify_prefs.merge(u.get("notify"))).get("deadline_soon")]

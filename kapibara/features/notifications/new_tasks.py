@@ -16,6 +16,7 @@ from datetime import date
 
 from kapibara.features.notifications.push_text import date_line as when
 from kapibara.core.errors import aside
+from kapibara.features.notifications import study_break
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,8 @@ async def announce(bot, new_ids: list[int], moved: dict[int, str] | None = None)
     from kapibara.features.notifications import prefs as notify_prefs
     from database import get_active_deadlines, get_reminder_users
     from kapibara.core.telegram import app_button
+    if study_break.active():
+        return 0
     moved = moved or {}
     if len(new_ids) > MASS:
         logger.info(f"новые задания: {len(new_ids)} за раз — не рассылаю (выгрузка, а не новое)")
@@ -103,8 +106,10 @@ async def announce(bot, new_ids: list[int], moved: dict[int, str] | None = None)
     from kapibara.core.config import OPTIONAL_SUBJECTS
     from database import get_all_optional_answers
     answers = await get_all_optional_answers()
-    ids, sent = set(new_ids), 0
-    opened_now = await _opened(new_ids)
+    opened_now, skipped = await _opened(new_ids)
+    ids, sent = set(new_ids) - skipped, 0
+    if not ids and not moved:
+        return 0
     for user in await get_reminder_users():
         uid = user["user_id"]
         prefs = notify_prefs.merge(user.get("notify"))
@@ -142,21 +147,27 @@ async def announce(bot, new_ids: list[int], moved: dict[int, str] | None = None)
     return sent
 
 
-async def _opened(new_ids: list[int]) -> dict[int, str]:
-    """Новые дедлайны-тесты, которые уже открыты: {id: строка для «Открыли тест»}."""
+async def _opened(new_ids: list[int]) -> tuple[dict[int, str], set[int]]:
+    """Уже открытые тесты и пропущенные открытия, которые не надо дублировать как новые задания."""
     if not new_ids:
-        return {}
+        return {}, set()
     from kapibara.features.notifications import quiz_alerts
     from kapibara.features.deadlines import quiz_time
     from database import get_deadline, get_quiz_limits
     from database.sdo import get_quiz_opens
-    from datetime import datetime
-    from kapibara.core.utils import TZ
-    now = datetime.now(TZ)
+    now = study_break.now()
     quizzes = [d for i in new_ids if (d := await get_deadline(i)) and quiz_time.quiz_cmid(d.get("description"))]
     if not quizzes:
-        return {}
+        return {}, set()
     cmids = [quiz_time.quiz_cmid(d["description"]) for d in quizzes]
     opens, limits = await get_quiz_opens(cmids), await get_quiz_limits(cmids)
-    return {d["id"]: quiz_alerts.open_line(d, limits.get(c or 0)) for d, c in zip(quizzes, cmids, strict=False)
-            if quiz_alerts.is_open(opens.get(c or 0), now) and quiz_alerts.close_at(d) > now}
+    opened, skipped = {}, set()
+    for d, c in zip(quizzes, cmids, strict=True):
+        at = opens.get(c or 0)
+        if not quiz_alerts.is_open(at, now):
+            continue
+        if at and study_break.skipped_stamp(at):
+            skipped.add(d["id"])
+        elif quiz_alerts.close_at(d) > now:
+            opened[d["id"]] = quiz_alerts.open_line(d, limits.get(c or 0))
+    return opened, skipped
