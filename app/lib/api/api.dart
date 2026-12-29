@@ -56,6 +56,14 @@ String errorText(Object e) {
 String oauthChallenge(String verifier) =>
     base64Url.encode(sha256.convert(utf8.encode(verifier)).bytes).replaceAll('=', '');
 
+// Нужен только пока один путь загружается или записывается в запас.
+// Номера сравниваются в порядке запуска GET, а не прихода ответа.
+class _PendingGets {
+  int started = 0;
+  int finished = 0;
+  int newest = 0;
+}
+
 class Api {
   /// Адрес сервера; пустой — тот же сайт (сборка web со стенда).
   static const base = String.fromEnvironment('API', defaultValue: 'https://www.uiboshki.ru');
@@ -138,6 +146,7 @@ class Api {
   /// Для экранов, которые собирают один результат из нескольких запросов.
   (int, int) get profileRevision => (_sessionEpoch, _groupEpoch);
   int _cleaning = 0;
+  final _pendingGets = <String, _PendingGets>{};
 
   // Ответы до выхода или смены группы нельзя ни показывать, ни сохранять.
   // Даже старый 401 не должен завершать уже другую сессию.
@@ -182,40 +191,64 @@ class Api {
       onCached?.call();
       return cached.body;
     }
-    final req = _client.get(_uri(path), headers: _headers);
-    final http.Response r;
+    final requests = _pendingGets.putIfAbsent(path, _PendingGets.new);
+    final number = ++requests.started;
+    Future<void>? saving;
     try {
-      r = await req.timeout(timeout);
-    } catch (e) {
+      final req = _client.get(_uri(path), headers: _headers);
+      final http.Response r;
+      try {
+        r = await req.timeout(timeout);
+      } catch (e) {
+        _checkScope(path, scope);
+        final cached = await _cached(path, scope).catchError((_) => null);
+        _checkScope(path, scope);
+        if (cached == null) rethrow;
+        if (e is TimeoutException) saving = _late(path, req, scope, requests, number);
+        offlineSince.value = cached.at;
+        onCached?.call();
+        return cached.body;
+      }
       _checkScope(path, scope);
-      final cached = await _cached(path, scope).catchError((_) => null);
-      _checkScope(path, scope);
-      if (cached == null) rethrow;
-      if (e is TimeoutException) unawaited(_late(path, req, scope));
-      offlineSince.value = cached.at;
-      onCached?.call();
-      return cached.body;
+      final body = _decode(r);
+      offlineSince.value = null;
+      onOk?.call('GET', path, null, body);
+      saving = _remember(path, r, scope, requests, number);
+      return body;
+    } finally {
+      void finish() {
+        if (++requests.finished == requests.started) _pendingGets.remove(path);
+      }
+
+      // Экран не ждёт ни записи на диск, ни ответа после тайм-аута.
+      if (saving == null) {
+        finish();
+      } else {
+        unawaited(saving.whenComplete(finish).catchError((_) {}));
+      }
     }
-    _checkScope(path, scope);
-    final body = _decode(r);
-    offlineSince.value = null;
-    onOk?.call('GET', path, null, body);
-    // Запас — в фоне: показ данных не ждёт памяти телефона и не падает из-за неё.
-    if (!path.startsWith('/auth/')) unawaited(_remember(path, r, scope).catchError((_) {}));
-    return body;
   }
 
-  /// Опоздавший ответ — только в запас, экран его не ждёт.
-  Future<void> _late(String path, Future<http.Response> req, (int, int) scope) async {
-    try {
-      final r = await req.timeout(lateTimeout);
-      if (r.statusCode < 400 && !path.startsWith('/auth/')) await _remember(path, r, scope);
-    } catch (_) {}
+  /// Опоздавший ответ пригодится, если более свежая загрузка не удалась.
+  Future<void> _late(
+    String path,
+    Future<http.Response> req,
+    (int, int) scope,
+    _PendingGets requests,
+    int number,
+  ) async {
+    final r = await req.timeout(lateTimeout);
+    if (scope != _scope(path) || number < requests.newest) return;
+    _decode(r); // Не затираем рабочий запас ответом с повреждённым JSON.
+    await _remember(path, r, scope, requests, number);
   }
 
-  Future<void> _remember(String path, http.Response r, (int, int) scope) async {
+  Future<void> _remember(String path, http.Response r, (int, int) scope, _PendingGets requests, int number) async {
+    if (path.startsWith('/auth/') || r.statusCode < 200 || r.statusCode >= 300 || r.bodyBytes.isEmpty) return;
+    if (scope != _scope(path) || number < requests.newest) return;
+    requests.newest = number;
     final prefs = await SharedPreferences.getInstance();
-    if (scope != _scope(path)) return;
+    if (scope != _scope(path) || number != requests.newest) return;
     await prefs.setString(
       '$_cachePrefix$path',
       jsonEncode({'at': DateTime.now().toIso8601String(), 'body': utf8.decode(r.bodyBytes)}),
