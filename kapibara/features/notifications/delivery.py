@@ -120,6 +120,9 @@ async def deliver(bot, user_id: int, html: str, *, kind: str, tab: str | None = 
     from database import get_user
     if study_break.suppress(kind) or await privacy.blocked(user_id):
         return None
+    from kapibara.features.notifications import postcard
+    if kind == postcard.KIND:
+        return await postcard.deliver_one(bot, user_id)
     prefs = notify_prefs.merge(None)          # не прочитались настройки — как по умолчанию, но доставить
     with aside(logger, f"настройки уведомлений {user_id}", level=logging.INFO):
         prefs = notify_prefs.merge((await get_user(user_id) or {}).get("notify"))

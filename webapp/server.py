@@ -33,7 +33,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from kapibara.ops import health as bot_health
@@ -228,6 +228,18 @@ async def index_page(request: Request):
 # (тесты, разработка) — /app отдаёт прежний WebApp, как раньше.
 
 
+class _SiteStatic(StaticFiles):
+    """Форматы страницы, которые не распознаёт минимальный серверный образ."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if isinstance(response, FileResponse) and response.status_code == 200:
+            mime = {".webp": "image/webp", ".woff2": "font/woff2"}.get(Path(response.path).suffix.lower())
+            if mime:
+                response.headers["Content-Type"] = mime
+        return response
+
+
 class _NoCacheStatic(StaticFiles):
     """У файлов Flutter нет метки версии в адресе — браузер каждый раз
     сверяет их с сервером (ETag), иначе после выпуска оставался бы старый код.
@@ -327,4 +339,4 @@ async def web_manifest():
 
 if FLUTTER_DIR.is_dir():
     app.mount("/app", _NoCacheStatic(directory=str(FLUTTER_DIR)), name="pwa")
-app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+app.mount("/", _SiteStatic(directory=str(STATIC_DIR), html=True), name="static")

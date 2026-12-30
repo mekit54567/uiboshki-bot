@@ -115,8 +115,11 @@ async def award(bot, month: str | None = None) -> dict | None:
         result = {"group": win["id"], "name": win["name"], "avg": win["avg"], "people": win["people"],
                   "granted": given}
         await set_setting(key, json.dumps(result, ensure_ascii=False))
+    from kapibara.features.notifications import study_break
     from kapibara.features.notifications.broadcast import pace
     for uid, until in sent:
+        if study_break.active():
+            break  # Подарочные дни уже начислены, на каникулах без отдельной рассылки.
         await billing.notify(bot, uid, text(win["name"], month, until))
         await pace()
     if STAROSTA_ID:

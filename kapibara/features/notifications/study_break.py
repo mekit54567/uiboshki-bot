@@ -6,6 +6,9 @@ from kapibara.core.utils import TZ
 
 START = datetime(2026, 12, 30, tzinfo=TZ)
 END = datetime(2027, 1, 8, tzinfo=TZ)
+CARD_KIND = "newyear27"
+CARD_START = datetime(2026, 12, 31, 12, tzinfo=TZ)
+CARD_END = datetime(2026, 12, 31, 12, 30, tzinfo=TZ)
 STUDY = frozenset({
     "morning", "evening", "weekly", "lesson", "lessons",
     "deadlines", "new_tasks", "quiz", "grades",
@@ -35,6 +38,11 @@ def suppress(kind: str) -> bool:
 
 def lifetime(kind: str, seconds: int) -> int:
     """Сократить ожидание у провайдера перед полуночью. Ноль означает пропустить отправку."""
+    if kind == CARD_KIND:
+        instant = now()
+        if not CARD_START <= instant < CARD_END:
+            return 0
+        return min(seconds, int((CARD_END - instant).total_seconds()))
     if kind not in STUDY:
         return seconds
     instant = now()

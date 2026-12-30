@@ -150,11 +150,23 @@ footer {
   footer { margin-top:1rem; padding-top:.5rem }
   p { margin-top:.8rem }
 }
-@media (min-width:800px) and (min-aspect-ratio:6/5) {
-  main { width:min(100%,62rem) }
-  article { display:grid; grid-template-columns:1.25fr 1fr }
-  figure img { height:100%; object-fit:cover; object-position:57% center }
-  section { display:flex;flex-direction:column;justify-content:center; padding:2rem }
-  .year { top:15%;left:10%;font-size:clamp(1.9rem,4.2vw,3.3rem) }
-  footer { margin-top:2rem }
+/* Вторая колонка появляется только при достаточной ширине относительно шрифта. */
+@media (min-width:640px) and (min-aspect-ratio:6/5) {
+  main { width:min(100%,62rem);container-type:inline-size }
+  article { margin-inline:auto;max-width:29.5rem }
+  @container (min-width:38rem) {
+    article { max-width:none;display:grid;grid-template-columns:1.13fr 1fr }
+    figure img { height:100%;object-fit:cover;object-position:76% center }
+    section { display:flex;flex-direction:column;justify-content:center;padding:clamp(1rem,3cqw,2rem) }
+    h1 { font-size:clamp(1.65rem,3.8cqw,2.55rem) }
+    p { margin-top:.85rem;font-size:clamp(1rem,1.94cqw,1.14rem) }
+    .year { top:15%;left:10%;font-size:clamp(1.9rem,4.2cqw,3.3rem) }
+    footer { margin-top:1.2rem }
+  }
+  @container (min-width:38rem) and (max-width:54rem) {
+    .stamp { width:5.7rem }
+    footer { padding-top:.45rem;margin-top:.85rem }
+    p { line-height:1.38 }
+    .sender strong { font-size:1.15rem }
+  }
 }
