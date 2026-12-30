@@ -140,7 +140,8 @@ async def test_new_open_quiz_announced_once(db):
     d = await db.add_deadline("Тест 4 · Анализ данных", QUIZ.replace("501", "502"), "2099-03-11", "12:00", 0,
                               external_id="sdo:4")
     a = await db.add_deadline("Практика 5 · Анализ данных", "", "2099-03-11", "12:00", 0, external_id="sdo:5")
-    now = datetime.now(TZ)
+    # В каникулы минутная проверка не доходит до защиты от повтора.
+    now = datetime(2027, 1, 11, 12, tzinfo=TZ)
     await qa.note_opens([{"calendar": True, "description": QUIZ.replace("501", "502"), "opens": None}], now=now)
     assert (await get_quiz_opens([502])) == {502: ""}
     bot = FakeBot()
