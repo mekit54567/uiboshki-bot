@@ -30,6 +30,28 @@ def test_public_card_has_the_entire_message_and_local_assets():
     assert len(art.content) < 500_000
 
 
+def test_static_media_types_do_not_depend_on_the_operating_system(monkeypatch):
+    from starlette import responses
+    from webapp.server import app
+
+    # В минимальном образе без системного справочника оба типа были text/plain.
+    monkeypatch.setattr(responses, "guess_type", lambda *args, **kwargs: (None, None))
+    c = TestClient(app)
+    for url, mime in (("/site/new-year-2027.webp", "image/webp"),
+                      ("/site/fonts/serif-cyrillic.woff2", "font/woff2")):
+        r = c.get(url)
+        assert r.status_code == 200 and r.headers["content-type"] == mime
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert not r.headers.get("set-cookie")
+        assert c.head(url).headers["content-type"] == mime
+        assert c.get(url, headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+        short = c.get(url, headers={"Range": "bytes=0-9"})
+        assert short.status_code in (200, 206)
+        assert short.content == (r.content[:10] if short.status_code == 206 else r.content)
+        assert short.headers["content-type"] == mime
+    assert c.get("/site/missing-winter-file.webp").status_code == 404
+
+
 def test_card_supports_dark_mode_and_motion_control():
     html = (SITE / "site/new-year-2027.html").read_text("utf-8")
     css = (SITE / "site/new-year-2027.css").read_text("utf-8")
@@ -37,6 +59,8 @@ def test_card_supports_dark_mode_and_motion_control():
     assert "prefers-reduced-motion: reduce" in css
     assert "animation-play-state:paused" in css
     assert "prefers-color-scheme: dark" in css
+    # При большом шрифте фотография остаётся над поздравлением.
+    assert "container-type:inline-size" in css and "@container (min-width:38rem)" in css
     assert "https:" not in css and "@import" not in css
 
 

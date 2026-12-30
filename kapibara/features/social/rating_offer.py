@@ -178,6 +178,10 @@ async def send_events(bot, now: datetime | None = None) -> int:
     from kapibara.features.notifications import prefs as notify_prefs
     from kapibara.features.notifications.broadcast import pace
     from kapibara.features.social import xp
+    from kapibara.features.notifications import study_break
+
+    if study_break.active(now):
+        return 0
     now = now or datetime.now(UTC)
     b = await xp.board()
     sent = 0

@@ -285,6 +285,38 @@ async def _any_other_group() -> bool:
     return any(g["id"] and g["id"] != groups.home_id() for g in await group_counts())
 
 
+async def _send_postcards(bot: Bot) -> None:
+    """Однократный обход в коротком окне. При перезапуске продолжаем с оставшихся."""
+    from database import get_reminder_users, inbox
+    from kapibara.core.locks import lock
+    from kapibara.features.notifications import postcard
+
+    if not postcard.due():
+        return
+    async with lock("postcard", postcard.KIND):
+        if not postcard.due() or await inbox.once_done(postcard.KIND):
+            return
+        results: dict[str, int] = {}
+        complete = True
+        for user in await get_reminder_users():
+            if not postcard.due():
+                break
+            outcome = "error"
+            with aside(logger, "отправка новогодней открытки"):
+                result = await deliver(bot, user["user_id"], postcard.MESSAGE, kind=postcard.KIND)
+                outcome = result or "skip"
+            if outcome == "error":
+                complete = False
+            results[outcome] = results.get(outcome, 0) + 1
+            if outcome not in ("skip", "inbox"):
+                await pace()
+        # До ошибки чтения БД могло не дойти даже до отметки. Следующая
+        # минута даст ещё одну попытку только тем, у кого её пока нет.
+        if complete or not postcard.due():
+            await inbox.finish_once(postcard.KIND)
+        logger.info("Открытка %s, итоги обхода %s", postcard.KIND, results)
+
+
 async def check_lesson_reminders(bot: Bot):
     """Раз в минуту: кому пора напомнить о паре. Если в ближайшие часы пар нет
     — выходим, не трогая базу; иначе пользователи и их ответы про предметы
@@ -292,6 +324,8 @@ async def check_lesson_reminders(bot: Bot):
     каждый набор скрытых предметов, а не на каждого человека."""
     global _sent_reminders
     if study_break.active():
+        # Во время каникул учебная проверка не нужна. Используем тот же минутный такт.
+        await _send_postcards(bot)
         return
     with aside(logger, "напоминания о парах"):
         from kapibara.features.notifications import prefs as notify_prefs
@@ -571,7 +605,10 @@ def start_scheduler(bot: Bot, executor: AsyncIOExecutor | None = None) -> AsyncI
     from database.schedule import purge_lesson_reminders   # отметки «напомнил о паре» старше вчера
 
     async def purge_reminders():
+        from kapibara.features.notifications import postcard
+
         await purge_lesson_reminders((datetime.now(TZ).date() - timedelta(days=1)).isoformat())
+        await postcard.finish_interrupted()
     scheduler.add_job(purge_reminders,         "cron", hour=4, minute=23)
     # Первый синк — через минуту после запуска: после деплоя СДО иначе молчал
     # до 6 часов, и сессия Moodle успевала истечь. Плюс лёгкий запрос в СДО

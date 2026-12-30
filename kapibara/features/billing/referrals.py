@@ -185,10 +185,11 @@ def invite_line(inv: dict) -> str:
 async def check_all(bot=None) -> int:
     """Раз в день: проверить все свежие приглашения."""
     from database.billing import open_referrals
+    from kapibara.features.notifications import study_break
     n = 0
     for ref in await open_referrals(FRIEND_WINDOW + 1):
         with aside(logger, f"приглашение {ref['friend_id']}"):
-            n += await check(ref["friend_id"], bot)
+            n += await check(ref["friend_id"], None if study_break.active() else bot)
     return n
 
 
