@@ -37,8 +37,9 @@ String freshNotifySummary(Map data) {
   return '$what · тихо с ${q['from'] ?? '23:00'}';
 }
 
-/// Куда ведёт строка ленты: вкладка по имени из пуша (shell.dart: tabByName).
+/// Действия ленты и системного пуша обрабатывает Shell.
 String? inboxAction(String? tab) => switch (tab) {
+  AppPush.newYearTab => 'Открыть открытку',
   'today' => 'Открыть «Сегодня»',
   'week' => 'Открыть «Неделю»',
   'deadlines' => 'Открыть «Сдать»',
@@ -148,7 +149,7 @@ class _InboxBody extends StatelessWidget {
   void _open(BuildContext context, String? tab) {
     if (inboxAction(tab) == null) return;
     tick();
-    AppPush.tab.value = tab; // оболочка закроет экраны поверх и откроет вкладку, как у пуша
+    AppPush.tab.value = tab;
   }
 
   @override
