@@ -25,6 +25,46 @@ pytestmark = pytest.mark.skipif(sync_playwright is None or not os.path.exists(CH
                                 reason="нужны Playwright и Chromium")
 
 
+def test_postcard_control_cannot_scroll_the_picture():
+    """Центрирование кнопки не должно прокручивать рисунок вслед за слоем снега."""
+    site = Path(__file__).resolve().parents[1] / "webapp" / "static" / "site"
+    base = "https://postcard.test/site/"
+    files = {base + f.name: f for f in site.glob("new-year-2027.*")}
+    files.update({base + "fonts/" + f.name: f for f in (site / "fonts").glob("*.woff2")})
+
+    def local(route):
+        path = files.get(route.request.url)
+        if path is None:
+            route.abort()
+        else:
+            route.fulfill(path=path)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=CHROMIUM)
+        try:
+            page = browser.new_page(reduced_motion="no-preference")
+            page.route("**/*", local)
+            page.goto(base + "new-year-2027.html")
+            page.evaluate("document.fonts.ready.then(() => true)")
+            assert page.locator("figure img").evaluate("img => img.naturalWidth > 0")
+            toggle = page.get_by_role("checkbox", name="Остановить снег")
+            for width, height in ((390, 844), (844, 390), (320, 568)):
+                page.set_viewport_size({"width": width, "height": height})
+                toggle.evaluate("el => el.scrollIntoView({block:'center', inline:'center'})")
+                toggle.focus()
+                was_paused = toggle.is_checked()
+                page.keyboard.press("Space")
+                assert toggle.is_checked() != was_paused
+                assert page.locator("figure").evaluate("""f => {
+                    const image = f.querySelector("img").getBoundingClientRect();
+                    const frame = f.getBoundingClientRect();
+                    return f.scrollTop === 0 && f.scrollLeft === 0
+                        && Math.abs(image.top - frame.top) < 1 && Math.abs(image.left - frame.left) < 1;
+                }"""), (width, height)
+        finally:
+            browser.close()
+
+
 def test_submission_requires_explicit_confirmation():
     """Результат без state не должен превращаться в успех даже при наличии status."""
     root = Path(__file__).resolve().parents[1] / "webapp" / "static"

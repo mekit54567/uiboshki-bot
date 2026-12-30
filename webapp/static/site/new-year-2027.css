@@ -58,6 +58,9 @@ figure img { width:100%; height:auto; display:block; font-size:1rem }
   border-radius:50%;
 }
 .snow,.snow i { position:absolute; inset:0; pointer-events:none }
+/* Снежинки выходят за рамку. Ограничиваем их собственным слоем, чтобы
+   при фокусе на кнопке браузер не прокручивал рисунок вместе с ними. */
+.snow { overflow:hidden; overflow:clip }
 .snow i {
   top:-110%;
   bottom:-5%;
