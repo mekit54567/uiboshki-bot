@@ -7,8 +7,8 @@ from kapibara.core.utils import TZ
 from kapibara.features.deadlines import reminders, soon
 from kapibara.features.notifications import quiz_alerts
 
-START = datetime(2027, 1, 1, tzinfo=TZ)
-RETURN = datetime(2027, 1, 7, tzinfo=TZ)
+START = datetime(2026, 12, 30, tzinfo=TZ)
+RETURN = datetime(2027, 1, 8, tzinfo=TZ)
 QUIZ = "https://online-edu.mirea.ru/mod/quiz/view.php?id=501"
 
 
@@ -24,8 +24,10 @@ class Bot:
 async def test_restart_after_holidays_claims_old_reminders_but_delivers_only_fresh(db):
     bot = Bot()
     did = await db.add_deadline("Практика", "", "2027-01-11", "16:00", 0)
-    for at in ("2027-01-01 09:00", "2027-01-06 23:59", "2027-01-07 00:01", "2027-01-10 14:00"):
-        await db.add_deadline_reminder(7, did, at)
+    # На одно задание можно поставить не больше пяти напоминаний.
+    for at in ("2026-12-30 00:00", "2026-12-31 16:00", "2027-01-07 23:59",
+               "2027-01-08 00:01", "2027-01-10 14:00"):
+        assert await db.add_deadline_reminder(7, did, at)
     for _ in range(2):
         await reminders.send_due(bot, RETURN + timedelta(minutes=1))
     assert len(bot.sent) == 1
@@ -33,13 +35,13 @@ async def test_restart_after_holidays_claims_old_reminders_but_delivers_only_fre
 
 
 def test_late_jobs_do_not_cross_the_end_of_the_pause():
-    old = {"id": 8, "due_date": "2027-01-07", "due_time": "00:59", "description": QUIZ}
+    old = {"id": 8, "due_date": "2027-01-08", "due_time": "00:59", "description": QUIZ}
     fresh = {**old, "due_time": "01:00"}
     now = RETURN + timedelta(minutes=1)
     assert not soon.is_due(old, 1, now)
     assert soon.is_due(fresh, 1, now)
-    assert not quiz_alerts.due_now([old], {501: "2027-01-06 23:59"}, now)
-    items = quiz_alerts.due_now([fresh], {501: "2027-01-07 00:00"}, now)
+    assert not quiz_alerts.due_now([old], {501: "2027-01-07 23:59"}, now)
+    items = quiz_alerts.due_now([fresh], {501: "2027-01-08 00:00"}, now)
     assert {q[1] for q in items} == {"open", "r60"}
 
 
@@ -52,19 +54,22 @@ def during(monkeypatch):
     return clock
 
 
-def test_only_first_six_days_of_january_in_moscow(during):
+def test_nine_day_pause_crosses_the_year_in_moscow(during):
     from kapibara.features.notifications import study_break as pause
 
     before = START.astimezone(UTC) - timedelta(microseconds=1)
     after = RETURN.astimezone(UTC)
     assert not pause.active(before)
+    assert pause.active(datetime(2026, 12, 29, 21, tzinfo=UTC))
     assert pause.active(datetime(2026, 12, 31, 21, tzinfo=UTC))
     assert pause.active(after - timedelta(microseconds=1))
-    assert not pause.active(datetime(2027, 1, 6, 21, tzinfo=UTC))
+    assert pause.active(datetime(2027, 1, 6, 21, tzinfo=UTC))
+    assert not pause.active(datetime(2027, 1, 7, 21, tzinfo=UTC))
+    assert not pause.active(datetime(2027, 12, 30, tzinfo=TZ))
     assert not pause.active(datetime(2028, 1, 2, tzinfo=TZ))
     assert not pause.active(datetime(2027, 2, 4, tzinfo=TZ))
     assert not pause.active(datetime(2027, 1, 11, tzinfo=TZ))
-    assert all(pause.active(datetime(2027, 1, day, 0, 0)) for day in range(1, 7))
+    assert all(pause.active(datetime(2026, 12, 30) + timedelta(days=i)) for i in range(9))
     during[0] = before
     assert pause.lifetime("lesson", 3600) == 0
     during[0] = START - timedelta(hours=3)
@@ -73,10 +78,13 @@ def test_only_first_six_days_of_january_in_moscow(during):
     assert pause.lifetime("lesson", 3600) == 3600
 
 
+@pytest.mark.parametrize("offset", [0, 1, 2, 8])
 @pytest.mark.asyncio
-async def test_all_study_channels_and_feed_are_quiet_even_for_urgent(db, during, monkeypatch):
+async def test_all_study_channels_and_feed_are_quiet_even_for_urgent(db, during, monkeypatch, offset):
     from database import inbox
     from kapibara.features.notifications import delivery, app_push
+
+    during[0] = START + timedelta(days=offset, hours=12)
 
     async def fail_if_called(*args, **kwargs):
         pytest.fail("Запрос на доставку во время паузы")
@@ -187,7 +195,7 @@ async def test_changes_are_visible_but_no_group_digest_or_replay(db, during, mon
         return b""
 
     item = {"summary": "ЛК Анализ", "time": "09:00–10:30", "location": "101"}
-    day = "2027-01-07"
+    day = "2027-01-08"
     bot = Bot()
     await db.save_schedule_snapshot(day, [item.copy()])
     item["location"] = "102"
@@ -317,8 +325,8 @@ async def test_sync_after_restart_skips_previously_opened_quiz_but_sends_new_ite
     fresh = await db.add_deadline("Тест Б", QUIZ.replace("501", "502"), "2099-01-11", "17:00", 0, external_id="sdo:2")
     work = await db.add_deadline("Практика", "", "2099-01-11", "17:00", 0, external_id="sdo:3")
     await quiz_alerts.note_opens([
-        {"calendar": True, "description": QUIZ, "opens": "2027-01-06 23:59"},
-        {"calendar": True, "description": QUIZ.replace("501", "502"), "opens": "2027-01-07 00:00"},
+        {"calendar": True, "description": QUIZ, "opens": "2027-01-07 23:59"},
+        {"calendar": True, "description": QUIZ.replace("501", "502"), "opens": "2027-01-08 00:00"},
     ], now=during[0])
     bot = Bot()
     assert await new_tasks.announce(bot, [old]) == 0

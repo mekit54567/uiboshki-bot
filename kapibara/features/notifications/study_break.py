@@ -4,8 +4,8 @@ from datetime import datetime
 
 from kapibara.core.utils import TZ
 
-START = datetime(2027, 1, 1, tzinfo=TZ)
-END = datetime(2027, 1, 7, tzinfo=TZ)
+START = datetime(2026, 12, 30, tzinfo=TZ)
+END = datetime(2027, 1, 8, tzinfo=TZ)
 STUDY = frozenset({
     "morning", "evening", "weekly", "lesson", "lessons",
     "deadlines", "new_tasks", "quiz", "grades",
