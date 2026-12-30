@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../achievements/store.dart';
 import '../achievements/ui.dart';
@@ -51,6 +52,8 @@ int tabByName(String? name) => switch (name) {
 };
 
 class Shell extends StatefulWidget {
+  static Future<bool> Function(Uri) openCard = (uri) => launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+
   final Api api;
   final ValueChanged<FontChoice> onFont;
   final ValueChanged<ThemeChoice>? onTheme;
@@ -186,6 +189,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _visit();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _ensureGroup();
+      if (!mounted) return;
+      _cardReady = true;
+      unawaited(_openPendingCard());
       unawaited(PlusBonus.sendRef(widget.api)); // после согласия: до него API закрыт
       unawaited(AppPush.start(widget.api)); // нажатое уведомление, новый токен телефона
       await _maybeTour();
@@ -196,11 +202,37 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     });
   }
 
-  /// Нажали уведомление приложения — его вкладка (как `?tab=` у веб-пуша).
+  /// Открытка поверх текущего экрана. После закрытия остаются лента, лист или тур.
+  bool _cardReady = false, _cardPending = false, _openingCard = false;
+
+  Future<void> _openPendingCard() async {
+    if (!_cardPending || !_cardReady) return;
+    // При холодном старте нажатие может прийти до появления окна приложения.
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null && state != AppLifecycleState.resumed) return;
+    _cardPending = false;
+    _openingCard = true;
+    try {
+      if (await Shell.openCard(Uri.parse('https://www.uiboshki.ru/site/new-year-2027.html'))) return;
+    } on Exception {
+      // Браузер недоступен. Повторить можно нажатием в ленте.
+    } finally {
+      _openingCard = false;
+    }
+    if (mounted) showToast(context, 'Не удалось открыть открытку. Попробуй ещё раз.', kind: ToastKind.error);
+  }
+
   void _pushTab() {
     final t = AppPush.tab.value;
     if (t == null || !mounted) return;
     AppPush.tab.value = null;
+    if (t == AppPush.newYearTab) {
+      if (_openingCard) return;
+      _cardPending = true;
+      unawaited(_openPendingCard());
+      return;
+    }
+    _cardPending = false;
     Navigator.of(context).popUntil((r) => r.isFirst);
     _open(tabByName(t));
   }
@@ -222,6 +254,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(_openPendingCard());
       _visit();
       _sdoRefresh();
       _darkCheck(); // вернулся назавтра — ещё один тёмный день

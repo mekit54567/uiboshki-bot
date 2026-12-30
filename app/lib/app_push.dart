@@ -95,7 +95,10 @@ class AppPush {
       ? _ChannelDevice()
       : null;
 
-  /// Вкладка из нажатого уведомления — Shell переключается на неё.
+  /// Команда для открытки. Адрес знает только приложение.
+  static const newYearTab = 'newyear27';
+
+  /// Вкладка или действие из нажатого уведомления.
   static final tab = ValueNotifier<String?>(null);
 
   static const _prefs = 'uib_app_push'; // {"platform","token"} — включено на этом телефоне

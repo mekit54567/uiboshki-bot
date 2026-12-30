@@ -71,6 +71,7 @@ const mrPush = {
 function nfQuietRange(d) { const q = (d && d.quiet_hours) || {}; return `${q.from || "23:00"} – ${q.to || "07:30"}`; }
 /** Куда ведёт строка ленты (inboxAction). */
 function nfAction(tab) {
+  if (tab === "newyear27") return "Открыть открытку";
   return { today: "Открыть «Сегодня»", week: "Открыть «Неделю»", deadlines: "Открыть «Сдать»", sdo: "Открыть «Учёбу»", study: "Открыть «Учёбу»" }[tab] || null;
 }
 /** «Сегодня», «Вчера», «8 октября» (inboxDay). */
@@ -130,6 +131,10 @@ window.openInbox = function openInbox(onClose) {
         const tab = b.dataset.tab;
         if (!nfAction(tab)) return;
         tick();
+        if (tab === "newyear27") {
+          location.assign("/site/new-year-2027.html");
+          return;
+        }
         Nav.popAll();                       // как нажатый пуш: экраны поверх закрыть, открыть вкладку
         Tabs.show(tabByName(tab));
       },
