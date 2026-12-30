@@ -454,3 +454,80 @@ async def test_quiet_preference_and_expired_window_are_not_overridden(db, clock,
         assert not study_break.lifetime(postcard.KIND, 3600)
     assert await inbox.unread(10) == 0
     channels.send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_401", [False, True], ids=["initial", "refresh"])
+@pytest.mark.parametrize("change", ["unsubscribe", "reregister", "important", "expired", "unchanged"])
+async def test_postcard_rechecks_fcm_target_after_oauth(db, clock, monkeypatch, after_401, change):
+    from database.app_push import get_app_pushes
+    from kapibara.core import crypto
+
+    await register(db, 10, tg_copy=False)
+    key = crypto.encrypt(app_push._b64u(bytes(range(32))))
+    assert await save_app_push(10, "fcm", "device", key)
+    original, = await get_app_pushes(10)
+    await save_push_sub(10, "https://push.invalid/10", "test", "test")
+    bot = AsyncMock()
+    web = AsyncMock(return_value=201)
+    monkeypatch.setattr(webpush, "send", web)
+    monkeypatch.setattr(app_push, "_fcm_account", lambda: {"project_id": "test"})
+    monkeypatch.setattr(app_push, "_fcm_token", {"value": "", "until": 0.0, "email": ""})
+    request = AsyncMock(side_effect=[(401, {}), (200, {})] if after_401 else [(200, {})])
+    monkeypatch.setattr(app_push, "_request", request)
+
+    async def authorize(account):
+        if after_401 and not request.await_count:
+            return "expired"
+        if change == "unsubscribe":
+            await db.set_subscription(10, 0)
+        elif change == "reregister":
+            # Тот же человек и токен. Новая регистрация отменяет прежнюю.
+            assert await save_app_push(10, "fcm", "device", key)
+        elif change == "important":
+            await db.set_notify(10, prefs.PROFILES["important"])
+        elif change == "expired":
+            clock[0] = postcard.END
+        return "fresh"
+
+    access = AsyncMock(side_effect=authorize)
+    monkeypatch.setattr(app_push, "_fcm_access", access)
+    assert await issue(bot, 10) == ("app" if change == "unchanged" else "inbox")
+    assert await issue(bot, 10) == "skip"
+    assert access.await_count == (2 if after_401 else 1)
+    expected = ["Bearer expired"] if after_401 else []
+    if change == "unchanged":
+        expected.append("Bearer fresh")
+    assert [c.kwargs["headers"]["Authorization"] for c in request.await_args_list] == expected
+    current, = await get_app_pushes(10)
+    assert (current["id"] != original["id"]) == (change == "reregister")
+    web.assert_not_called()
+    bot.send_message.assert_not_called()
+    assert await inbox.unread(10) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("message", "outcome"), [
+    ("Bad Request: chat not found", "app"),
+    ("CHAT NOT FOUND", "app"),
+    ("Bad Request: chat not found in results", "unknown"),
+    ("Bad Request: can't parse entities", "unknown"),
+])
+async def test_postcard_telegram_bad_request_fallback(db, clock, channels, message, outcome):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import SendMessage
+
+    await register(db, 10, tg_copy=True)
+    assert await save_app_push(10, "apns", "one", "test")
+    channels.send_message.side_effect = TelegramBadRequest(
+        method=SendMessage(chat_id=10, text=postcard.MESSAGE), message=message)
+    assert await issue(channels, 10) == outcome
+    assert await issue(channels, 10) == "skip"
+    channels.send_message.assert_awaited_once()
+    if outcome == "app":
+        channels.mobile.assert_awaited_once()
+        assert channels.mobile.await_args.args[0]["token"] == "one"
+    else:
+        channels.mobile.assert_not_called()
+    channels.web.assert_not_called()
+    assert await inbox.unread(10) == 1

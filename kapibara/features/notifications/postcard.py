@@ -1,8 +1,9 @@
 """Разовое поздравление. Внешнее уведомление получает только один канал человека."""
 
 import logging
+from functools import partial
 
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from kapibara.core.errors import EXTERNAL
@@ -78,7 +79,12 @@ async def _send_mobile(uid: int, raw: str | None, rows: list[dict]) -> str | Non
     for phone in sorted(rows, key=lambda p: p["id"], reverse=True):
         if not await _current(uid, raw, phone):
             return "inbox"
-        result = await app_push.send(phone, {"title": TITLE, "body": BODY, "tag": KIND, "tab": KIND})
+        result = await app_push.send(
+            phone, {"title": TITLE, "body": BODY, "tag": KIND, "tab": KIND},
+            recheck_fcm=partial(_current, uid, raw, phone),
+        )
+        if result == "hidden":
+            return "inbox"
         if result != app_push.GONE:
             return "app" if result == app_push.OK else "unknown"
         await delete_app_push(phone["platform"], phone["token"], uid, only_id=phone["id"])
@@ -124,6 +130,12 @@ async def deliver_one(bot, uid: int) -> str:
                     await bot.send_message(uid, MESSAGE, parse_mode="HTML", reply_markup=_button())
                     return "telegram"
                 except TelegramForbiddenError:
+                    continue
+                except TelegramBadRequest as exc:
+                    # Отсутствие чата однозначно исключает доставку. Прочие
+                    # ошибки не дают основания слать ещё одно уведомление.
+                    if exc.message.strip().casefold() not in ("chat not found", "bad request: chat not found"):
+                        raise
                     continue
             else:
                 continue
