@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
@@ -188,14 +189,18 @@ def _fcm_gone(code: int, body: dict) -> bool:
     return code == 400 and "registration token" in str(err.get("message", "")).lower()
 
 
-async def send_fcm(token: str, env: dict, tag: str = "") -> str:
+async def send_fcm(token: str, env: dict, tag: str = "", *,
+                   recheck: Callable[[], Awaitable[bool]] | None = None) -> str:
     acc = _fcm_account()
     if acc is None:
         return ERROR
     url = FCM_URL.format(project=acc["project_id"])
     for attempt in range(2):
         bearer = await _fcm_access(acc)
-        # Авторизация в Google и повтор после 401 тоже могут пересечь границу паузы.
+        # Пока ждали Google, подписку могли отозвать. Повтор после 401 тоже
+        # требует свежей проверки. Время сверяем после последнего ожидания.
+        if recheck is not None and not await recheck():
+            return "hidden"
         ttl = study_break.lifetime(tag, TTL)
         if not ttl:
             return "hidden"
@@ -292,7 +297,7 @@ async def send_apns(token: str, env: dict, tag: str = "") -> str:
 
 # ── Отправка человеку ────────────────────────────────────────────────────────
 
-async def send(row: dict, data: dict) -> str:
+async def send(row: dict, data: dict, *, recheck_fcm: Callable[[], Awaitable[bool]] | None = None) -> str:
     """Одно устройство (строка app_push) → ok / gone / error / hidden."""
     from kapibara.core import crypto
     key = parse_key(crypto.decrypt(row["key_enc"]) or "")
@@ -300,7 +305,7 @@ async def send(row: dict, data: dict) -> str:
         return GONE                                    # ключ не читается — пусть приложение подпишется заново
     env = envelope({k: data.get(k) or "" for k in ("title", "body", "tab", "tag")}, key)
     if row["platform"] == "fcm":
-        return await send_fcm(row["token"], env, data.get("tag") or "")
+        return await send_fcm(row["token"], env, data.get("tag") or "", recheck=recheck_fcm)
     if row["platform"] == "rustore":
         return await send_rustore(row["token"], env, data.get("tag") or "")
     if row["platform"] == "apns":
