@@ -64,11 +64,17 @@ async def send_due(bot, now: datetime | None = None):
     from kapibara.core.telegram import app_button
     from kapibara.core.utils import esc
     now = now or datetime.now(TZ)
+    # В базе сохраняется местное время Москвы.
+    now = now.astimezone(TZ) if now.tzinfo is not None else now.replace(tzinfo=TZ)
+    cutoff = study_break.END.strftime(FMT) if now >= study_break.END else None
     for item in await due_deadline_reminders(now.strftime(FMT)):
         uid = item["user_id"]
         r = await claim_deadline_reminder(uid, item["deadline_id"], item["remind_at"])
         # Забираем запись штатно, даже если проверка впервые запустилась уже после перерыва.
-        if r is None or study_break.active(now) or study_break.skipped_stamp(item["remind_at"]):
+        if r is None or study_break.active(now):
+            continue
+        # После долгого простоя не переносим через всю паузу и старые напоминания до её начала.
+        if cutoff and item["remind_at"] < cutoff:
             continue
         # До обращения к службе доставки транзакция уже завершена.
         due = datetime.strptime(r["due_date"], "%Y-%m-%d").date()

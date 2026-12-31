@@ -53,11 +53,12 @@ def _num(x: float) -> str:
 def _week(raw: bytes, monday: date, deadlines: list[dict], home: str | None):
     """Разбор недели: (дни [(день, пар, начало, чужие корпуса)], всего, свободные, сроки недели)."""
     from kapibara.features.notifications import prefs as notify_prefs
+    from kapibara.features.notifications.evening_digest import is_digest_lesson
     from kapibara.features.schedule.parser import lessons_for_date
     days, total, free = [], 0, []
-    for i in range(6):
+    for i in range(7):
         d = monday + timedelta(days=i)
-        lessons = lessons_for_date(raw, d)
+        lessons = [l for l in lessons_for_date(raw, d) if is_digest_lesson(l.get("start"), l.get("kind"))]
         pairs = sum(l["pairs"] for l in lessons)
         if not pairs:
             free.append(DAYS[i])
@@ -115,7 +116,8 @@ def build(raw: bytes, monday: date, deadlines: list[dict], home: str | None,
         for day, pairs, start, campuses in days:
             word = "пара" if pairs == 1 else ("пары" if pairs < 5 else "пар")
             where = f" · 📍 {', '.join(campuses)}" if campuses else ""
-            out.append(f"<b>{day}</b> — {pairs} {word}, с {start}{where}")
+            when = f"с {start}" if start else "время не указано"
+            out.append(f"<b>{day}</b> — {pairs} {word}, {when}{where}")
     else:
         out.append("Пар на неделе нет 🎉")
     if grades:
