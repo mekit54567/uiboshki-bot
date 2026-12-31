@@ -362,6 +362,11 @@ def test_group_changed_in_another_tab(endpoint, reply):
                 Prefs.set("uib_cache:chats", "свой чат");
                 Prefs.set("uib_cache:/sdo/grades", "старая группа");
             }""")
+            # Между вкладками запись и её видимость могут приходиться на разные такты.
+            second.wait_for_function(
+                """() => Api.token === "same" && Prefs.get("uib_cache:/sdo/grades") === "старая группа" """,
+                polling=25, timeout=5000,
+            )
             for phase in ("headers", "body", "offline"):
                 first.evaluate("""async phase => {
                     let started;
@@ -378,20 +383,30 @@ def test_group_changed_in_another_tab(endpoint, reply):
                     window.pending = Api.get("/today").then(data => data.group, e => e.status);
                     await ready;
                 }""", phase)
-                second.evaluate("""async ([endpoint, reply]) => {
+                stamp = second.evaluate("""async ([endpoint, reply]) => {
                     window.fetch = async () => new Response(JSON.stringify(reply));
                     await Api.post(endpoint);
                     window.fetch = async () => new Response(JSON.stringify({group:"Б"}));
                     await Api.get("/today");
+                    return Api.groupStamp;
                 }""", [endpoint, reply])
-                result = first.evaluate("""async () => {
+                # Сначала только метка. Старый ответ обязан отклоняться и без свежего кэша.
+                first.wait_for_function("s => !!s && Api.groupStamp === s", arg=stamp, polling=25, timeout=5000)
+                status = first.evaluate("""async () => {
                     window.finish();
-                    const status = await window.pending;
+                    return await window.pending;
+                }""")
+                assert status == 409, phase
+                first.wait_for_function(
+                    """s => Api.groupStamp === s && Api.cached("/today")?.group === "Б" """,
+                    arg=stamp, polling=25, timeout=5000,
+                )
+                result = first.evaluate("""async () => {
                     window.fetch = async () => { throw new TypeError("offline"); };
-                    return [status, (await Api.get("/today")).group, Api.token,
+                    return [(await Api.get("/today")).group, Api.token,
                             Prefs.get("uib_cache:chats"), Prefs.get("uib_cache:/sdo/grades")];
                 }""")
-                assert result == [409, "Б", "same", "свой чат", None], phase
+                assert result == ["Б", "same", "свой чат", None], phase
                 assert second.evaluate("Api.cached('/today').group") == "Б"
             second.evaluate("""async () => {
                 window.fetch = async () => new Response('{"group_changed":false}');
@@ -401,6 +416,7 @@ def test_group_changed_in_another_tab(endpoint, reply):
             first.add_script_tag(path=STATIC / "app-html/js/core.js")
             assert first.evaluate("Api.cached('/today').group") == "Б"
             first.evaluate("Api.token = null")
-            assert second.evaluate("Api.cached('/today') === undefined")
+            second.wait_for_function("() => Api.token === null && Api.cached('/today') === undefined",
+                                     polling=25, timeout=5000)
         finally:
             browser.close()

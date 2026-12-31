@@ -30,7 +30,7 @@ from kapibara.features.schedule.format import (  # noqa: F401
     _human_date, _keycap, _split_kind,
 )
 from kapibara.features.schedule.events import (  # noqa: F401
-    TEACHER_RE, parse_events_for_date, lessons_for_date, week_number, week_overview, target_weeks,
+    TEACHER_RE, is_period_marker, parse_events_for_date, lessons_for_date, week_number, week_overview, target_weeks,
     summarize_target, list_upcoming_events, occurrences_between,
 )
 
@@ -266,7 +266,7 @@ async def get_group_subjects(days_back: int = 14, days_ahead: int = 28, group_id
     names = set()
     for component in occurrences_between(raw, start, end):
         summary = str(component.get("SUMMARY", ""))
-        if not summary or summary.strip().endswith("неделя"):
+        if not summary.strip() or is_period_marker(summary, getattr(component.get("DTSTART"), "dt", None)):
             continue
         title, _, _ = _split_kind(summary)
         if title:
@@ -296,11 +296,17 @@ def format_target_schedule(raw: bytes, target_type: int, days: int = 14) -> str:
 
 
 def _format_week(raw: bytes, monday: date, label: str) -> str:
-    saturday = monday + timedelta(days=5)
-    span = (f"{monday.day}–{_human_date(saturday)}" if monday.month == saturday.month
-            else f"{_human_date(monday)} – {_human_date(saturday)}")
-    days = [format_day(parse_events_for_date(raw, monday + timedelta(days=i)), monday + timedelta(days=i), compact=True)
-            for i in range(6)]
+    days = []
+    last = monday
+    for i in range(7):
+        day = monday + timedelta(days=i)
+        events = parse_events_for_date(raw, day)
+        if i == 6 and not events:
+            break
+        days.append(format_day(events, day, compact=True))
+        last = day
+    span = (f"{monday.day}–{_human_date(last)}" if monday.month == last.month
+            else f"{_human_date(monday)} – {_human_date(last)}")
     return f"📆 <b>{label}</b> · {span}\n\n" + "\n\n".join(days)
 
 
