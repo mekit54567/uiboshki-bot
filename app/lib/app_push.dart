@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -101,7 +102,7 @@ class AppPush {
   /// Вкладка или действие из нажатого уведомления.
   static final tab = ValueNotifier<String?>(null);
 
-  static const _prefs = 'uib_app_push'; // {"platform","token"} — включено на этом телефоне
+  static const _prefs = 'uib_app_push'; // platform, token, owner (нет у старых установок)
 
   /// Порядок: iPhone — APNs; Android — FCM, без сервисов Google — RuStore.
   static const order = ['apns', 'fcm', 'rustore'];
@@ -110,7 +111,9 @@ class AppPush {
     final raw = (await SharedPreferences.getInstance()).getString(_prefs);
     if (raw == null) return null;
     try {
-      return Map<String, String>.from(jsonDecode(raw) as Map);
+      final saved = Map<String, String>.from(jsonDecode(raw) as Map);
+      if (!order.contains(saved['platform']) || (saved['token'] ?? '').isEmpty) return null;
+      return saved;
     } catch (_) {
       return null;
     }
@@ -118,7 +121,8 @@ class AppPush {
 
   static Future<void> _save(Map<String, String>? v) async {
     final p = await SharedPreferences.getInstance();
-    v == null ? await p.remove(_prefs) : await p.setString(_prefs, jsonEncode(v));
+    final ok = v == null ? await p.remove(_prefs) : await p.setString(_prefs, jsonEncode(v));
+    if (!ok) throw PushError('Не удалось сохранить настройку уведомлений');
   }
 
   /// Новый ключ AES-256 в base64 — свой на каждое включение.
@@ -148,7 +152,11 @@ class AppPush {
   /// on / off / denied (запрещены в настройках телефона) / unsupported.
   static Future<String> state(Api api) async {
     try {
-      if (await _saved() != null) return 'on';
+      final d = device;
+      if (d == null) return 'unsupported';
+      final op = _PushOperation(api, d, _change);
+      final saved = await _saved();
+      if (op.active && saved != null && op.owns(saved)) return 'on';
       if (await platform(api) == null) return 'unsupported';
       return 'off';
     } catch (_) {
@@ -156,132 +164,305 @@ class AppPush {
     }
   }
 
-  /// Включить: разрешение → токен → свой ключ → сервер. → новое состояние.
+  // One native identity per installation. A logout, deletion or a new explicit
+  // choice invalidates pending work before any platform or network await.
+  static int _change = 0, _listener = 0, _observation = 0;
+  static (Api, int)? _attached;
+  static (Api, int)? _leaving;
+  static PushDevice? _draining;
+  static Future<void>? _tail;
+  static final _orphanClear = Expando<Future<void>>();
+
+  // Serialize only writes. An outstanding permission prompt or device token
+  // request must never prevent logout. Failures do not poison the next task.
+  static Future<T> _write<T>(Future<T> Function() body) async {
+    final prior = _tail;
+    final done = Completer<void>();
+    _tail = done.future;
+    try {
+      if (prior != null) await prior;
+      return await body();
+    } finally {
+      if (identical(_tail, done.future)) _tail = null;
+      done.complete();
+    }
+  }
+
+  /// Включить только по явной команде и только для начавшего её входа.
   static Future<String> enable(Api api) async {
     final d = device;
+    if (d == null) return 'unsupported';
+    final op = _PushOperation(api, d, ++_change);
+    if (!op.active) return 'off';
     final all = await platforms(api);
-    if (d == null || all.isEmpty) return 'unsupported';
-    if (!await d.permission()) return 'denied';
-    // Google не выдал токен (телефон без его сервисов) — пробуем RuStore
-    String? p, token;
+    if (!op.active) return 'off';
+    if (all.isEmpty) return 'unsupported';
+    final allowed = await d.permission();
+    if (!op.active) return 'off';
+    if (!allowed) {
+      await disable(api);
+      return 'denied';
+    }
     Object? error;
-    for (final candidate in all) {
+    for (final platform in all) {
+      if (!op.active) return 'off';
+      String? token;
       try {
-        token = await d.token(candidate);
+        token = await d.token(platform);
       } catch (e) {
         error = e;
         continue;
       }
+      if (!op.active) return 'off';
       if (token != null && token.isNotEmpty) {
-        p = candidate;
-        break;
+        return _register(op, platform, token);
       }
     }
-    if (p == null || token == null) {
-      throw PushError(
-        error is PlatformException ? (error.message ?? 'Телефон не выдал токен') : 'Телефон не выдал токен',
-      );
-    }
-    final key = newKey();
-    await d.setKey(key);
-    await api.post('/push/app/subscribe', {'platform': p, 'token': token, 'key': key});
-    await _save({'platform': p, 'token': token});
-    return 'on';
+    if (!op.active) return 'off';
+    throw PushError(
+      error is PlatformException ? (error.message ?? 'Телефон не выдал токен') : 'Телефон не выдал токен',
+    );
   }
 
-  /// Выключить: сервер забывает токен, телефон — ключ.
+  /// Отключаем только эту установку. Смена входа запрещает сетевой запрос
+  /// от имени нового пользователя, но локальный ключ всё равно нужно стереть.
   static Future<String> disable(Api api) async {
-    final s = await _saved();
-    if (s != null) {
+    final d = device;
+    if (d == null) return 'off';
+    final op = _PushOperation(api, d, ++_change);
+    return _write(() async {
+      String? platform;
       try {
-        await api.post('/push/app/unsubscribe', {'platform': s['platform'], 'token': s['token']});
+        final saved = await _saved();
+        platform = saved?['platform'];
+        if (saved != null && op.sameSession && op.owns(saved)) {
+          await _unsubscribe(api, platform!, saved['token']!);
+        }
       } finally {
-        await _forgetLocal(s['platform']);
+        await _erase(d, platform);
       }
-    }
-    return 'off';
+      return 'off';
+    });
   }
 
-  /// Выход из аккаунта: отписаться, пока вход ещё действует; сеть не ответила —
-  /// всё равно стереть ключ (сервер сам забудет токен, когда сервис скажет «нет такого»).
+  static Future<void> _unsubscribe(Api api, String platform, String token) async {
+    await api.post('/push/app/unsubscribe', {'platform': platform, 'token': token});
+  }
+
+  /// На время выхода ни старый слушатель, ни новый Shell не могут начать подписку.
   static Future<void> forget(Api api) async {
-    if (device == null) return;
+    _leaving = (api, api.sessionRevision.value);
+    clearPendingTap();
     try {
       await disable(api);
     } catch (_) {
-      await forgetLocal();
+      // disable always clears local state, including on an offline logout.
     }
   }
 
-  /// Удалили данные: на сервере записи уже стёрты — только телефон.
   static Future<void> forgetLocal() async {
-    if (device == null) return;
-    try {
-      final s = await _saved();
-      if (s != null) await _forgetLocal(s['platform']); // не включали — стирать нечего
-    } catch (_) {}
-  }
-
-  static Future<void> _forgetLocal(String? platform) async {
-    try {
-      await _save(null);
-    } finally {
-      try {
-        await device?.clear(platform);
-      } catch (_) {}
-    }
-  }
-
-  /// При запуске: включено, а токен сменился (сервис выдал новый, пока
-  /// приложение было закрыто) — сообщить серверу с прежним ключом нельзя, он
-  /// только на телефоне, поэтому заново: новый ключ и новый токен.
-  static Future<void> refresh(Api api) async {
-    final s = await _saved();
-    final d = device;
-    if (s == null || d == null) return;
-    try {
-      if (!await d.granted()) return;
-      final token = await d.token(s['platform']!);
-      if (token != null && token.isNotEmpty && token != s['token']) await _reRegister(api, s['platform']!, token);
-    } catch (_) {}
-  }
-
-  static Future<void> _reRegister(Api api, String platform, String token) async {
-    final key = newKey();
-    await device!.setKey(key);
-    await api.post('/push/app/subscribe', {'platform': platform, 'token': token, 'key': key});
-    await _save({'platform': platform, 'token': token});
-  }
-
-  static bool _listening = false;
-
-  /// Shell при запуске: нажатое уведомление, смена токена.
-  static Future<void> start(Api api) async {
+    ++_change;
     final d = device;
     if (d == null) return;
     try {
-      if (!_listening) {
-        _listening = true;
-        d.listen(
-          onTab: (t) {
-            tab.value = t;
-            unawaited(d.takeTab().catchError((_) => null)); // уже открыли — запомненное не нужно
-          },
-          onToken: (platform, token) async {
-            final s = await _saved();
-            if (s != null && s['platform'] == platform && s['token'] != token) {
-              try {
-                await _reRegister(api, platform, token);
-              } catch (_) {}
-            }
-          },
-        );
-      }
-      final t = await d.takeTab();
-      if (t != null && t.isNotEmpty) tab.value = t;
+      await _write(() async {
+        String? platform;
+        try {
+          platform = (await _saved())?['platform'];
+        } finally {
+          await _erase(d, platform);
+        }
+      });
     } catch (_) {}
-    unawaited(refresh(api));
   }
+
+  static Future<void> _erase(PushDevice d, String? platform) async {
+    try {
+      await _save(null);
+    } finally {
+      if (platform != null) {
+        await _clearKey(d, platform);
+      } else {
+        // A pre-upgrade setKey could have succeeded before saving preferences.
+        // Do not block sign-out on an absent plugin. No later key can race
+        // this cleanup, even when the new session starts immediately.
+        _orphanClear[d] ??= _clearKey(d, null).whenComplete(() {
+          _orphanClear[d] = null;
+        });
+      }
+    }
+  }
+
+  static Future<void> _clearKey(PushDevice d, String? platform) async {
+    try {
+      await d.clear(platform);
+    } catch (_) {}
+  }
+
+  /// A native token event is a hint, not proof of the token or its owner.
+  /// Re-read the current token even if the notification itself was delayed.
+  static Future<void> refresh(Api api, {String? platform}) async {
+    final d = device;
+    if (d == null) return;
+    final op = _PushOperation(api, d, _change);
+    if (!op.active) return;
+    try {
+      final saved = await _saved();
+      if (!op.active || saved == null) return;
+      if (!op.owns(saved)) {
+        await forgetLocal();
+        return;
+      }
+      final p = saved['platform']!;
+      if (platform != null && platform != p) return;
+      final observation = ++_observation;
+      final allowed = await d.granted();
+      if (!op.active || observation != _observation) return;
+      if (!allowed) {
+        await disable(api);
+        return;
+      }
+      final token = await d.token(p);
+      if (!op.active || observation != _observation || token == null || token.isEmpty) return;
+      if (token == saved['token']) return;
+      if (saved['owner'] == null) {
+        // Old installations keep receiving with an unchanged token. On rotation
+        // there is no proof of ownership, so require a fresh opt-in.
+        await disable(api);
+        return;
+      }
+      await _register(op, p, token, observation: observation);
+    } catch (_) {}
+  }
+
+  static Future<String> _register(_PushOperation op, String platform, String token, {int? observation}) async {
+    final clearing = _orphanClear[op.device];
+    if (clearing != null) await _waitForClear(clearing);
+    return _write(() async {
+      if (!op.active || observation != null && observation != _observation) return 'off';
+      // Cleanup may also have been queued just before this write.
+      final pending = _orphanClear[op.device];
+      if (pending != null) await _waitForClear(pending);
+      if (!op.active) return 'off';
+      if (observation != null) {
+        final saved = await _saved();
+        if (!op.active || saved == null || saved['owner'] != op.owner || saved['platform'] != platform) return 'off';
+        if (token == saved['token']) return 'on';
+      }
+      final allowed = await op.device.granted();
+      if (!op.active || observation != null && observation != _observation) return 'off';
+      if (!allowed) {
+        await _erase(op.device, platform);
+        return 'denied';
+      }
+      final key = newKey();
+      bool committed = false, sent = false;
+      try {
+        await op.device.setKey(key);
+        if (!op.active) return 'off';
+        sent = true;
+        await op.api.post('/push/app/subscribe', {'platform': platform, 'token': token, 'key': key});
+        if (!op.active) return 'off';
+        await _save({'platform': platform, 'token': token, 'owner': op.owner});
+        if (!op.active) return 'off';
+        committed = true;
+        return 'on';
+      } finally {
+        if (!committed) {
+          await _erase(op.device, platform);
+          if (sent && op.sameSession) {
+            try {
+              await _unsubscribe(op.api, platform, token);
+            } catch (_) {}
+          }
+        }
+      }
+    });
+  }
+
+  // Ограничиваем только ожидание. Сам барьер снимает _erase после ответа телефона.
+  static Future<void> _waitForClear(Future<void> pending) =>
+      pending.timeout(const Duration(seconds: 3), onTimeout: () => throw _PushClearTimeout());
+
+  /// При отсутствии входа очищаем и native pendingTab, и буфер Flutter.
+  /// Удаление слушателя оставило бы последнее событие для следующего входа.
+  static void clearPendingTap() {
+    ++_listener;
+    tab.value = null;
+    final d = device;
+    _draining = d;
+    if (d == null) return;
+    try {
+      d.listen(onTab: (_) {}, onToken: (_, _) {});
+      unawaited(d.takeTab().catchError((_) => null));
+    } catch (_) {}
+  }
+
+  /// Shell после проверки входа. Сохранённый вход при холодном старте
+  /// сохраняет и нажатие. Между аккаунтами старые команды не переносим.
+  static Future<void> start(Api api) async {
+    final d = device;
+    if (d == null) return;
+    final session = api.sessionRevision.value;
+    if (_attached != (api, session)) {
+      ++_change;
+      _attached = (api, session);
+    }
+    final listener = ++_listener;
+    bool current() =>
+        listener == _listener &&
+        identical(d, device) &&
+        api.token != null &&
+        api.sessionRevision.value == session &&
+        _leaving != (api, session);
+    if (!current()) return;
+    try {
+      if (identical(_draining, d)) {
+        // Let the sink consume queued channel events before replacing it.
+        await Future<void>.value();
+        if (!current()) return;
+        await d.takeTab();
+        if (!current()) return;
+        _draining = null;
+      }
+      var received = false;
+      d.listen(
+        onTab: (t) {
+          if (!current() || t.isEmpty) return;
+          received = true;
+          tab.value = t;
+          unawaited(d.takeTab().catchError((_) => null));
+        },
+        onToken: (platform, token) {
+          if (current() && token.isNotEmpty) unawaited(refresh(api, platform: platform));
+        },
+      );
+      final t = await d.takeTab();
+      if (current() && !received && t != null && t.isNotEmpty) tab.value = t;
+    } catch (_) {}
+    if (current()) unawaited(refresh(api));
+  }
+}
+
+class _PushOperation {
+  final Api api;
+  final PushDevice device;
+  final int change;
+  final int session;
+  final String? _token;
+
+  _PushOperation(this.api, this.device, this.change) : session = api.sessionRevision.value, _token = api.token;
+
+  // A local, domain-separated session fingerprint. Never store the bearer or the push key in preferences.
+  late final String owner = sha256.convert(utf8.encode('uiboshki/push/v1:$_token')).toString();
+
+  bool get sameSession => _token != null && _token == api.token && session == api.sessionRevision.value;
+  bool get active =>
+      sameSession &&
+      identical(device, AppPush.device) &&
+      change == AppPush._change &&
+      AppPush._leaving != (api, session);
+  bool owns(Map<String, String> saved) => saved['owner'] == owner || saved['owner'] == null && session == 0;
 }
 
 class PushError implements Exception {
@@ -289,4 +470,9 @@ class PushError implements Exception {
   const PushError(this.message);
   @override
   String toString() => message;
+}
+
+// errorText показывает только известное сообщение. Остальные ошибки плагина остаются скрытыми.
+class _PushClearTimeout extends ApiError implements PushError {
+  _PushClearTimeout() : super('Телефон ещё удаляет прежний ключ. Попробуй включить уведомления чуть позже.');
 }

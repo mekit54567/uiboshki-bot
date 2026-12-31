@@ -91,8 +91,8 @@ class _UiboAppState extends State<UiboApp> {
     super.initState();
     // Виджет переживает процесс. После прерванного выхода или потери входа
     // прежний снимок нужно убрать, даже если сеть недоступна.
-    widget.api.sessionRevision.addListener(_clearWidgets);
-    if (!_loggedIn) _clearWidgets();
+    widget.api.sessionRevision.addListener(_clearSessionState);
+    if (!_loggedIn) _clearSessionState();
     // опрос «какая тёмная лучше» (шаг 9): меняет вид и шлёт голос отсюда
     DarkVote.setLook = _setLook;
     DarkVote.look = () => _look;
@@ -127,11 +127,15 @@ class _UiboAppState extends State<UiboApp> {
     });
   }
 
-  void _clearWidgets() => unawaited(HomeWidgets.clear());
+  void _clearSessionState() {
+    AppPush.clearPendingTap();
+    unawaited(AppPush.forgetLocal());
+    unawaited(HomeWidgets.clear());
+  }
 
   @override
   void dispose() {
-    widget.api.sessionRevision.removeListener(_clearWidgets);
+    widget.api.sessionRevision.removeListener(_clearSessionState);
     _sun?.cancel();
     super.dispose();
   }
