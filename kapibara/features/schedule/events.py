@@ -109,6 +109,14 @@ def timed_event_summaries(ical_data: bytes) -> tuple[str, ...]:
         return _parsed_cal[2]
 
 
+def is_period_marker(summary: str, start: date | None) -> bool:
+    """Метки календаря одинаково исключаем из расписания и выбора предмета."""
+    if _WEEK_RE.fullmatch(summary):
+        return True
+    return (summary.strip().casefold() in {"сессия", "каникулы"}
+            and isinstance(start, date) and not isinstance(start, datetime))
+
+
 def parse_events_for_date(ical_data: bytes, target: date) -> list[dict]:
     midnight = datetime.combine(target, datetime.min.time(), tzinfo=TZ)
     events_raw = occurrences_between(ical_data, midnight, midnight + timedelta(days=1))
@@ -119,10 +127,7 @@ def parse_events_for_date(ical_data: bytes, target: date) -> list[dict]:
     for component in events_raw:
         summary = str(component.get("SUMMARY", "Без названия"))
         dtstart = component.get("DTSTART")
-        # Даты периода не отменяют консультации и экзамены внутри него.
-        period = (summary.strip().casefold() in {"сессия", "каникулы"} and dtstart is not None
-                  and isinstance(dtstart.dt, date) and not isinstance(dtstart.dt, datetime))
-        if _WEEK_RE.fullmatch(summary) or period:
+        if is_period_marker(summary, getattr(dtstart, "dt", None)):
             continue
         if hide and _split_kind(summary)[0] in hide:
             continue   # предмет по выбору, на который человек не ходит
