@@ -204,9 +204,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// Открытка поверх текущего экрана. После закрытия остаются лента, лист или тур.
   bool _cardReady = false, _cardPending = false, _openingCard = false;
+  int? _cardSession;
 
   Future<void> _openPendingCard() async {
     if (!_cardPending || !_cardReady) return;
+    if (widget.api.token == null || _cardSession != widget.api.sessionRevision.value) {
+      _cardPending = false;
+      return;
+    }
     // При холодном старте нажатие может прийти до появления окна приложения.
     final state = WidgetsBinding.instance.lifecycleState;
     if (state != null && state != AppLifecycleState.resumed) return;
@@ -228,6 +233,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     AppPush.tab.value = null;
     if (t == AppPush.newYearTab) {
       if (_openingCard) return;
+      _cardSession = widget.api.sessionRevision.value;
       _cardPending = true;
       unawaited(_openPendingCard());
       return;
