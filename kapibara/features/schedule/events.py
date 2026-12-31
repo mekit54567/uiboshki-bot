@@ -110,7 +110,8 @@ def timed_event_summaries(ical_data: bytes) -> tuple[str, ...]:
 
 
 def parse_events_for_date(ical_data: bytes, target: date) -> list[dict]:
-    events_raw = _occurrences(ical_data, target)
+    midnight = datetime.combine(target, datetime.min.time(), tzinfo=TZ)
+    events_raw = occurrences_between(ical_data, midnight, midnight + timedelta(days=1))
     events = []
 
     from kapibara.features.schedule.hidden import HIDE
@@ -118,10 +119,10 @@ def parse_events_for_date(ical_data: bytes, target: date) -> list[dict]:
     for component in events_raw:
         summary = str(component.get("SUMMARY", "Без названия"))
         dtstart = component.get("DTSTART")
-        # Всесуточная «Сессия» обозначает период, а не пару.
-        session_period = (summary.strip().casefold() == "сессия" and dtstart is not None
-                          and isinstance(dtstart.dt, date) and not isinstance(dtstart.dt, datetime))
-        if summary.strip().endswith("неделя") or session_period:
+        # Даты периода не отменяют консультации и экзамены внутри него.
+        period = (summary.strip().casefold() in {"сессия", "каникулы"} and dtstart is not None
+                  and isinstance(dtstart.dt, date) and not isinstance(dtstart.dt, datetime))
+        if _WEEK_RE.fullmatch(summary) or period:
             continue
         if hide and _split_kind(summary)[0] in hide:
             continue   # предмет по выбору, на который человек не ходит
@@ -140,6 +141,9 @@ def parse_events_for_date(ical_data: bytes, target: date) -> list[dict]:
                 if t.tzinfo is None:
                     t = t.replace(tzinfo=ZoneInfo("Europe/Moscow"))
                 t_msk = t.astimezone(TZ)
+                # Развёрнутое занятие относится ко дню начала, даже если пересекает полночь.
+                if t_msk.date() != target:
+                    continue
                 time_start = t_msk
                 time_str = t_msk.strftime("%H:%M")
                 if dtend:

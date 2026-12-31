@@ -57,12 +57,21 @@ def _deadlines_text(deadlines: list[dict], tomorrow: date) -> str:
     return f"Сдать: {', '.join(parts)}{tail}."
 
 
+def is_digest_lesson(start: datetime | str | None, kind: str | None) -> bool:
+    """Не теряем аттестацию, если пока объявлена только дата. Часы не придумываем."""
+    if kind in {"экзамен", "зачёт", "зачёт с оценкой", "консультация"}:
+        return True
+    return bool(start) and kind != "сам. работа"
+
+
 def day_title(lessons: list[dict], day: str, home: str | None, campus: bool = True) -> str:
     """«Завтра: 3 пары с 09:00 МСК, В-78» / «Сегодня: 5 пар с 09:00 МСК, МП-1 (не В-78)».
     lessons — lessons_for_date, отсортированы по началу."""
     from kapibara.features.notifications import prefs as notify_prefs
     pairs = sum(l.get("pairs") or 1 for l in lessons)
-    title = f"{day}: {pairs} {_word(pairs)} с {lessons[0]['start']} МСК"
+    first = lessons[0]["start"]
+    title = f"{day}: {pairs} {_word(pairs)}"
+    title += f" с {first} МСК" if first else ", время не указано"
     if campus:
         found = list(dict.fromkeys(c for c in (notify_prefs.campus_of(l.get("room")) for l in lessons) if c))
         if found:
@@ -86,14 +95,14 @@ def build(raw: bytes, tomorrow: date, deadlines: list[dict], home: str | None, w
     """(заголовок для пуша, HTML для Telegram) или None — завтра пусто.
     deadlines — не сданные сроки с завтрашнего дня на DEADLINE_DAYS дней."""
     from kapibara.features.schedule.parser import lessons_for_date
-    lessons = [l for l in lessons_for_date(raw, tomorrow) if l.get("start") and l.get("kind") != "сам. работа"]
+    lessons = [l for l in lessons_for_date(raw, tomorrow) if is_digest_lesson(l.get("start"), l.get("kind"))]
     dl = _deadlines_text(deadlines, tomorrow)
     if not lessons and not dl:
         return None
     if not lessons:
         title = "Завтра пар нет"
         return title, f"🌙 <b>{title}</b>\n{dl}"      # сроки есть — «отдыхай» тут не к месту (UX-аудит, п. 21)
-    lessons.sort(key=lambda l: l["start"])
+    lessons.sort(key=lambda l: l["start"] or "99:99")
     title = day_title(lessons, "Завтра", home, campus)
     line = " ".join(x for x in ((weather + ".") if weather else "", dl) if x)
     pair = esc(first_pair(lessons))

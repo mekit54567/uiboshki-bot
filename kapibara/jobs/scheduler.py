@@ -77,6 +77,7 @@ async def send_morning_schedule(bot: Bot):
     now = datetime.now(TZ)
     weather_text = None          # погоду берём один раз и только если кому-то нужна
     raw_of = await _group_raws()
+    retry_of = None
 
     users = await get_all_subscribed_users()
     for uid in users:
@@ -86,9 +87,14 @@ async def send_morning_schedule(bot: Bot):
                 continue
             gid = await get_user_group(uid)
             raw, home = await raw_of(gid)            # у каждого — расписание его группы
+            if raw is None and prefs["skip_empty"]:
+                # После сбоя даём группе ещё одну попытку, общую для всех подписчиков.
+                if retry_of is None:
+                    retry_of = await _group_raws()
+                raw, home = await retry_of(gid)
             await apply_for(uid)   # у каждого своё: предметы по выбору
             events = parse_events_for_date(raw, now.date()) if raw is not None else None
-            if prefs["skip_empty"] and events is not None and not events:
+            if prefs["skip_empty"] and not _morning_lessons(events or []):
                 continue
             head = "☀️ <b>Доброе утро!</b>"
             if prefs["weather"]:
@@ -112,18 +118,25 @@ async def send_morning_schedule(bot: Bot):
                 await pace()  # отказ Telegram тоже потратил запрос; следующий не отправляем без паузы
 
 
+def _morning_lessons(events: list[dict]) -> list[dict]:
+    from kapibara.features.notifications.evening_digest import is_digest_lesson
+    from kapibara.features.schedule.format import _split_kind
+    lessons = []
+    for event in events:
+        name, kind, _ = _split_kind(event.get("summary") or "")
+        start = event.get("time_start")
+        if is_digest_lesson(start, kind):
+            lessons.append({"start": start.strftime("%H:%M") if start else "", "pairs": 1, "title": name,
+                            "kind": kind, "room": event.get("location") or ""})
+    return sorted(lessons, key=lambda x: x["start"] or "99:99")
+
+
 def morning_push(events: list[dict], home: str | None, prefs: dict, weather: str | None):
     """Пуш утра (Никита 25.10): «Сегодня: 5 пар с 09:00, В-78» и «Первая — …
     · ☁️ +3°, пасмурно». events — пары дня (parse_events_for_date, без
     предметов по выбору, куда человек не ходит)."""
     from kapibara.features.notifications.evening_digest import day_title, first_pair
-    from kapibara.features.schedule.format import _split_kind
-    lessons = []
-    for e in sorted((e for e in events if e.get("time_start")), key=lambda e: e["time_start"]):
-        name, kind, _ = _split_kind(e.get("summary") or "")
-        if kind != "сам. работа":
-            lessons.append({"start": e["time_start"].strftime("%H:%M"), "pairs": 1, "title": name,
-                            "kind": kind, "room": e.get("location") or ""})
+    lessons = _morning_lessons(events)
     sky = (weather or "").split(" · ")[0] if prefs.get("weather") else ""
     if not lessons:
         return "Сегодня пар нет", sky or "Отдыхай"
